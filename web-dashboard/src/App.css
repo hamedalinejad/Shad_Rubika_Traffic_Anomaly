@@ -1454,3 +1454,19 @@ body { background: radial-gradient(ellipse 70% 48% at 90% -12%,rgba(51,130,224,.
 .dcn-dashboard-shad-rubika .dcn-panel-grid { grid-template-columns: minmax(0, 1fr); }
 .dcn-dashboard-shad-rubika .dcn-panel-card { padding: 18px 20px; }
 .dcn-dashboard-shad-rubika .dcn-chart { aspect-ratio: 960 / 294; }
+
+/* TradingView Lightweight Charts — telemetry line-chart workspace */
+.formula-v3-pro-chart{display:grid;gap:9px;min-width:0;padding:10px;border:1px solid var(--line);border-radius:12px;background:#fff}
+.formula-v3-pro-toolbar,.formula-v3-range-buttons,.formula-v3-chart-actions,.formula-v3-pro-legend{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.formula-v3-pro-toolbar{justify-content:space-between}
+.formula-v3-pro-chart button{min-height:29px;padding:5px 9px;border:1px solid var(--line-strong);border-radius:7px;background:#fff;color:var(--ink-secondary);font:700 9px var(--font-mono);cursor:pointer}
+.formula-v3-pro-chart button:hover,.formula-v3-pro-chart button.active{border-color:#7aa9dc;background:#eff6ff;color:#1d4ed8}
+.formula-v3-pro-legend button{display:inline-flex;align-items:center;gap:6px;border-color:transparent;background:transparent}
+.formula-v3-pro-legend button i{width:15px;height:3px;border-radius:4px}
+.formula-v3-pro-canvas{width:100%;height:330px;min-width:0}
+.formula-v3-pro-z-canvas{width:100%;height:132px;min-width:0}
+.formula-v3-crosshair-readout{display:flex;align-items:center;gap:9px 16px;flex-wrap:wrap;padding:9px 11px;border:1px solid #dce7f1;border-radius:8px;background:#f8fbff;color:#536a80;font:9px var(--font-mono)}
+.formula-v3-crosshair-readout strong{color:#1e3a5f}.formula-v3-crosshair-readout b{color:#172f46}
+.formula-v3-z-heading{color:var(--muted);font:800 9px var(--font-mono);letter-spacing:.07em}
+.formula-v3-pro-foot{color:var(--muted);font-size:9px;line-height:1.6}
+@media(max-width:640px){.formula-v3-pro-toolbar{align-items:flex-start;flex-direction:column}.formula-v3-pro-canvas{height:290px}.formula-v3-crosshair-readout{gap:7px 10px}}
