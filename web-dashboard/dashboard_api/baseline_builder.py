@@ -1320,8 +1320,8 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             raise BaselineStudioError("A requested Series ID is invalid.")
         if not isinstance(raw_timestamps, list) or not raw_timestamps:
             continue
-        if len(raw_timestamps) > 1000:
-            raise BaselineStudioError(f"Too many timestamps requested for {series_id}.")
+        if len(raw_timestamps) > 10000:
+            raise BaselineStudioError(f"Too many timestamps requested for {series_id}; the maximum is 10,000 per Series.")
         total_requested_timestamps += len(raw_timestamps)
         if total_requested_timestamps > 50000:
             raise BaselineStudioError("At most 50,000 timestamps may be requested per Shadow refresh.")
