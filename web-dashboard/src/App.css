@@ -1470,3 +1470,12 @@ body { background: radial-gradient(ellipse 70% 48% at 90% -12%,rgba(51,130,224,.
 .formula-v3-z-heading{color:var(--muted);font:800 9px var(--font-mono);letter-spacing:.07em}
 .formula-v3-pro-foot{color:var(--muted);font-size:9px;line-height:1.6}
 @media(max-width:640px){.formula-v3-pro-toolbar{align-items:flex-start;flex-direction:column}.formula-v3-pro-canvas{height:290px}.formula-v3-crosshair-readout{gap:7px 10px}}
+
+.formula-v3-hourly-diagnostics{display:grid;gap:8px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#fbfdff}
+.formula-v3-hourly-diagnostics>strong{color:#52657a;font:800 9px var(--font-mono);letter-spacing:.07em}
+.formula-v3-hourly-scroll{max-width:100%;overflow-x:auto}
+.formula-v3-hourly-diagnostics table{width:100%;border-collapse:collapse;white-space:nowrap;font:9px var(--font-mono);font-variant-numeric:tabular-nums}
+.formula-v3-hourly-diagnostics th{padding:7px 8px;color:#71849a;background:#f1f6fb;text-align:right;font-size:8px}
+.formula-v3-hourly-diagnostics td{padding:7px 8px;color:#344b63;border-bottom:1px solid #edf2f7;text-align:right}
+.formula-v3-hourly-diagnostics th:first-child,.formula-v3-hourly-diagnostics td:first-child{text-align:left}
+.formula-v3-hourly-diagnostics small{color:var(--muted);font-size:9px;line-height:1.6}
