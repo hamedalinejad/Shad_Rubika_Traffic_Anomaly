@@ -1300,7 +1300,7 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Return causal live Formula v3 curves, with historical artifact fallback.
 
     The newest matching completed Studio artifact is preferred for its own Series
-    when timestamps overlap. The causal live Collector Bus model is a fallback only
+    when timestamps overlap. The causal live Collector V4 model is a fallback only
     when no saved artifact overlaps. Every response identifies the exact source.
 
     This endpoint never reads or changes Core's active Baseline pointers and never
@@ -1533,7 +1533,7 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
 
         # A dashboard refresh may straddle the saved artifact's final timestamp.
         # Keep the immutable artifact result wherever it has a READY prediction,
-        # but continue the same Formula v3 model from historical raw values + Bus
+        # but continue the same Formula v3 model from historical raw values in Collector V4
         # for timestamps outside that file (or where the saved point is not READY).
         # Returning only the intersecting CSV rows silently dropped the newest
         # live samples whenever even one older timestamp overlapped the artifact.
