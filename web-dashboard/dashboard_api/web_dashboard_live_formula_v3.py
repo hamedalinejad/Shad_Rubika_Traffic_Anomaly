@@ -616,7 +616,7 @@ def build_live_formula_v3_shadow(
                 source_rows, source_audit = read_graph_points(
                     item, project_root=project_root, lower_ms=lower_ms, upper_ms=upper_ms
                 )
-                bus_rows = [
+                v4_rows = [
                     {
                         "row_id": index,
                         "source_ts": row["timestamp_ms"],
@@ -636,17 +636,16 @@ def build_live_formula_v3_shadow(
                 artifact_path = None
                 frozen_anchor = None
                 frozen_points, frozen_meta = _build_frozen_reference_points(
-                    timestamps, artifact_rows, bus_rows, formula_cfg, frozen_anchor
+                    timestamps, artifact_rows, v4_rows, formula_cfg, frozen_anchor
                 )
                 frozen_meta.update({
-                    "historical_context_rows": len(bus_rows),
-                    "collector_v4_rows": len(bus_rows),
+                    "historical_context_rows": len(v4_rows),
+                    "collector_v4_rows": len(v4_rows),
                     "historical_context_source": artifact_fingerprint,
                     "historical_context_artifact": artifact_path,
                 })
-                # Collector V4 observations are the sole authoritative history;
-                # both sources contain the same canonical slot.
-                rows = bus_rows
+                # Formula V3 uses only the authoritative Collector V4 Hot/Cold observations.
+                rows = v4_rows
                 fingerprint = f"{bus_fingerprint}:source:collector_v4_sqlite"
                 config_signature = hashlib.sha256(
                     json.dumps(formula_cfg, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
@@ -668,9 +667,9 @@ def build_live_formula_v3_shadow(
                         "source": "collector_v4_sqlite",
                         "historical_context_source": artifact_fingerprint,
                         "historical_context_artifact": artifact_path,
-                        "historical_context_rows": len(bus_rows),
+                        "historical_context_rows": len(v4_rows),
                         "collector_v4_source_audit": source_audit,
-                        "collector_v4_rows": len(bus_rows),
+                        "collector_v4_rows": len(v4_rows),
                         "frozen_reference_points": frozen_points,
                         "frozen_reference_meta": frozen_meta,
                         "formula_v3": {
@@ -678,8 +677,8 @@ def build_live_formula_v3_shadow(
                             "algorithm_version": 3,
                             "diagnostics": {
                                 "minimum_calibration_samples": minimum_calibration_samples,
-                                "historical_context_rows": len(bus_rows),
-                                "collector_v4_rows": len(bus_rows),
+                                "historical_context_rows": len(v4_rows),
+                                "collector_v4_rows": len(v4_rows),
                                 "history_source": "collector_v4_hot_cold_sqlite",
                                 "collector_v4_source_audit": source_audit,
                             },
@@ -750,8 +749,8 @@ def build_live_formula_v3_shadow(
                     "source": "collector_v4_sqlite_recomputed",
                     "historical_context_source": artifact_fingerprint,
                     "historical_context_artifact": artifact_path,
-                    "historical_context_rows": len(bus_rows),
-                    "collector_v4_rows": len(bus_rows),
+                    "historical_context_rows": len(v4_rows),
+                    "collector_v4_rows": len(v4_rows),
                     "collector_v4_source_audit": source_audit,
                     "frozen_reference_points": frozen_points,
                     "frozen_reference_meta": frozen_meta,
@@ -759,8 +758,8 @@ def build_live_formula_v3_shadow(
                     "formula_v3": {
                         "diagnostics": {
                             **(metadata.get("diagnostics") or {}),
-                            "historical_context_rows": len(bus_rows),
-                            "collector_v4_rows": len(bus_rows),
+                            "historical_context_rows": len(v4_rows),
+                            "collector_v4_rows": len(v4_rows),
                             "history_source": "collector_v4_hot_cold_sqlite",
                             "collector_v4_source_audit": source_audit,
                         },
