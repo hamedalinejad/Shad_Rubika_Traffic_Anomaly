@@ -1454,3 +1454,15 @@ body { background: radial-gradient(ellipse 70% 48% at 90% -12%,rgba(51,130,224,.
 .dcn-dashboard-shad-rubika .dcn-panel-grid { grid-template-columns: minmax(0, 1fr); }
 .dcn-dashboard-shad-rubika .dcn-panel-card { padding: 18px 20px; }
 .dcn-dashboard-shad-rubika .dcn-chart { aspect-ratio: 960 / 294; }
+
+
+/* Professional time-series chart shared by DCN and Shad/Rubika views. */
+.formula-v3-pro-chart { min-width: 0; padding: 10px 0 4px; color: var(--ink); }
+.formula-v3-pro-toolbar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:8px; }
+.formula-v3-chart-actions { display:flex; flex-wrap:wrap; gap:5px; }
+.formula-v3-chart-actions button { min-height:28px; padding:4px 9px; font-size:10px; }
+.formula-v3-pro-canvas { width:100%; min-width:0; height:310px; }
+.formula-v3-crosshair-readout { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; padding:8px 10px; border:1px solid var(--line); border-radius:9px; background:var(--surface-soft); color:var(--muted); font-size:10px; font-variant-numeric:tabular-nums; }
+.formula-v3-crosshair-readout strong { color:var(--ink); }
+.formula-v3-crosshair-readout b { color:var(--ink); }
+.formula-v3-pro-foot { display:block; margin-top:7px; color:var(--muted); font-size:9px; }
