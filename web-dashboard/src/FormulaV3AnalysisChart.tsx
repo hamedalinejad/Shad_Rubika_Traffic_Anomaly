@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   createChart,
   CrosshairMode,
@@ -471,6 +471,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const zZeroGuideRef = useRef<ISeriesApi<"Line"> | null>(null);
   const bandPrimitiveRef = useRef<PredictionBandPrimitive | null>(null);
   const dataByTimeRef = useRef<Map<number, ModelPoint>>(new Map());
+  const latestPointRef = useRef<ModelPoint | null>(latest ?? null);
   const fitModeRef = useRef(true);
   const [selectedPoint, setSelectedPoint] = useState<ModelPoint | null>(latest ?? null);
   const [showObserved, setShowObserved] = useState(true);
@@ -479,11 +480,17 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const [show80, setShow80] = useState(true);
   const [showZ, setShowZ] = useState(true);
   const [rangePreset, setRangePreset] = useState("fit");
+  const [selectRangeMode, setSelectRangeMode] = useState(false);
+  const [brush, setBrush] = useState<{ startX: number; currentX: number } | null>(null);
+  const [hasPreviousRange, setHasPreviousRange] = useState(false);
+  const dragStartRef = useRef<{ time: UTCTimestamp; x: number } | null>(null);
+  const previousRangeRef = useRef<{ from: Time; to: Time } | null>(null);
 
   useEffect(() => {
     dataByTimeRef.current = new Map(chartRows.map(({ point }) => [Number(toChartTime(point.timestamp_ms)), point]));
+    latestPointRef.current = latest ?? null;
     if (latest) setSelectedPoint(latest);
-  }, [chartRows, latestTimestamp]);
+  }, [chartRows, latest, latestTimestamp]);
 
   useEffect(() => {
     const mainNode = mainContainerRef.current;
@@ -611,7 +618,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     const mainCrosshair = (param: MouseEventParams<UTCTimestamp>) => {
       if (crosshairSync) return;
       if (typeof param.time !== "number") {
-        setSelectedPoint(latest ?? null);
+        setSelectedPoint(latestPointRef.current);
         zChart.clearCrosshairPosition();
         return;
       }
@@ -629,7 +636,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     const zCrosshair = (param: MouseEventParams<UTCTimestamp>) => {
       if (crosshairSync) return;
       if (typeof param.time !== "number") {
-        setSelectedPoint(latest ?? null);
+        setSelectedPoint(latestPointRef.current);
         main.clearCrosshairPosition();
         return;
       }
@@ -790,10 +797,83 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         ? "BELOW 80% BAND"
         : "WITHIN 80% BAND";
 
+  const beginRangeSelection = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const chart = mainChartRef.current;
+    if (!chart) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = Math.max(0, Math.min(rect.width, event.clientX - rect.left));
+    const time = chart.timeScale().coordinateToTime(x);
+    if (typeof time !== "number") return;
+    dragStartRef.current = { time: time as UTCTimestamp, x };
+    setBrush({ startX: x, currentX: x });
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const updateRangeSelection = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const start = dragStartRef.current;
+    if (!start) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const currentX = Math.max(0, Math.min(rect.width, event.clientX - rect.left));
+    setBrush({ startX: start.x, currentX });
+  };
+
+  const finishRangeSelection = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const start = dragStartRef.current;
+    const chart = mainChartRef.current;
+    if (!start || !chart) {
+      dragStartRef.current = null;
+      setBrush(null);
+      return;
+    }
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = Math.max(0, Math.min(rect.width, event.clientX - rect.left));
+    const endTime = chart.timeScale().coordinateToTime(x);
+    if (typeof endTime === "number" && Math.abs(endTime - start.time) >= 120) {
+      const current = chart.timeScale().getVisibleRange();
+      if (current) {
+        previousRangeRef.current = current;
+        setHasPreviousRange(true);
+      }
+      const from = Math.min(start.time, endTime) as UTCTimestamp;
+      const to = Math.max(start.time, endTime) as UTCTimestamp;
+      if (to > from) {
+        chart.timeScale().setVisibleRange({ from, to });
+        setRangePreset("custom");
+        fitModeRef.current = false;
+      }
+    }
+    dragStartRef.current = null;
+    setBrush(null);
+    setSelectRangeMode(false);
+  };
+
+  const cancelRangeSelection = () => {
+    dragStartRef.current = null;
+    setBrush(null);
+  };
+
+  const restorePreviousRange = () => {
+    const chart = mainChartRef.current;
+    const previous = previousRangeRef.current;
+    if (!chart || !previous) return;
+    const current = chart.timeScale().getVisibleRange();
+    chart.timeScale().setVisibleRange(previous);
+    previousRangeRef.current = current;
+    setHasPreviousRange(Boolean(current));
+    setRangePreset("custom");
+    fitModeRef.current = false;
+  };
+
   const applyDuration = (durationMs: number | null) => {
     const main = mainChartRef.current;
     const zChart = zChartRef.current;
     if (!main || !zChart) return;
+    const currentRange = main.timeScale().getVisibleRange();
+    if (currentRange) {
+      previousRangeRef.current = currentRange;
+      setHasPreviousRange(true);
+    }
     setRangePreset(durationMs === null ? "fit" : String(durationMs));
     fitModeRef.current = durationMs === null;
     if (durationMs === null || chartInput.firstTime === null || chartInput.lastTime === null) {
@@ -844,7 +924,11 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <button type="button" className={rangePreset === "86400000" ? "is-active" : ""} onClick={() => applyDuration(24 * 60 * 60_000)}>24h</button>
         <button type="button" className={rangePreset === "604800000" ? "is-active" : ""} onClick={() => applyDuration(7 * 24 * 60 * 60_000)}>7d</button>
         <button type="button" className={rangePreset === "fit" ? "is-active" : ""} onClick={() => applyDuration(null)}>Fit</button>
-        <span className="formula-v3-analysis-hint">Drag to pan · Wheel to zoom time · Drag the price scale to zoom values · Crosshair is shared with Z-Score</span>
+        <button type="button" className={selectRangeMode ? "is-active" : ""} onClick={() => { setSelectRangeMode((value) => !value); cancelRangeSelection(); }}>
+          {selectRangeMode ? "Cancel selection" : "Select range"}
+        </button>
+        {hasPreviousRange && <button type="button" onClick={restorePreviousRange}>Previous range</button>}
+        <span className="formula-v3-analysis-hint">Drag to pan · Wheel to zoom time · Drag the price scale to zoom values · Select range to zoom to a drag selection · Crosshair is shared with Z-Score</span>
       </div>
 
       <div className="formula-v3-chart-legend">
@@ -855,7 +939,31 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <button type="button" aria-pressed={showZ} onClick={() => setShowZ((value) => !value)}><i className="zscore" />Z-Score</button>
       </div>
 
-      <div className="formula-v3-chart-main" ref={mainContainerRef} aria-label="Formula V3 observed, expected and calibrated prediction bands" />
+      <div className="formula-v3-main-wrapper">
+        <div className="formula-v3-chart-main" ref={mainContainerRef} aria-label="Formula V3 observed, expected and calibrated prediction bands" />
+        {selectRangeMode && (
+          <div
+            className="formula-v3-range-select-layer"
+            role="application"
+            aria-label="Drag to select a time range on the Formula V3 chart"
+            onPointerDown={beginRangeSelection}
+            onPointerMove={updateRangeSelection}
+            onPointerUp={finishRangeSelection}
+            onPointerCancel={cancelRangeSelection}
+          >
+            {brush && (
+              <div
+                className="formula-v3-range-select-rect"
+                style={{
+                  left: Math.min(brush.startX, brush.currentX),
+                  width: Math.max(1, Math.abs(brush.currentX - brush.startX)),
+                }}
+              />
+            )}
+            <span>Drag across the plot to zoom into the selected time range</span>
+          </div>
+        )}
+      </div>
       {showZ && <div className="formula-v3-z-heading"><strong>WALK-FORWARD Z-SCORE</strong><span>Visual range is clipped to ±8σ; tooltip retains the full calculated Z value</span></div>}
       <div className="formula-v3-chart-z" ref={zContainerRef} style={{ display: showZ ? "block" : "none" }} aria-label="Formula V3 Z score chart" />
 
