@@ -24,7 +24,7 @@ import {
 import { HistoryCollectorPage } from "./HistoryCollectorPage";
 import { BaselineStudioPage } from "./BaselineStudioPage";
 import { CollectorConfigPage, LiveCollectorPage } from "./LiveCollectorPage";
-import { DCNDashboardPage, MciWanDashboardPage } from "./DCNDashboardPage";
+import { DCNDashboardPage, KeyhanDashboardPage, MciWanDashboardPage } from "./DCNDashboardPage";
 import { ShadRubikaDashboardPage } from "./ShadRubikaDashboardPage";
 import "./App.css";
 
@@ -252,7 +252,7 @@ export default function App() {
             {nav === "collector-config" && <CollectorConfigPage />}
             {nav === "dcn-dashboard" && <DCNDashboardPage />}
             {nav === "mci-wan-dashboard" && <MciWanDashboardPage />}
-            {nav === "keyhan-dashboard" && <DCNDashboardPage dashboardType="keyhan-users" />}
+            {nav === "keyhan-dashboard" && <KeyhanDashboardPage />}
             {nav === "shad-rubika-dashboard" && <ShadRubikaDashboardPage />}
             {nav === "baseline" && <BaselinePage />}
             {nav === "rules" && <RulesConfigPage />}
