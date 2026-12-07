@@ -263,7 +263,7 @@ def _normalise_observations(rows: list[dict[str, Any]]) -> pd.DataFrame:
     # Formula v3 needs one observation per canonical 2-minute slot. Match the
     # historical preparation contract: after excluding interpolated/conflict
     # rows, retain the latest valid source observation mapped to each slot.
-    # The raw Bus rows remain untouched; this is a derived model input only.
+    # The raw Collector V4 rows remain untouched; this is a derived model input only.
     latest_by_slot: dict[int, tuple[int, int, float]] = {}
     for row in rows:
         status = str(row.get("grid_status") or "unknown").strip().casefold()
@@ -285,7 +285,7 @@ def _normalise_observations(rows: list[dict[str, Any]]) -> pd.DataFrame:
         if slot % _GRID_MS != _GRID_PHASE_MS:
             continue
         previous = latest_by_slot.get(slot)
-        # _bus_rows orders by source timestamp then row ID ascending, so the
+        # V4 source rows are ordered by source timestamp; later rows win within a canonical slot, so the
         # later iteration also wins when timestamps are identical.
         if previous is None or timestamp >= previous[0]:
             latest_by_slot[slot] = (timestamp, 0, value)
