@@ -351,7 +351,7 @@ def _build_frozen_reference_points(
         return [], {
             "mode": "frozen_historical_v3_test_only",
             "status": "unavailable",
-            "reason": "The saved Formula v3 artifact has no earlier READY row with valid Level, m50 and m80 parameters.",
+            "reason": "No saved READY V3 anchor was loaded for this V4-only live evaluation, so the optional frozen-reference test cannot be constructed. Formula V3 Live is recomputed independently from Collector V4.",
             "not_operational_ready": True,
         }
 
