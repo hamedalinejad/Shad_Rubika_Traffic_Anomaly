@@ -640,11 +640,11 @@ def build_live_formula_v3_shadow(
                 )
                 frozen_meta.update({
                     "historical_context_rows": len(bus_rows),
-                    "live_bus_rows": len(bus_rows),
+                    "collector_v4_rows": len(bus_rows),
                     "historical_context_source": artifact_fingerprint,
                     "historical_context_artifact": artifact_path,
                 })
-                # Artifact rows are inserted first; current Bus rows win when
+                # Collector V4 observations are the sole authoritative history;
                 # both sources contain the same canonical slot.
                 rows = bus_rows
                 fingerprint = f"{bus_fingerprint}:source:collector_v4_sqlite"
@@ -670,7 +670,7 @@ def build_live_formula_v3_shadow(
                         "historical_context_artifact": artifact_path,
                         "historical_context_rows": len(bus_rows),
                         "collector_v4_source_audit": source_audit,
-                        "live_bus_rows": len(bus_rows),
+                        "collector_v4_rows": len(bus_rows),
                         "frozen_reference_points": frozen_points,
                         "frozen_reference_meta": frozen_meta,
                         "formula_v3": {
@@ -679,7 +679,7 @@ def build_live_formula_v3_shadow(
                             "diagnostics": {
                                 "minimum_calibration_samples": minimum_calibration_samples,
                                 "historical_context_rows": len(bus_rows),
-                                "live_bus_rows": len(bus_rows),
+                                "collector_v4_rows": len(bus_rows),
                                 "history_source": "collector_v4_hot_cold_sqlite",
                                 "collector_v4_source_audit": source_audit,
                             },
@@ -751,7 +751,7 @@ def build_live_formula_v3_shadow(
                     "historical_context_source": artifact_fingerprint,
                     "historical_context_artifact": artifact_path,
                     "historical_context_rows": len(bus_rows),
-                    "live_bus_rows": len(bus_rows),
+                    "collector_v4_rows": len(bus_rows),
                     "collector_v4_source_audit": source_audit,
                     "frozen_reference_points": frozen_points,
                     "frozen_reference_meta": frozen_meta,
@@ -760,7 +760,7 @@ def build_live_formula_v3_shadow(
                         "diagnostics": {
                             **(metadata.get("diagnostics") or {}),
                             "historical_context_rows": len(bus_rows),
-                            "live_bus_rows": len(bus_rows),
+                            "collector_v4_rows": len(bus_rows),
                             "history_source": "collector_v4_hot_cold_sqlite",
                             "collector_v4_source_audit": source_audit,
                         },
