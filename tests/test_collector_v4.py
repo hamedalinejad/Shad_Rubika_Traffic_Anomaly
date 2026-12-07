@@ -23,6 +23,7 @@ GRAPH = {
     "series_id": "TEST",
     "query_file": "unused.json",
     "itemid": "1",
+    "value_alias": "TEST_VALUE",
 }
 
 
