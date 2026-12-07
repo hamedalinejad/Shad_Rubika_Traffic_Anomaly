@@ -50,6 +50,8 @@ class FormulaV3LevelMaskTests(unittest.TestCase):
         self.assertGreaterEqual(int(settled["level_sample_count"].median()), 180)
         self.assertTrue(settled["status"].eq("READY").all())
         self.assertGreater(float(result.iloc[-1]["z"]), 3.0)
+        self.assertGreaterEqual(int(settled["calibration_sample_count"].median()), 9_576)
+        self.assertLess(float(settled["m80"].median()), 1.0)
         self.assertGreater(float(result.iloc[-1]["value_raw"]), float(result.iloc[-1]["upper_80"]))
         self.assertGreater(metadata["diagnostics"]["level_mask_rejected"], 0)
         self.assertIn("abs(residual_i / sigma_i) < 3", metadata["level_mask"])
