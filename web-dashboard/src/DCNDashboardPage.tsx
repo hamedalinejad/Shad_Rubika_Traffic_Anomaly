@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { AlertCircle, RefreshCw, Search, Waves, ZoomIn, ZoomOut, Maximize2 } from "lucide-react";
+import { AlertCircle, RefreshCw, Search, Waves, ZoomIn, ZoomOut, Maximize2, ChevronLeft, ChevronRight, Clock3 } from "lucide-react";
 import { errorMessage, fetchBaselineCurves, fetchFormulaV3ShadowCurves, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
 import "./QueryAnalytics.css";
 
@@ -1350,6 +1350,8 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
 export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "dcn" | "mci-wan" | "keyhan-users" | "shad-rubika" }) {
   const [data, setData] = useState<DcnPayload | null>(null);
   const [limit, setLimit] = useState("180");
+  const [rangeHours, setRangeHours] = useState("6");
+  const [rangeEndMs, setRangeEndMs] = useState<number | null>(null);
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -1360,7 +1362,20 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
     const requestId = ++requestSequence.current;
     setLoading(true);
     try {
-      const result = dashboardType === "mci-wan" ? await fetchMciWanDashboard(Number(limit)) : dashboardType === "dcn" ? await fetchDcnDashboard(Number(limit)) : await fetchSourceDashboard(dashboardType, Number(limit));
+      const isShadRubika = dashboardType === "shad-rubika";
+      const rangeDurationMs = Number(rangeHours) * 60 * 60 * 1000;
+      const rangeToMs = rangeEndMs ?? Date.now();
+      const rangeFromMs = rangeToMs - rangeDurationMs;
+      const result = dashboardType === "mci-wan"
+        ? await fetchMciWanDashboard(Number(limit))
+        : dashboardType === "dcn"
+          ? await fetchDcnDashboard(Number(limit))
+          : await fetchSourceDashboard(
+              dashboardType,
+              Number(limit),
+              isShadRubika ? rangeFromMs : undefined,
+              isShadRubika ? rangeToMs : undefined,
+            );
       if (requestId !== requestSequence.current) return;
       if (result.status !== "ok") throw new Error(result.error || "Source dashboard data is unavailable.");
 
@@ -1381,7 +1396,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       if (Object.keys(seriesTimestamps).length) {
         const shadowEntries = Object.entries(seriesTimestamps).map(([seriesId, timestamps]) => [
           seriesId,
-          timestamps.slice(-180),
+          timestamps,
         ] as const);
         const [baselineResult, shadowItems] = await Promise.all([
           fetchBaselineCurves(seriesTimestamps).catch(() => null),
@@ -1449,7 +1464,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
     } finally {
       if (requestId === requestSequence.current) setLoading(false);
     }
-  }, [limit, dashboardType]);
+  }, [limit, dashboardType, rangeHours, rangeEndMs]);
 
   useEffect(() => {
     void refresh();
@@ -1480,18 +1495,36 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
           <Waves size={25} color="var(--blue)" />
         </div>
         <div className="dcn-toolbar">
-          <div style={{ display: "flex", gap: 8, alignItems: "center", flex: 1 }}>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flex: 1, minWidth: 180 }}>
             <Search size={16} color="var(--muted)" />
-            <input aria-label="Filter DCN panels and signals" placeholder="Filter by panel, signal, or series ID…" value={search} onChange={(event) => setSearch(event.target.value)} />
+            <input aria-label="Filter dashboard panels and signals" placeholder="Filter by panel, signal, or series ID…" value={search} onChange={(event) => setSearch(event.target.value)} />
           </div>
-          <select aria-label="Points per signal" value={limit} onChange={(event) => setLimit(event.target.value)}>
-            <option value="60">Last 60 points</option>
-            <option value="180">Last 180 points</option>
-            <option value="360">Last 360 points</option>
-            <option value="720">Last 720 points</option>
-          </select>
+          {dashboardType === "shad-rubika" ? (
+            <div className="shad-history-toolbar" role="group" aria-label="Historical chart navigation">
+              <Clock3 size={15} />
+              <select aria-label="Historical time window" value={rangeHours} onChange={(event) => { setRangeHours(event.target.value); setRangeEndMs(null); }}>
+                <option value="1">Last 1 hour</option>
+                <option value="6">Last 6 hours</option>
+                <option value="24">Last 24 hours</option>
+                <option value="168">Last 7 days</option>
+              </select>
+              <button type="button" onClick={() => setRangeEndMs((value) => (value ?? Date.now()) - Number(rangeHours) * 3600000)} title="Move to the previous time window" aria-label="Previous time window"><ChevronLeft size={16} /> Earlier</button>
+              <button type="button" onClick={() => setRangeEndMs((value) => { const next = (value ?? Date.now()) + Number(rangeHours) * 3600000; return next >= Date.now() - 30000 ? null : next; })} disabled={rangeEndMs === null} title="Move to the next time window" aria-label="Next time window">Later <ChevronRight size={16} /></button>
+              <button type="button" onClick={() => setRangeEndMs(null)} disabled={rangeEndMs === null} title="Return to the latest data">Latest</button>
+            </div>
+          ) : (
+            <select aria-label="Points per signal" value={limit} onChange={(event) => setLimit(event.target.value)}>
+              <option value="60">Last 60 points</option>
+              <option value="180">Last 180 points</option>
+              <option value="360">Last 360 points</option>
+              <option value="720">Last 720 points</option>
+            </select>
+          )}
           <button type="button" onClick={() => void refresh()} disabled={loading}><RefreshCw size={14} /> {loading ? "Refreshing…" : "Refresh"}</button>
         </div>
+        {dashboardType === "shad-rubika" && (
+          <p className="dcn-source-note">Historical source: Collector V4 Hot + Cold SQLite · {rangeEndMs === null ? "Latest" : "Historical"} {rangeHours === "168" ? "7-day" : rangeHours + "-hour"} window · use Earlier / Later to navigate the complete retained history.</p>
+        )}
         {error && <p role="alert" aria-live="polite" style={{ color: "var(--red)", fontSize: 12 }}>
           <AlertCircle size={14} /> {data ? "Refresh failed. Showing the last successful snapshot. " : ""}{error}
         </p>}
