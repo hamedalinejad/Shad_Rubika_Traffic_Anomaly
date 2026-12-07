@@ -198,7 +198,10 @@ Otherwise the point is labelled `INSUFFICIENT_REFERENCE`, `INSUFFICIENT_LEVEL`, 
 - Live Formula reads an 84-day causal context from V4 Hot/Cold SQLite. The model searches six weekly recurrences; its readiness gate requires at least four independent weeks, plus 26 hours for Level and 14 days for calibration. The earliest READY point can therefore occur after about 43.1 days when four weeks have enough samples; a full six-week reference is available after about 71.1 days. The 84-day live context provides margin for both.
 - Live points are mapped to the same odd-minute two-minute slots. Their raw values are not moved toward Expected and are not smoothed.
 - `/api/points` serves recent raw values from the same V4 stores, with exact source timestamps and derived slot offsets.
-- The chart overlays actual Live values, Expected, inner 50% calibrated band and outer 80% calibrated band. The actual line is never fabricated from the Baseline.
+- The Shad/Rubika `/api/source-dashboard` route also reads `SHAD_RUBIKA_TRAFFIC` and `SHAD_RUBIKA_SESSIONS` directly from those V4 Hot/Cold stores; it does not use the legacy Collector Bus for either signal. It accepts explicit `from_ms` / `to_ms` bounds and defaults to the latest six hours.
+- The Shad/Rubika UI supports 1-hour, 6-hour, 24-hour and 7-day windows, with Earlier / Later navigation through retained history. Historical windows are fixed (not polled); the latest window refreshes every 30 seconds.
+- Formula V3 is evaluated for every timestamp in the selected window (up to 10,000 timestamps per Series), using the same V4 snapshot and exact source timestamps as the actual line. The derived cache stores up to 6,000 tail points.
+- The chart overlays actual Live values, Expected, inner 50% calibrated band and outer 80% calibrated band. Time-axis and value-axis zoom/pan are independent; the actual line is never fabricated from the Baseline.
 - Cache keys include V4 data version, model configuration and model revision. New telemetry/conflict revisions invalidate stale derived points.
 
 ## Collector first run, recovery and incremental behavior
