@@ -6,6 +6,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -284,6 +285,26 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
                     point = result["points"][0]
                     self.assertEqual(point["timestamp_ms"], live_timestamp)
                     self.assertNotEqual(point["status"], "READY")
+
+            # A second refresh with unchanged Collector revisions must not scan
+            # the 84-day source history again; the revision token is the cache gate.
+            with patch(
+                "dashboard_api.web_dashboard_live_formula_v3.read_graph_points",
+                side_effect=AssertionError("cache preflight should bypass full history read"),
+            ):
+                cached_results = build_live_formula_v3_shadow(
+                    {
+                        "SHAD_RUBIKA_SESSIONS": [live_timestamp],
+                        "SHAD_RUBIKA_TRAFFIC": [live_timestamp],
+                    },
+                    project_root,
+                )
+            for series_id in ("SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC"):
+                with self.subTest(cached_series_id=series_id):
+                    cached = cached_results[series_id]
+                    self.assertEqual(cached["source"], "collector_v4_revision_cache")
+                    self.assertTrue(cached["formula_v3"]["diagnostics"]["cache_preflight_hit"])
+                    self.assertEqual(cached["points"][0]["timestamp_ms"], live_timestamp)
 
     def test_frozen_reference_does_not_claim_live_validation_without_exact_v4_value(self):
         grid_ms = 120_000
