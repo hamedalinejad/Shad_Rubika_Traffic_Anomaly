@@ -407,6 +407,50 @@ function FormulaV3ShadowChart({ series, mode = "live" }: { series: DcnSeries; mo
     ? (buildMetrics.ready_coverage_ratio * 100).toFixed(1) + "%"
     : "—";
   const validation = formulaV3ValidationMetrics(series, points, frozenMode);
+  // Hour-of-day slices expose whether poor Traffic calibration is localized
+  // to a specific operating period instead of hiding it in one 6h aggregate.
+  const hourlyDiagnostics = (() => {
+    const buckets = new Map<number, { actual: number[]; expected: number[]; absZ: number[]; m50: number[]; m80: number[]; sigma: number[]; inside50: number; count50: number; inside80: number; count80: number }>();
+    const iranOffsetMs = 210 * 60_000;
+    for (const point of drawable) {
+      const actual = liveByTime.get(point.timestamp_ms) ?? (useHistoricalArtifact ? point.actual ?? undefined : undefined);
+      if (typeof actual !== "number" || typeof point.expected !== "number") continue;
+      const hour = Math.floor((point.timestamp_ms + iranOffsetMs) / 3_600_000);
+      const bucket = buckets.get(hour) || { actual: [], expected: [], absZ: [], m50: [], m80: [], sigma: [], inside50: 0, count50: 0, inside80: 0, count80: 0 };
+      bucket.actual.push(actual);
+      bucket.expected.push(point.expected);
+      if (typeof point.z === "number" && Number.isFinite(point.z)) bucket.absZ.push(Math.abs(point.z));
+      if (typeof point.m50 === "number" && Number.isFinite(point.m50)) bucket.m50.push(point.m50);
+      if (typeof point.m80 === "number" && Number.isFinite(point.m80)) bucket.m80.push(point.m80);
+      if (typeof point.sigma === "number" && Number.isFinite(point.sigma)) bucket.sigma.push(point.sigma);
+      if (typeof point.lower_50 === "number" && typeof point.upper_50 === "number") {
+        bucket.count50 += 1;
+        if (actual >= point.lower_50 && actual <= point.upper_50) bucket.inside50 += 1;
+      }
+      if (typeof point.lower_80 === "number" && typeof point.upper_80 === "number") {
+        bucket.count80 += 1;
+        if (actual >= point.lower_80 && actual <= point.upper_80) bucket.inside80 += 1;
+      }
+      buckets.set(hour, bucket);
+    }
+    return [...buckets.entries()].sort((a, b) => a[0] - b[0]).map(([hour, bucket]) => {
+      const denominator = bucket.actual.reduce((sum, value) => sum + Math.abs(value), 0);
+      const absoluteError = bucket.actual.reduce((sum, value, index) => sum + Math.abs(value - bucket.expected[index]), 0);
+      const signedError = bucket.expected.reduce((sum, value, index) => sum + value - bucket.actual[index], 0);
+      const hourStartUtc = hour * 3_600_000 - iranOffsetMs;
+      return {
+        label: new Date(hourStartUtc).toLocaleString("en-GB", { timeZone: "Asia/Tehran", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }),
+        samples: bucket.actual.length,
+        wape: denominator > 0 ? absoluteError / denominator * 100 : null,
+        bias: denominator > 0 ? signedError / denominator * 100 : null,
+        coverage50: bucket.count50 ? bucket.inside50 / bucket.count50 * 100 : null,
+        coverage80: bucket.count80 ? bucket.inside80 / bucket.count80 * 100 : null,
+        medianAbsZ: medianNumber(bucket.absZ),
+        medianM80: medianNumber(bucket.m80),
+        sigmaFloorShare: bucket.sigma.length ? bucket.sigma.filter((value) => value <= 0.0700001).length / bucket.sigma.length * 100 : null,
+      };
+    });
+  })();
   let outside80Count = 0;
   let maxOutside80Streak = 0;
   let currentOutside80Streak = 0;
@@ -471,6 +515,24 @@ function FormulaV3ShadowChart({ series, mode = "live" }: { series: DcnSeries; mo
         {typeof buildMetrics.total_build_seconds === "number" && <span>Artifact build: <b>{buildMetrics.total_build_seconds.toFixed(1)}s</b></span>}
         <span style={{ marginLeft: "auto", color: "var(--muted)" }}>{frozenMode ? "Saved raw artifact seasonal references + exact current Collector V4 observations · frozen Level/calibration" : useHistoricalArtifact ? "Saved CSV · historical time range · not a live overlay" : series.formula_v3_source === "saved_artifact_live_continuation" ? "Saved artifact exact overlap + same V3 model continued on Collector V4 timestamps" : usingSavedArtifact ? "Saved CSV candidate · joined to exact live source timestamps" : series.formula_v3_source === "saved_artifact_warm_started" ? "Collector V4 Hot/Cold SQLite · causal recomputation" : (series.formula_v3_source === "collector_v4_sqlite_recomputed" || series.formula_v3_source === "collector_v4_sqlite") ? "Collector V4 Hot/Cold SQLite · live recomputation" : "Formula v3 source unavailable"}</span>
       </div>
+      {hourlyDiagnostics.length > 1 && (
+        <section className="formula-v3-hourly-diagnostics" aria-label={"Hourly Formula V3 diagnostics for " + series.label}>
+          <strong>HOURLY CALIBRATION DIAGNOSTICS · IRAN TIME</strong>
+          <div className="formula-v3-hourly-scroll">
+            <table>
+              <thead><tr><th>Hour</th><th>N</th><th>WAPE</th><th>Bias</th><th>Inside 50%</th><th>Inside 80%</th><th>Median |Z|</th><th>Median m80</th><th>Sigma floor</th></tr></thead>
+              <tbody>{hourlyDiagnostics.map((row) => <tr key={row.label}>
+                <td>{row.label}</td><td>{row.samples}</td><td>{percentMetric(row.wape)}</td><td>{percentMetric(row.bias)}</td>
+                <td>{percentMetric(row.coverage50)}</td><td>{percentMetric(row.coverage80)}</td>
+                <td>{row.medianAbsZ === null ? "—" : row.medianAbsZ.toFixed(2)}</td>
+                <td>{row.medianM80 === null ? "—" : row.medianM80.toFixed(2)}</td>
+                <td>{percentMetric(row.sigmaFloorShare)}</td>
+              </tr>)}</tbody>
+            </table>
+          </div>
+          <small>Each row is one Iran-time clock hour. Sigma floor is the share of READY samples whose Sigma is at the configured 0.07 minimum. This is diagnostic only; it does not alter model parameters.</small>
+        </section>
+      )}
       {!useHistoricalArtifact && (
       <section className="formula-v3-validation" aria-label={"Walk-forward accuracy evidence for " + series.label}>
         <div className="formula-v3-validation-heading">
