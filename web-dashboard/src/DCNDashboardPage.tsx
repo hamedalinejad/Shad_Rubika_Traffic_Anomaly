@@ -397,14 +397,16 @@ function Chart({
           const rect = event.currentTarget.getBoundingClientRect();
           if (rect.width <= 0 || rect.height <= 0) return;
           if (event.shiftKey) {
-            const deltaValue = ((event.clientY - drag.pointerY) / rect.height) * (drag.maxValue - drag.minValue);
+            const plotHeight = rect.height * height / 294;
+            const deltaValue = ((event.clientY - drag.pointerY) / Math.max(1, plotHeight)) * (drag.maxValue - drag.minValue);
             let nextMinValue = drag.minValue + deltaValue;
             let nextMaxValue = drag.maxValue + deltaValue;
             if (nextMinValue < fullMinValue) { nextMaxValue += fullMinValue - nextMinValue; nextMinValue = fullMinValue; }
             if (nextMaxValue > fullMaxValue) { nextMinValue -= nextMaxValue - fullMaxValue; nextMaxValue = fullMaxValue; }
             setValueWindow(nextMinValue <= fullMinValue && nextMaxValue >= fullMaxValue ? null : [nextMinValue, nextMaxValue]);
           } else {
-            const delta = -((event.clientX - drag.pointerX) / rect.width) * (drag.max - drag.min);
+            const plotWidth = rect.width * width / 960;
+            const delta = -((event.clientX - drag.pointerX) / Math.max(1, plotWidth)) * (drag.max - drag.min);
             let nextMin = drag.min + delta;
             let nextMax = drag.max + delta;
             if (nextMin < minTime) { nextMax += minTime - nextMin; nextMin = minTime; }
@@ -1502,12 +1504,16 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
 
   useEffect(() => {
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 30000);
+    // Freeze historical windows: do not repeatedly rebuild the same 84-day
+    // causal model every 30 seconds while the user is browsing the past.
+    const timer = dashboardType === "shad-rubika" && rangeEndMs !== null
+      ? null
+      : window.setInterval(() => void refresh(), 30000);
     return () => {
-      window.clearInterval(timer);
+      if (timer !== null) window.clearInterval(timer);
       requestSequence.current += 1;
     };
-  }, [refresh]);
+  }, [refresh, dashboardType, rangeEndMs]);
 
   const filteredPanels = useMemo(() => (data?.panels || []).filter((panel) =>
     !search.trim() || panel.title.toLowerCase().includes(search.trim().toLowerCase()) ||
