@@ -265,11 +265,16 @@ def build_formula_v3_walk_forward(
     z[z_mask] = (x[z_mask] - expected[z_mask]) / sigma[z_mask]
     abs_z = np.abs(z)
 
-    # Closed-left makes the 14-day calibration strictly past-only.
-    abs_z_series = pd.Series(abs_z, index=utc_index)
+    # Closed-left makes the 14-day calibration strictly past-only. Only
+    # in-band observations train its quantiles; anomalous points remain visible
+    # in Z but cannot widen the bands until they swallow the anomaly.
+    calibration_inlier = np.isfinite(abs_z) & (abs_z < 3.0)
+    abs_z_series = pd.Series(
+        np.where(calibration_inlier, abs_z, np.nan), index=utc_index
+    )
     calibration_window = f"{calibration_days:g}D"
     calibration_count_series = pd.Series(
-        np.isfinite(abs_z).astype(np.int32), index=utc_index
+        calibration_inlier.astype(np.int32), index=utc_index
     )
     calibration_started = perf_counter()
 
@@ -295,10 +300,29 @@ def build_formula_v3_walk_forward(
         m50 = m50_future.result()
         m80 = m80_future.result()
         calibration_count = calibration_count_future.result()
-    calibration_compute_seconds = perf_counter() - calibration_started
-
     expected_calibration_samples = int(round(calibration_days * DAY_MS / GRID_INTERVAL_MS))
     minimum_calibration_samples = int(np.ceil(expected_calibration_samples * calibration_coverage))
+    # Once a qualified calibration exists, hold its quantiles/readiness when
+    # out-of-band samples reduce inlier coverage below the required threshold.
+    # This mirrors the Level hold and prevents persistent anomalies from
+    # widening bands or making the live result disappear into warm-up.
+    qualified_calibration = calibration_count >= minimum_calibration_samples
+    m50 = pd.Series(
+        np.where(qualified_calibration, m50, np.nan), index=utc_index
+    ).ffill().to_numpy(dtype=np.float64)
+    m80 = pd.Series(
+        np.where(qualified_calibration, m80, np.nan), index=utc_index
+    ).ffill().to_numpy(dtype=np.float64)
+    calibration_count = (
+        pd.Series(
+            np.where(qualified_calibration, calibration_count, np.nan),
+            index=utc_index,
+        )
+        .ffill()
+        .fillna(0)
+        .to_numpy(dtype=np.int32)
+    )
+    calibration_compute_seconds = perf_counter() - calibration_started
     with np.errstate(over="ignore", invalid="ignore"):
         expected_raw = np.expm1(expected)
         lower50 = np.maximum(0.0, np.expm1(expected - m50 * sigma))
@@ -411,6 +435,7 @@ def build_formula_v3_walk_forward(
         "level_hold_policy": "hold_last_qualified_level_and_readiness_count_when_new_samples_are_out_of_band",
         "calibration_window": f"[t-{calibration_days:g}d, t)",
         "calibration_quantiles": {"m50": 0.50, "m80": 0.80},
+        "calibration_sample_policy": "only finite abs(Z) < 3 trains quantiles; hold last qualified quantiles and readiness when inlier coverage falls below minimum",
         "minimum_calibration_coverage_ratio": calibration_coverage,
         "reference_workers": reference_workers,
         "reference_chunk_rows": reference_chunk_rows,
