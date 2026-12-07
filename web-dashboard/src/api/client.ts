@@ -129,8 +129,15 @@ export async function fetchMciWanDashboard(limit = 180): Promise<any> {
   return fetchJson("/api/mci-wan/dashboard?" + qs.toString());
 }
 
-export async function fetchSourceDashboard(source: "keyhan-users" | "shad-rubika", limit = 180): Promise<any> {
+export async function fetchSourceDashboard(
+  source: "keyhan-users" | "shad-rubika",
+  limit = 180,
+  fromMs?: number,
+  toMs?: number,
+): Promise<any> {
   const qs = new URLSearchParams({ source, limit: String(limit) });
+  if (fromMs !== undefined) qs.set("from_ms", String(fromMs));
+  if (toMs !== undefined) qs.set("to_ms", String(toMs));
   return fetchJson("/api/source-dashboard?" + qs.toString());
 }
 
