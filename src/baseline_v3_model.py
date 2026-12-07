@@ -241,6 +241,17 @@ def build_formula_v3_walk_forward(
         level_count_future = executor.submit(calculate_level_count)
         level = level_future.result()
         level_count = level_count_future.result()
+    # Hold the last qualified Level when new observations are rejected as
+    # out-of-band. Otherwise a sustained anomaly would empty the rolling window,
+    # turn Expected/Z into NaN, and disappear from the live chart.
+    level = pd.Series(level, index=utc_index).ffill().to_numpy(dtype=np.float64)
+    qualified_level_count = np.where(level_count >= minimum_level_samples, level_count, np.nan)
+    level_count = (
+        pd.Series(qualified_level_count, index=utc_index)
+        .ffill()
+        .fillna(0)
+        .to_numpy(dtype=np.int32)
+    )
     level_compute_seconds = perf_counter() - level_started
 
     # The source metrics are non-negative; clamp the expected log level at
@@ -397,6 +408,7 @@ def build_formula_v3_walk_forward(
         "sigma_formula": "max(1.4826 * MAD(R_t), 0.07)",
         "level_window": f"[t-{level_window_hours + level_exclusion_hours:g}h, t-{level_exclusion_hours:g}h]",
         "level_mask": "prior Level history accepts only abs(residual_i / sigma_i) < 3; Level samples also require abs((residual_i - prior_causal_level_i) / sigma_i) < 3; prior Level uses trailing median [i-window-exclusion, i-exclusion]",
+        "level_hold_policy": "hold_last_qualified_level_and_readiness_count_when_new_samples_are_out_of_band",
         "calibration_window": f"[t-{calibration_days:g}d, t)",
         "calibration_quantiles": {"m50": 0.50, "m80": 0.80},
         "minimum_calibration_coverage_ratio": calibration_coverage,
