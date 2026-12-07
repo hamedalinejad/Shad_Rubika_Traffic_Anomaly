@@ -292,7 +292,7 @@ def api_dcn_dashboard(limit: int = 180) -> dict[str, Any]:
             return result
         table = str(item.get("bus_table") or "").strip()
         if conn is None:
-            result.update(status="bus_unavailable", reason=bus_error or "Collector SQLite database is not available")
+            result.update(status="bus_unavailable", reason="Collector SQLite database is not available")
             series_cache[sid] = result
             return result
         if not table or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table):
@@ -1699,7 +1699,7 @@ def api_source_dashboard(
             return result
         table = str(row.get("bus_table") or "").strip()
         if conn is None:
-            result.update(status="bus_unavailable", reason="Collector SQLite database is not available")
+            result.update(status="bus_unavailable", reason=bus_error or "Collector SQLite database is not available")
             cache[sid] = result
             return result
         if not table or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table):
