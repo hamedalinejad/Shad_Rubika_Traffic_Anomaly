@@ -213,6 +213,26 @@ function Chart({
   />;
 }
 
+type FormulaV3ValidationMetrics = {
+  evaluatedSamples: number;
+  mae: number | null;
+  rmse: number | null;
+  wapePercent: number | null;
+  biasPercent: number | null;
+  coverage50Percent: number | null;
+  coverage80Percent: number | null;
+  coverage50Samples: number;
+  coverage80Samples: number;
+  coverage50Hits: number;
+  coverage80Hits: number;
+  comparisonSamples: number;
+  benchmarkWapePercent: number | null;
+  formulaWapeOnBenchmarkPercent: number | null;
+  wapeImprovementPercent: number | null;
+  fromTimestamp: number | null;
+  toTimestamp: number | null;
+};
+
 function formulaV3ValidationMetrics(
   series: DcnSeries,
   modelPoints: FormulaV3Point[] = series.formula_v3_points || [],
