@@ -770,6 +770,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
   const [error, setError] = useState("");
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
   const requestSequence = useRef(0);
+  const refreshInFlight = useRef(false);
 
   useEffect(() => {
     if (dashboardType !== "shad-rubika") {
@@ -792,6 +793,10 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
     return () => { active = false; };
   }, [dashboardType]);
   const refresh = useCallback(async () => {
+    // Do not queue another expensive dashboard refresh while the previous
+    // request (including its Formula V3 work) is still running.
+    if (refreshInFlight.current) return;
+    refreshInFlight.current = true;
     const requestId = ++requestSequence.current;
     setLoading(true);
     try {
@@ -895,6 +900,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
     } catch (reason) {
       if (requestId === requestSequence.current) setError(errorMessage(reason));
     } finally {
+      refreshInFlight.current = false;
       if (requestId === requestSequence.current) setLoading(false);
     }
   }, [limit, dashboardType, rangeHours, rangeEndMs]);
