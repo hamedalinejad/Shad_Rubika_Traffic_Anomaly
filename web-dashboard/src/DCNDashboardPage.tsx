@@ -746,54 +746,7 @@ function FormulaV3ShadowChart({ series, mode = "live" }: { series: DcnSeries; mo
     30 * 60_000,
     Math.max(120_000, typicalCadence * 1.5),
   );
-  const line = (values: Array<number | null>, offset = 0) => {
-    let drawing = false;
-    return values.reduce((path, value, index) => {
-      const previous = drawable[index - 1 + offset];
-      const current = drawable[index + offset];
-      const hasGap = previous && current &&
-        current.timestamp_ms - previous.timestamp_ms > maximumContinuousGap;
-      if (value === null || !Number.isFinite(value) || hasGap) {
-        drawing = false;
-        if (value === null || !Number.isFinite(value)) return path;
-      }
-      const segment = drawing ? " L " : " M ";
-      drawing = true;
-      return path + segment + xAt(current.timestamp_ms) + " " + y(value as number);
-    }, "");
-  };
-  const band = (lower: Array<number | null>, upper: Array<number | null>) => {
-    const paths: string[] = [];
-    let segment: number[] = [];
-    const flush = () => {
-      if (segment.length >= 2) {
-        const upperPath = segment.map((index) => [xAt(drawable[index].timestamp_ms), y(upper[index] as number)] as const);
-        const lowerPath = segment.map((index) => [xAt(drawable[index].timestamp_ms), y(lower[index] as number)] as const).reverse();
-        paths.push([...upperPath, ...lowerPath]
-          .map(([px, py], index) => (index ? "L " : "M ") + px + " " + py)
-          .join(" ") + " Z");
-      }
-      segment = [];
-    };
-    for (let index = 0; index < lower.length; index += 1) {
-      const valid = lower[index] !== null && upper[index] !== null &&
-        Number.isFinite(lower[index]) && Number.isFinite(upper[index]);
-      const hasGap = index > 0 &&
-        drawable[index].timestamp_ms - drawable[index - 1].timestamp_ms > maximumContinuousGap;
-      if (!valid || hasGap) flush();
-      if (valid) segment.push(index);
-    }
-    flush();
-    return paths.join(" ");
-  };
-  const expected = drawable.map((point) => point.expected);
-  const live = drawable.map((point) => liveByTime.get(point.timestamp_ms) ?? (useHistoricalArtifact ? point.actual ?? null : null));
-  const lower50 = drawable.map((point) => point.lower_50);
-  const upper50 = drawable.map((point) => point.upper_50);
-  const lower80 = drawable.map((point) => point.lower_80);
-  const upper80 = drawable.map((point) => point.upper_80);
   const latest = drawable.length ? drawable[drawable.length - 1] : points[points.length - 1];
-  const absZ = latest.z === null ? null : Math.abs(latest.z);
   const stateLabel = latest.status || "UNKNOWN";
   // Live points are recomputed from Collector V4. Their diagnostics must
   // come from the same live computation, never from an older saved artifact.
@@ -844,23 +797,6 @@ function FormulaV3ShadowChart({ series, mode = "live" }: { series: DcnSeries; mo
       : latestReadyPoint.lower_80 !== null && latestReadyObserved < latestReadyPoint.lower_80
         ? "BELOW 80% BAND"
         : "WITHIN 80% BAND";
-  const zValues = drawable.map((point) => point.z);
-  const zPath = (() => {
-    let drawing = false;
-    return zValues.reduce((path, value, index) => {
-      if (value === null || !Number.isFinite(value)) {
-        drawing = false;
-        return path;
-      }
-      const clipped = Math.max(-8, Math.min(8, value));
-      const px = xAt(drawable[index].timestamp_ms);
-      const py = 12 + ((8 - clipped) / 16) * 96;
-      const segment = drawing ? " L " : " M ";
-      drawing = true;
-      return path + segment + px + " " + py;
-    }, "");
-  })();
-  const zY = (value: number) => 12 + ((8 - value) / 16) * 96;
   return (
     <div style={{ display: "grid", gap: 8 }}>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", fontSize: 10 }}>
