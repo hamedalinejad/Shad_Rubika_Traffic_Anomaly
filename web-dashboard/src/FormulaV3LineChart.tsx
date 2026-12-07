@@ -95,7 +95,8 @@ export function TelemetryLineChart({series,bands,thresholds,label}:TelemetryProp
     chartRef.current=chart;
     const refs:Array<{api:ISeriesApi<"Line">;label:string;color:string}>=[];
     const gapData=(rows:Array<{timestamp_ms:number;value:number}>)=>{
-      const sorted=rows.slice().sort((a,b)=>a.timestamp_ms-b.timestamp_ms);\n      const ordered=sorted.filter((p,i,a)=>i===0||Math.floor(p.timestamp_ms/1000)!==Math.floor(a[i-1].timestamp_ms/1000));
+      const sorted=rows.slice().sort((a,b)=>a.timestamp_ms-b.timestamp_ms);
+      const ordered=sorted.filter((p,i,a)=>i===0||Math.floor(p.timestamp_ms/1000)!==Math.floor(a[i-1].timestamp_ms/1000));
       const deltas=ordered.slice(1).map((p,i)=>p.timestamp_ms-ordered[i].timestamp_ms).filter(d=>d>0).sort((a,b)=>a-b);
       const typical=deltas.length?deltas[Math.floor((deltas.length-1)/2)]:120000;
       const out:Array<any>=[];
