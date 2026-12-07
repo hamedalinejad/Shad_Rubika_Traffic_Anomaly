@@ -418,7 +418,7 @@ function Chart({
         }}
         onPointerUp={() => { dragState.current = null; }}
         onPointerCancel={() => { dragState.current = null; }}
-        onDoubleClick={() => setViewWindow(null)}
+        onDoubleClick={() => { setViewWindow(null); setValueWindow(null); }}
       >
       <defs><clipPath id={chartClipId}><rect x={left} y={top} width={width} height={height} /></clipPath></defs>
       {yTicks.map((value, index) => {
