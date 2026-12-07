@@ -69,6 +69,8 @@ type DcnSeries = {
   enabled: boolean;
   status: string;
   reason?: string | null;
+  source?: string;
+  source_audit?: Record<string, any> | null;
   display_mode?: string;
   points: DcnPoint[];
   baseline_points?: BaselinePoint[];
@@ -1362,7 +1364,7 @@ function QueryAnalytics({ panels, search, historical = false, chartRangeKey = "d
                         : "CORE BASELINE · " + String(series.baseline_status || "UNKNOWN").replace(/_/g, " ").toUpperCase()}</small>
                 </div>
                 <div className="query-chart-foot">
-                  <span>{series.series_id ? `SERIES · ${series.series_id}` : series.itemid ? `ITEM · ${series.itemid}` : "UNMAPPED SOURCE QUERY"}</span>
+                  <span>{series.source === "collector_v4_hot_cold_sqlite" ? "SOURCE · COLLECTOR V4 HOT/COLD SQLITE" : series.source === "collector_bus" ? "SOURCE · COLLECTOR BUS" : series.series_id ? `SERIES · ${series.series_id}` : series.itemid ? `ITEM · ${series.itemid}` : "UNMAPPED SOURCE QUERY"}</span>
                   <span>{latest ? `${historical ? "WINDOW END" : "LATEST"} · ${timeLabel(latest.timestamp_ms)} IRAN` : series.reason || statusText(series)}</span>
                 </div>
               </article>
