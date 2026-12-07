@@ -1039,10 +1039,10 @@ function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
   );
 }
 
-type QueryAnalyticsProps = { panels: DcnPanel[]; search: string; historical?: boolean };
+type QueryAnalyticsProps = { panels: DcnPanel[]; search: string; historical?: boolean; chartRangeKey?: string };
 
 /** One independent live chart per unique collected series; repeated panel references are deduplicated. */
-function QueryAnalytics({ panels, search, historical = false }: QueryAnalyticsProps) {
+function QueryAnalytics({ panels, search, historical = false, chartRangeKey = "default" }: QueryAnalyticsProps) {
   const uniqueCards = new Map<string, { key: string; panel: DcnPanel; series: DcnSeries; panelTitles: string[] }>();
   for (const panel of panels) {
     panel.series.forEach((series, index) => {
@@ -1313,7 +1313,7 @@ function QueryAnalytics({ panels, search, historical = false }: QueryAnalyticsPr
                   <small className="query-threshold-help">Enter a percentage; leave a field empty to hide its line. Limits follow the selected Baseline source at each timestamp.</small>
                 </div>
                 <div className="query-chart-plot">
-                  <Chart series={[displaySeries]} bands={bandVisibilityBySeries[key] || DEFAULT_BANDS} thresholds={thresholdValues} />
+                  <Chart key={key + ":" + chartRangeKey} series={[displaySeries]} bands={bandVisibilityBySeries[key] || DEFAULT_BANDS} thresholds={thresholdValues} />
                 </div>
                 <section aria-label={"Formula v3 shadow analysis for " + series.label} style={{ borderTop: "1px solid var(--line)", paddingTop: 12, marginTop: 12, display: "grid", gap: 8 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -1588,7 +1588,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       ) : (
         <div className="dcn-empty-chart">The source dashboard contains no panels to display.</div>
       )}
-      <QueryAnalytics panels={filteredPanels} search={search} historical={dashboardType === "shad-rubika" && rangeEndMs !== null} />
+      <QueryAnalytics panels={filteredPanels} search={search} historical={dashboardType === "shad-rubika" && rangeEndMs !== null} chartRangeKey={dashboardType === "shad-rubika" ? rangeHours + ":" + (rangeEndMs ?? "latest") : "live"} />
     </div>
   );
 }
