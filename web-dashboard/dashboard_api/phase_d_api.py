@@ -486,31 +486,6 @@ def api_mci_wan_dashboard(limit: int = 180) -> dict[str, Any]:
             result.update(status="disabled", reason="series is disabled in Collector Registry")
             series_cache[sid] = result
             return {**result, "label": label or result["label"]}
-        if is_shad_rubika and sid in {"SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"}:
-            try:
-                from collector_v4.baseline_source import load_v4_registry, read_graph_points
-                graph = load_v4_registry(ROOT).get(sid)
-                if graph is None:
-                    raise RuntimeError(f"{sid} is missing from Collector V4 Registry.")
-                v4_rows, source_audit = read_graph_points(
-                    graph, project_root=ROOT, lower_ms=from_ms, upper_ms=to_ms, now_ms=now_ms,
-                )
-                result.update(
-                    points=[{
-                        "timestamp_ms": int(point["timestamp_ms"]),
-                        "value": float(point["value"]),
-                        "grid_status": str(point.get("source_quality") or "unknown"),
-                        "source_lag_seconds": point.get("source_lag_seconds"),
-                    } for point in v4_rows],
-                    status="ready" if v4_rows else "no_data",
-                    reason=None if v4_rows else "No eligible Collector V4 samples exist in the selected time window.",
-                    source="collector_v4_hot_cold_sqlite",
-                    source_audit=source_audit,
-                )
-            except Exception as exc:
-                result.update(status="source_unavailable", reason=f"Collector V4 read failed: {type(exc).__name__}: {exc}", source="collector_v4_hot_cold_sqlite")
-            cache[sid] = result
-            return result
         table = str(row.get("bus_table") or "").strip()
         if conn is None:
             result.update(status="bus_unavailable", reason="Collector SQLite database is not available")
@@ -1689,6 +1664,31 @@ def api_source_dashboard(
         }
         if row.get("enabled") is not True:
             result.update(status="disabled", reason="series is disabled in Collector Registry")
+            cache[sid] = result
+            return result
+        if is_shad_rubika and sid in {"SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"}:
+            try:
+                from collector_v4.baseline_source import load_v4_registry, read_graph_points
+                graph = load_v4_registry(ROOT).get(sid)
+                if graph is None:
+                    raise RuntimeError(f"{sid} is missing from Collector V4 Registry.")
+                v4_rows, source_audit = read_graph_points(
+                    graph, project_root=ROOT, lower_ms=from_ms, upper_ms=to_ms, now_ms=now_ms,
+                )
+                result.update(
+                    points=[{
+                        "timestamp_ms": int(point["timestamp_ms"]),
+                        "value": float(point["value"]),
+                        "grid_status": str(point.get("source_quality") or "unknown"),
+                        "source_lag_seconds": point.get("source_lag_seconds"),
+                    } for point in v4_rows],
+                    status="ready" if v4_rows else "no_data",
+                    reason=None if v4_rows else "No eligible Collector V4 samples exist in the selected time window.",
+                    source="collector_v4_hot_cold_sqlite",
+                    source_audit=source_audit,
+                )
+            except Exception as exc:
+                result.update(status="source_unavailable", reason=f"Collector V4 read failed: {type(exc).__name__}: {exc}", source="collector_v4_hot_cold_sqlite")
             cache[sid] = result
             return result
         table = str(row.get("bus_table") or "").strip()
