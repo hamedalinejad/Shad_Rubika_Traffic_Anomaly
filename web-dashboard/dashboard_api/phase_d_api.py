@@ -1859,6 +1859,109 @@ def api_source_dashboard(
             conn.close()
 
 
+def _downsample_minmax_history(points: list[dict[str, Any]], maximum_points: int = 1800) -> list[dict[str, Any]]:
+    """Keep local minima/maxima in time order for a faithful overview-only envelope."""
+    maximum_points = max(4, min(int(maximum_points), 5000))
+    if len(points) <= maximum_points:
+        return list(points)
+    bucket_count = max(1, (maximum_points - 2) // 2)
+    selected_indices: set[int] = {0, len(points) - 1}
+    count = len(points)
+    for bucket in range(bucket_count):
+        start = int(bucket * count / bucket_count)
+        end = max(start + 1, int((bucket + 1) * count / bucket_count))
+        end = min(count, end)
+        if end <= start:
+            continue
+        minimum_index = min(range(start, end), key=lambda index: float(points[index]["value"]))
+        maximum_index = max(range(start, end), key=lambda index: float(points[index]["value"]))
+        selected_indices.add(minimum_index)
+        selected_indices.add(maximum_index)
+    return [points[index] for index in sorted(selected_indices)[:maximum_points]]
+
+
+def api_source_dashboard_overview(source: str, days: int = 90, maximum_points: int = 1800) -> dict[str, Any]:
+    """Return a downsampled 90-day visual index; it is never used for model inputs."""
+    if source not in {"shad-rubika", "shad", "rubika"}:
+        return {"status": "unavailable", "error": "overview_not_supported_for_source", "series": []}
+    try:
+        days = max(1, min(int(days), 100))
+        maximum_points = max(100, min(int(maximum_points), 5000))
+    except (TypeError, ValueError, OverflowError):
+        return {"status": "error", "error": "days and maximum_points must be integers", "series": []}
+
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    lower_ms = now_ms - days * 86_400_000
+    from collector_v4.baseline_source import load_v4_registry, read_graph_points
+
+    registry = load_v4_registry(ROOT)
+    output: list[dict[str, Any]] = []
+    for series_id in ("SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC"):
+        graph = registry.get(series_id)
+        if graph is None:
+            output.append({
+                "series_id": series_id,
+                "label": series_id,
+                "status": "unregistered",
+                "reason": "series is missing from Collector V4 Registry",
+                "points": [],
+            })
+            continue
+        try:
+            rows, audit = read_graph_points(
+                graph,
+                project_root=ROOT,
+                lower_ms=lower_ms,
+                upper_ms=now_ms,
+                now_ms=now_ms,
+            )
+            latest_by_slot: dict[int, dict[str, Any]] = {}
+            for row in rows:
+                slot_ms = int(row["baseline_slot_timestamp_ms"])
+                previous = latest_by_slot.get(slot_ms)
+                if previous is None or int(row["timestamp_ms"]) >= int(previous["timestamp_ms"]):
+                    latest_by_slot[slot_ms] = row
+            ordered_rows = sorted(latest_by_slot.values(), key=lambda row: int(row["timestamp_ms"]))
+            exact_overview = [
+                {"timestamp_ms": int(row["timestamp_ms"]), "value": float(row["value"])}
+                for row in ordered_rows
+                if math.isfinite(float(row["value"]))
+            ]
+            sampled = _downsample_minmax_history(exact_overview, maximum_points)
+            output.append({
+                "series_id": series_id,
+                "label": str(graph.get("display_name") or graph.get("graph_id") or series_id),
+                "status": "ready" if exact_overview else "no_data",
+                "reason": None if exact_overview else "No eligible Collector V4 samples exist in the overview range.",
+                "source": "collector_v4_hot_cold_sqlite",
+                "raw_unique_slots": len(exact_overview),
+                "overview_points": len(sampled),
+                "downsample_method": "time_bucket_min_max_preserving",
+                "points": sampled,
+                "source_audit": audit,
+            })
+        except Exception as exc:
+            output.append({
+                "series_id": series_id,
+                "label": str(graph.get("display_name") or series_id),
+                "status": "unavailable",
+                "reason": f"{type(exc).__name__}: {exc}",
+                "source": "collector_v4_hot_cold_sqlite",
+                "points": [],
+            })
+
+    return {
+        "status": "ok",
+        "source": "collector_v4_hot_cold_sqlite",
+        "days": days,
+        "window_start_ms": lower_ms,
+        "window_end_ms": now_ms,
+        "maximum_points_per_series": maximum_points,
+        "series": output,
+        "note": "The reduced overview is navigation-only. Exact chart points and Formula V3 model inputs are read separately from Collector V4.",
+    }
+
+
 def api_collector_config_get() -> dict[str, Any]:
     import hashlib
     path = ROOT / "config" / "collector.json"

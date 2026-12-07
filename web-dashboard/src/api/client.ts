@@ -141,6 +141,11 @@ export async function fetchSourceDashboard(
   return fetchJson("/api/source-dashboard?" + qs.toString());
 }
 
+export async function fetchSourceDashboardOverview(days = 90): Promise<any> {
+  const qs = new URLSearchParams({ source: "shad-rubika", days: String(days) });
+  return fetchJson("/api/source-dashboard-overview?" + qs.toString());
+}
+
 export async function fetchMonitorStatus(): Promise<any> {
   return fetchJson("/api/core/monitor-status");
 }

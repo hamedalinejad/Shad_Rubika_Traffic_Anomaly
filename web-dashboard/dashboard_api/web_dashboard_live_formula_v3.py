@@ -33,7 +33,7 @@ _DAY_MS = 86_400_000
 _WEEK_MS = 7 * _DAY_MS
 _HISTORY_MS = 84 * _DAY_MS
 _CACHE_TAIL_ROWS = 6_000
-_CACHE_MODEL_REVISION = 7
+_CACHE_MODEL_REVISION = 8
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LOCK = threading.RLock()
 _ARTIFACT_CACHE: dict[str, tuple[int, int, str, list[dict[str, Any]]]] = {}
@@ -66,20 +66,21 @@ def _safe_point(row: Any) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key in (
         "timestamp_ms", "expected", "lower_50", "upper_50", "lower_80",
-        "upper_80", "z", "base", "level", "sigma", "residual", "reference_count",
-        "level_sample_count", "calibration_sample_count", "status",
+        "upper_80", "z", "abs_z", "base", "level", "sigma", "residual",
+        "clean_residual", "expected_log1p", "value_log1p", "m50", "m80",
+        "reference_count", "reference_week_count", "level_sample_count",
+        "calibration_sample_count", "benchmark_last_week", "status",
     ):
-        value = row[key]
+        value = row.get(key)
         if key == "status":
-            result[key] = str(value)
+            result[key] = str(value or "")
         elif value is None or not math.isfinite(float(value)):
             result[key] = None
-        elif key in {"timestamp_ms", "reference_count", "level_sample_count", "calibration_sample_count"}:
+        elif key in {"timestamp_ms", "reference_count", "reference_week_count", "level_sample_count", "calibration_sample_count"}:
             result[key] = int(value)
         else:
             result[key] = float(value)
     return result
-
 
 def _cache_connection(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -91,11 +92,15 @@ def _cache_connection(path: Path) -> sqlite3.Connection:
             series_id TEXT PRIMARY KEY,
             fingerprint TEXT NOT NULL,
             points_json TEXT NOT NULL,
-            updated_at_utc TEXT NOT NULL
+            updated_at_utc TEXT NOT NULL,
+            diagnostics_json TEXT NOT NULL DEFAULT '{}'
         )
     """)
+    # Restart-safe migration for cache databases created by earlier V3 builds.
+    columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(formula_v3_live_cache)")}
+    if "diagnostics_json" not in columns:
+        conn.execute("ALTER TABLE formula_v3_live_cache ADD COLUMN diagnostics_json TEXT NOT NULL DEFAULT '{}'")
     return conn
-
 
 def _bus_rows(
     conn: sqlite3.Connection,
@@ -513,19 +518,23 @@ def _read_cached(
     series_id: str,
     fingerprint: str,
     requested: list[int],
-) -> list[dict[str, Any]] | None:
+) -> tuple[list[dict[str, Any]], dict[str, Any]] | None:
     if not cache_path.is_file():
         return None
-    with sqlite3.connect(str(cache_path), timeout=5.0) as conn:
+    # Opening through _cache_connection also migrates older cache schemas.
+    with _cache_connection(cache_path) as conn:
         row = conn.execute(
-            "SELECT fingerprint, points_json FROM formula_v3_live_cache WHERE series_id = ?",
+            "SELECT fingerprint, points_json, diagnostics_json FROM formula_v3_live_cache WHERE series_id = ?",
             (series_id,),
         ).fetchone()
     if not row or row[0] != fingerprint:
         return None
     try:
         cached = json.loads(row[1])
+        diagnostics = json.loads(row[2] or "{}")
     except (TypeError, json.JSONDecodeError):
+        return None
+    if not isinstance(cached, list) or not isinstance(diagnostics, dict):
         return None
     by_timestamp = {int(point["timestamp_ms"]): point for point in cached}
     slots = [_slot(timestamp) for timestamp in requested]
@@ -537,30 +546,33 @@ def _read_cached(
         point["baseline_slot_timestamp_ms"] = slot
         point["timestamp_ms"] = timestamp
         result.append(point)
-    return result
-
+    return result, diagnostics
 
 def _write_cached(
     cache_path: Path,
     series_id: str,
     fingerprint: str,
     points: list[dict[str, Any]],
+    diagnostics: dict[str, Any] | None = None,
 ) -> None:
     payload = json.dumps(points[-_CACHE_TAIL_ROWS:], ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    diagnostics_payload = json.dumps(diagnostics or {}, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     with _cache_connection(cache_path) as conn:
         conn.execute(
             """
-            INSERT INTO formula_v3_live_cache(series_id, fingerprint, points_json, updated_at_utc)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO formula_v3_live_cache(
+                series_id, fingerprint, points_json, updated_at_utc, diagnostics_json
+            ) VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(series_id) DO UPDATE SET
                 fingerprint=excluded.fingerprint,
                 points_json=excluded.points_json,
-                updated_at_utc=excluded.updated_at_utc
-            """,
-            (series_id, fingerprint, payload, now),
+                updated_at_utc=excluded.updated_at_utc,
+                diagnostics_json=excluded.diagnostics_json
+            """
+            ,
+            (series_id, fingerprint, payload, now, diagnostics_payload),
         )
-
 
 def build_live_formula_v3_shadow(
     requested: dict[str, list[int]],
@@ -568,12 +580,12 @@ def build_live_formula_v3_shadow(
 ) -> dict[str, dict[str, Any]]:
     """Calculate live Formula v3 points for every requested Series.
 
-    The query uses a 60-day causal history floor. The 56-day sum of six weeks
-    plus 14-day calibration omits the additional 26-hour Level lookback needed
-    to produce the earliest calibration residuals; that can leave recent live
-    points below the 95% calibration threshold even when the offline 84-day
-    artifact is READY. No interpolation, zero-fill, or future observations
-    are introduced. A separate cache survives API process restarts.
+    Live reads an 84-day causal context: 56 days of seasonal-reference reach,
+    the 26-hour adaptive-Level lookback, and the strictly prior 14-day
+    calibration window. The Baseline Studio request may separately span 90
+    days; the two history horizons are reported independently. No
+    interpolation, zero-fill, or future observations are introduced. The
+    derived cache remains separate from Collector V4 and survives restarts.
     """
     baseline_cfg = _read_json(project_root / "config" / "baseline.json")
     registry = load_v4_registry(project_root)
@@ -604,7 +616,7 @@ def build_live_formula_v3_shadow(
             # Six weekly recurrences + 26h Level lookback + 14d calibration
             # require about 71.1 days. Read a full 84-day causal context from
             # Collector V4 SQLite; never fall back to the legacy Bus or old CSV.
-            lower_ms = min(timestamps) - 84 * 86_400_000
+            lower_ms = min(timestamps) - _HISTORY_MS
             frozen_points: list[dict[str, Any]] = []
             frozen_meta: dict[str, Any] = {
                 "mode": "frozen_historical_v3_test_only",
@@ -651,12 +663,25 @@ def build_live_formula_v3_shadow(
                     json.dumps(formula_cfg, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
                 ).hexdigest()
                 fingerprint = f"{fingerprint}:model-v3-r{_CACHE_MODEL_REVISION}:{config_signature}"
-                cached = _read_cached(cache_path, series_id, fingerprint, timestamps)
-                if cached is not None:
+                cached_result = _read_cached(cache_path, series_id, fingerprint, timestamps)
+                if cached_result is not None:
+                    cached, cached_diagnostics = cached_result
                     calibration_days = float(formula_cfg.get("calibration_days", 14))
                     calibration_coverage = float(formula_cfg.get("minimum_calibration_coverage_ratio", 0.95))
                     expected_calibration_samples = int(round(calibration_days * 86_400_000 / _GRID_MS))
                     minimum_calibration_samples = int(math.ceil(expected_calibration_samples * calibration_coverage))
+                    cached_diagnostics = dict(cached_diagnostics)
+                    cached_diagnostics.update({
+                        "cache_hit": True,
+                        "history_context_days": int(round(_HISTORY_MS / _DAY_MS)),
+                        "history_context_start_ms": lower_ms,
+                        "history_context_end_ms": upper_ms,
+                        "historical_context_rows": len(v4_rows),
+                        "collector_v4_rows": len(v4_rows),
+                        "history_source": "collector_v4_hot_cold_sqlite",
+                        "collector_v4_source_audit": source_audit,
+                    })
+                    cached_diagnostics.setdefault("minimum_calibration_samples", minimum_calibration_samples)
                     cached_ready = any(
                         isinstance(point, dict) and str(point.get("status") or "").upper() == "READY"
                         for point in cached
@@ -675,13 +700,7 @@ def build_live_formula_v3_shadow(
                         "formula_v3": {
                             "algorithm": "causal_weekly_mad_adaptive_level_quantile_v3",
                             "algorithm_version": 3,
-                            "diagnostics": {
-                                "minimum_calibration_samples": minimum_calibration_samples,
-                                "historical_context_rows": len(v4_rows),
-                                "collector_v4_rows": len(v4_rows),
-                                "history_source": "collector_v4_hot_cold_sqlite",
-                                "collector_v4_source_audit": source_audit,
-                            },
+                            "diagnostics": cached_diagnostics,
                         },
                         "matched_rows": len(cached),
                         "points": cached,
@@ -700,6 +719,18 @@ def build_live_formula_v3_shadow(
                 frame["series_id"] = series_id
                 frame = frame.sort_values("baseline_slot_timestamp_ms").reset_index(drop=True)
                 model, metadata = build_formula_v3_walk_forward(frame, config=formula_cfg)
+                diagnostics = dict(metadata.get("diagnostics") or {})
+                diagnostics.update({
+                    "cache_hit": False,
+                    "history_context_days": int(round(_HISTORY_MS / _DAY_MS)),
+                    "history_context_start_ms": lower_ms,
+                    "history_context_end_ms": upper_ms,
+                    "historical_context_rows": len(v4_rows),
+                    "collector_v4_rows": len(v4_rows),
+                    "model_input_rows": len(frame),
+                    "history_source": "collector_v4_hot_cold_sqlite",
+                    "collector_v4_source_audit": source_audit,
+                })
                 # Same-slot previous-week value is a causal seasonal-naive
                 # benchmark. It is included only when that exact past slot exists.
                 raw_value_by_slot = {
@@ -734,7 +765,7 @@ def build_live_formula_v3_shadow(
                     # Persist the most recent derived tail, not the full raw
                     # history. Collector V4 Hot/Cold SQLite remains authoritative.
                     tail = list(by_timestamp.values())[-_CACHE_TAIL_ROWS:]
-                    _write_cached(cache_path, series_id, fingerprint, tail)
+                    _write_cached(cache_path, series_id, fingerprint, tail, diagnostics)
                 points_ready = any(
                     str(point.get("status") or "").upper() == "READY"
                     for point in points
@@ -756,13 +787,7 @@ def build_live_formula_v3_shadow(
                     "frozen_reference_meta": frozen_meta,
                     "matched_rows": len(points),
                     "formula_v3": {
-                        "diagnostics": {
-                            **(metadata.get("diagnostics") or {}),
-                            "historical_context_rows": len(v4_rows),
-                            "collector_v4_rows": len(v4_rows),
-                            "history_source": "collector_v4_hot_cold_sqlite",
-                            "collector_v4_source_audit": source_audit,
-                        },
+                        "diagnostics": diagnostics,
                         "algorithm": metadata.get("algorithm"),
                         "algorithm_version": metadata.get("algorithm_version"),
                     },

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { AlertCircle, RefreshCw, Search, Waves, ZoomIn, ZoomOut, Maximize2, ChevronLeft, ChevronRight, Clock3 } from "lucide-react";
-import { errorMessage, fetchBaselineCurves, fetchFormulaV3ShadowCurves, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
+import { errorMessage, fetchBaselineCurves, fetchFormulaV3ShadowCurves, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard, fetchSourceDashboardOverview } from "./api/client";
+import { FormulaV3AnalysisChart } from "./FormulaV3AnalysisChart";
+import { HistoryNavigator, type HistoryOverview } from "./HistoryNavigator";
 import "./QueryAnalytics.css";
 
 type DcnPoint = {
@@ -256,22 +258,26 @@ function Chart({
     if (nextMax > maxTime) { nextMin -= nextMax - maxTime; nextMax = maxTime; }
     setViewWindow(nextSpan >= fullSpan * 0.999 ? null : [nextMin, nextMax]);
   };
+  // Recalculate the automatic value range from only the timestamps currently visible.
+  // This keeps night-time low-volume sections readable after horizontal zoom or pan.
+  const isInVisibleTimeRange = (point: { timestamp_ms: number }) =>
+    point.timestamp_ms >= viewMinTime && point.timestamp_ms <= viewMaxTime;
   const plottedValues = [
     ...drawable.flatMap((item) => [
-      ...item.points.map((point) => point.value),
-      ...(bands.median ? (item.baseline_points || []).map((point) => point.value) : []),
-      ...(bands.outer ? (item.baseline_points || []).flatMap((point) => [
+      ...item.points.filter(isInVisibleTimeRange).map((point) => point.value),
+      ...(bands.median ? (item.baseline_points || []).filter(isInVisibleTimeRange).map((point) => point.value) : []),
+      ...(bands.outer ? (item.baseline_points || []).filter(isInVisibleTimeRange).flatMap((point) => [
         ...(Number.isFinite(point.low_value) ? [Number(point.low_value)] : []),
         ...(Number.isFinite(point.high_value) ? [Number(point.high_value)] : []),
       ]) : []),
-      ...(bands.inner ? (item.baseline_points || []).flatMap((point) => [
+      ...(bands.inner ? (item.baseline_points || []).filter(isInVisibleTimeRange).flatMap((point) => [
         ...(Number.isFinite(point.inner_low_value) ? [Number(point.inner_low_value)] : []),
         ...(Number.isFinite(point.inner_high_value) ? [Number(point.inner_high_value)] : []),
       ]) : []),
     ]),
     ...thresholdSeries.flatMap((line) => [
-      ...line.above.map((point) => point.value),
-      ...line.below.map((point) => point.value),
+      ...line.above.filter(isInVisibleTimeRange).map((point) => point.value),
+      ...line.below.filter(isInVisibleTimeRange).map((point) => point.value),
     ]),
   ];
   if (!plottedValues.length) {
@@ -673,321 +679,6 @@ function medianNumber(values: number[]): number | null {
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
-function FormulaV3ShadowChart({ series, mode = "live" }: { series: DcnSeries; mode?: "live" | "frozen" }) {
-  const frozenMode = mode === "frozen";
-  const frozenModelPoints = (series.formula_v3_frozen_points || [])
-    .filter((point) => Number.isFinite(point.timestamp_ms))
-    .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
-  const liveModelPoints = (series.formula_v3_points || [])
-    .filter((point) => Number.isFinite(point.timestamp_ms))
-    .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
-  const liveReadyPoints = liveModelPoints.filter((point) => point.status === "READY" && Number.isFinite(point.expected));
-  const historicalModelPoints = (series.formula_v3_historical_points || [])
-    .filter((point) => Number.isFinite(point.timestamp_ms))
-    .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
-  // A stale saved artifact must never replace a usable live model curve.
-  // Show its historical chart only when the current live model has no READY rows.
-  const useHistoricalArtifact = !frozenMode && historicalModelPoints.length > 0 && liveReadyPoints.length === 0;
-  const usingSavedArtifact = frozenMode || useHistoricalArtifact || series.formula_v3_source === "historical_artifact";
-  const points = frozenMode ? frozenModelPoints : useHistoricalArtifact ? historicalModelPoints : liveModelPoints;
-  const drawable = points.filter((point) =>
-    (frozenMode ? point.status === "FROZEN_TEST" : point.status === "READY") &&
-    typeof point.expected === "number" && Number.isFinite(point.expected)
-  );
-  const buildMetrics = frozenMode ? {} : useHistoricalArtifact
-    ? series.formula_v3_historical_build_metrics || series.formula_v3_build_metrics || {}
-    : series.formula_v3_build_metrics || {};
-  const liveDiagnostics = frozenMode
-    ? series.formula_v3_frozen_meta || {}
-    : series.formula_v3_live_meta?.diagnostics || {};
-  if (!drawable.length) {
-    const matched = points.length;
-    const latestStatus = matched ? points[matched - 1].status : "NO_MATCH";
-    return <div className="dcn-empty-chart" style={{ minHeight: 72, display: "grid", gap: 5 }}>
-      <strong>{frozenMode
-        ? "Frozen historical V3 reference is not available"
-        : useHistoricalArtifact
-          ? Number(buildMetrics.ready_slots || 0) > 0 ? "Saved Formula v3 build has READY rows; none are in the displayed tail" : "Saved Formula v3 artifact has no READY rows"
-          : buildMetrics.artifact_ready_outside_live_window ? "Saved Formula v3 build is READY; current live window is not" : "Formula v3 has no READY samples in this live window"}</strong>
-      <span>{frozenMode
-        ? series.formula_v3_frozen_meta?.reason || "No eligible saved V3 anchor or weekly references were found for these live timestamps."
-        : useHistoricalArtifact
-          ? "Latest saved artifact tail · " + matched + " rows · READY in full build " + Number(buildMetrics.ready_slots || 0).toLocaleString("en-US") + " / " + Number(buildMetrics.observed_slots || 0).toLocaleString("en-US")
-          : series.formula_v3_reason || (matched ? "Matched " + matched + " samples; latest model state: " + latestStatus : "No Formula v3 Shadow artifact overlaps the current live time window.")}</span>
-      {!useHistoricalArtifact && Object.keys(liveDiagnostics).length > 0 && (
-        <span>
-          {frozenMode
-            ? "Frozen test · valid points " + Number(liveDiagnostics.available_points || 0).toLocaleString("en-US") +
-              " / " + Number(liveDiagnostics.requested_points || 0).toLocaleString("en-US") +
-              " · weekly reference median " + Number(liveDiagnostics.reference_count_median || 0).toFixed(1) + " / 42"
-            : "Live diagnostics · READY " + Number(liveDiagnostics.rows_ready || 0).toLocaleString("en-US") +
-              " / " + Number(liveDiagnostics.rows_input || 0).toLocaleString("en-US") +
-              " · reference " + Number(liveDiagnostics.rows_with_reference || 0).toLocaleString("en-US") +
-              " · level " + Number(liveDiagnostics.rows_with_level || 0).toLocaleString("en-US") +
-              " · calibration warmup " + Number(liveDiagnostics.rows_calibration_warmup || 0).toLocaleString("en-US") +
-              " · required calibration " + Number(liveDiagnostics.minimum_calibration_samples || 0).toLocaleString("en-US")}
-        </span>
-      )}
-      {typeof buildMetrics.ready_slots === "number" && <span>Saved artifact READY rows: {Number(buildMetrics.ready_slots).toLocaleString("en-US")} / {Number(buildMetrics.observed_slots || 0).toLocaleString("en-US")} · Build window: {buildMetrics.window_start || "—"} to {buildMetrics.window_end || "—"}</span>}
-    </div>;
-  }
-  const liveByTime = new Map(series.points.map((point) => [point.timestamp_ms, point.value]));
-  const combined = drawable.flatMap((point) => [
-    point.expected,
-    point.lower_50, point.upper_50, point.lower_80, point.upper_80,
-    liveByTime.get(point.timestamp_ms) ?? (useHistoricalArtifact ? point.actual ?? null : null),
-  ]).filter((value): value is number => value !== null && Number.isFinite(value));
-  const min = Math.min(...combined);
-  const max = Math.max(...combined);
-  const spread = Math.max(max - min, Math.abs(max) * 0.02, 1);
-  const low = min - spread * 0.08;
-  const high = max + spread * 0.08;
-  const firstTimestamp = drawable[0].timestamp_ms;
-  const lastTimestamp = drawable[drawable.length - 1].timestamp_ms;
-  const timeSpan = Math.max(1, lastTimestamp - firstTimestamp);
-  // Use elapsed time, not array position, so outages retain their true visual width.
-  const xAt = (timestamp: number) => 28 + ((timestamp - firstTimestamp) / timeSpan) * 904;
-  const y = (value: number) => 12 + ((high - value) / (high - low)) * 168;
-  const cadenceCandidates = drawable.slice(1)
-    .map((point, index) => point.timestamp_ms - drawable[index].timestamp_ms)
-    .filter((delta) => Number.isFinite(delta) && delta > 0);
-  const sortedCadences = [...cadenceCandidates].sort((a, b) => a - b);
-  const typicalCadence = sortedCadences.length
-    ? sortedCadences[Math.floor(sortedCadences.length / 2)]
-    : 120_000;
-  // Preserve genuine telemetry outages. A gap larger than 1.5× the observed
-  // cadence starts a new visual segment instead of drawing a misleading bridge.
-  const maximumContinuousGap = Math.min(
-    30 * 60_000,
-    Math.max(120_000, typicalCadence * 1.5),
-  );
-  const line = (values: Array<number | null>, offset = 0) => {
-    let drawing = false;
-    return values.reduce((path, value, index) => {
-      const previous = drawable[index - 1 + offset];
-      const current = drawable[index + offset];
-      const hasGap = previous && current &&
-        current.timestamp_ms - previous.timestamp_ms > maximumContinuousGap;
-      if (value === null || !Number.isFinite(value) || hasGap) {
-        drawing = false;
-        if (value === null || !Number.isFinite(value)) return path;
-      }
-      const segment = drawing ? " L " : " M ";
-      drawing = true;
-      return path + segment + xAt(current.timestamp_ms) + " " + y(value as number);
-    }, "");
-  };
-  const band = (lower: Array<number | null>, upper: Array<number | null>) => {
-    const paths: string[] = [];
-    let segment: number[] = [];
-    const flush = () => {
-      if (segment.length >= 2) {
-        const upperPath = segment.map((index) => [xAt(drawable[index].timestamp_ms), y(upper[index] as number)] as const);
-        const lowerPath = segment.map((index) => [xAt(drawable[index].timestamp_ms), y(lower[index] as number)] as const).reverse();
-        paths.push([...upperPath, ...lowerPath]
-          .map(([px, py], index) => (index ? "L " : "M ") + px + " " + py)
-          .join(" ") + " Z");
-      }
-      segment = [];
-    };
-    for (let index = 0; index < lower.length; index += 1) {
-      const valid = lower[index] !== null && upper[index] !== null &&
-        Number.isFinite(lower[index]) && Number.isFinite(upper[index]);
-      const hasGap = index > 0 &&
-        drawable[index].timestamp_ms - drawable[index - 1].timestamp_ms > maximumContinuousGap;
-      if (!valid || hasGap) flush();
-      if (valid) segment.push(index);
-    }
-    flush();
-    return paths.join(" ");
-  };
-  const expected = drawable.map((point) => point.expected);
-  const live = drawable.map((point) => liveByTime.get(point.timestamp_ms) ?? (useHistoricalArtifact ? point.actual ?? null : null));
-  const lower50 = drawable.map((point) => point.lower_50);
-  const upper50 = drawable.map((point) => point.upper_50);
-  const lower80 = drawable.map((point) => point.lower_80);
-  const upper80 = drawable.map((point) => point.upper_80);
-  const latest = drawable.length ? drawable[drawable.length - 1] : points[points.length - 1];
-  const absZ = latest.z === null ? null : Math.abs(latest.z);
-  const stateLabel = latest.status || "UNKNOWN";
-  // Live points are recomputed from Collector V4. Their diagnostics must
-  // come from the same live computation, never from an older saved artifact.
-  // Saved artifact metadata is used only when the chart is explicitly showing
-  // that historical artifact instead of live READY points.
-  const modelDiagnostics = frozenMode
-    ? series.formula_v3_frozen_meta || {}
-    : useHistoricalArtifact
-      ? series.formula_v3_meta?.diagnostics || {}
-      : series.formula_v3_live_meta?.diagnostics || {};
-  const readyCoverage = typeof buildMetrics.ready_coverage_ratio === "number"
-    ? (buildMetrics.ready_coverage_ratio * 100).toFixed(1) + "%"
-    : "—";
-  const validation = formulaV3ValidationMetrics(series, points, frozenMode);
-  let outside80Count = 0;
-  let maxOutside80Streak = 0;
-  let currentOutside80Streak = 0;
-  let previousOutsideTimestamp: number | null = null;
-  let previousOutsideDirection: "above" | "below" | null = null;
-  for (const point of drawable) {
-    const observed = liveByTime.get(point.timestamp_ms) ?? (useHistoricalArtifact ? point.actual ?? undefined : undefined);
-    const direction = observed === undefined
-      ? null
-      : point.upper_80 !== null && observed > point.upper_80
-        ? "above"
-        : point.lower_80 !== null && observed < point.lower_80
-          ? "below"
-          : null;
-    if (direction) outside80Count += 1;
-    if (direction && direction === previousOutsideDirection && previousOutsideTimestamp !== null &&
-        point.timestamp_ms - previousOutsideTimestamp > 0 &&
-        point.timestamp_ms - previousOutsideTimestamp <= maximumContinuousGap) {
-      currentOutside80Streak += 1;
-    } else {
-      currentOutside80Streak = direction ? 1 : 0;
-    }
-    maxOutside80Streak = Math.max(maxOutside80Streak, currentOutside80Streak);
-    previousOutsideTimestamp = point.timestamp_ms;
-    previousOutsideDirection = direction;
-  }
-  const latestReadyPoint = drawable[drawable.length - 1];
-  const latestReadyObserved = liveByTime.get(latestReadyPoint.timestamp_ms) ?? (useHistoricalArtifact ? latestReadyPoint.actual ?? undefined : undefined);
-  const latestReadyDelta = latestReadyObserved === undefined ? null : latestReadyObserved - (latestReadyPoint.expected ?? latestReadyObserved);
-  const latestReadyDirection = latestReadyObserved === undefined
-    ? "NO LIVE MATCH"
-    : latestReadyPoint.upper_80 !== null && latestReadyObserved > latestReadyPoint.upper_80
-      ? "ABOVE 80% BAND"
-      : latestReadyPoint.lower_80 !== null && latestReadyObserved < latestReadyPoint.lower_80
-        ? "BELOW 80% BAND"
-        : "WITHIN 80% BAND";
-  const zValues = drawable.map((point) => point.z);
-  const zPath = (() => {
-    let drawing = false;
-    return zValues.reduce((path, value, index) => {
-      if (value === null || !Number.isFinite(value)) {
-        drawing = false;
-        return path;
-      }
-      const clipped = Math.max(-8, Math.min(8, value));
-      const px = xAt(drawable[index].timestamp_ms);
-      const py = 12 + ((8 - clipped) / 16) * 96;
-      const segment = drawing ? " L " : " M ";
-      drawing = true;
-      return path + segment + px + " " + py;
-    }, "");
-  })();
-  const zY = (value: number) => 12 + ((8 - value) / 16) * 96;
-  return (
-    <div style={{ display: "grid", gap: 8 }}>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", fontSize: 10 }}>
-        <strong style={{ color: "var(--ink)" }}>{frozenMode ? "FROZEN HISTORICAL V3 · LIVE TEST OVERLAY" : useHistoricalArtifact ? "SAVED FORMULA V3 · HISTORICAL ARTIFACT" : usingSavedArtifact ? "SAVED FORMULA V3 · MATCHED TO LIVE TIMESTAMPS" : "FORMULA V3 · LIVE SHADOW"}</strong>
-        <span>{points.length.toLocaleString("en-US")} matched · {drawable.length.toLocaleString("en-US")} {frozenMode ? "TEST" : "READY"}</span>
-        <span>Latest Z: <b>{latest.z === null ? "—" : latest.z.toFixed(2)}</b></span>
-        <span>Latest model state: <b>{stateLabel}</b></span>
-        <span>Actual: <b>{typeof latest.actual === "number" ? numberLabel(latest.actual) : liveByTime.has(latest.timestamp_ms) ? numberLabel(liveByTime.get(latest.timestamp_ms)!) : "—"}</b></span>
-        <span>Base (log1p): <b>{typeof latest.base === "number" ? latest.base.toFixed(4) : "—"}</b></span>
-        <span>Level (log1p): <b>{typeof latest.level === "number" ? latest.level.toFixed(4) : "—"}</b></span>
-        <span>Expected: <b>{typeof latest.expected === "number" ? numberLabel(latest.expected) : "—"}</b></span>
-        <span>Sigma (log1p): <b>{typeof latest.sigma === "number" ? latest.sigma.toFixed(4) : "—"}</b></span>
-        <span>Residual (log1p): <b>{typeof latest.residual === "number" ? latest.residual.toFixed(4) : "—"}</b></span>
-        <span>Weekly references: <b>{latest.reference_count ?? "—"}/42</b></span>
-        <span>Level samples: <b>{latest.level_sample_count ?? "—"}</b></span>
-        <span>Calibration samples: <b>{latest.calibration_sample_count ?? "—"}{typeof modelDiagnostics.minimum_calibration_samples === "number" ? " / " + modelDiagnostics.minimum_calibration_samples.toLocaleString("en-US") : ""}</b></span>
-        {typeof modelDiagnostics.rows_input === "number" && <span>Model history: <b>{modelDiagnostics.rows_input.toLocaleString("en-US")} rows</b></span>}
-        <span>Outside calibrated 80% band: <b>{outside80Count}</b></span>
-        <span>Longest same-side run: <b>{maxOutside80Streak} samples</b></span>
-        <span>{frozenMode ? "Latest test comparison" : "Latest READY"}: <b>{latestReadyDirection}</b></span>
-        {latestReadyDelta !== null && <span>Observed − Expected: <b>{latestReadyDelta > 0 ? "+" : ""}{numberLabel(latestReadyDelta)}</b></span>}
-        <span>{frozenMode ? "Frozen test points" : useHistoricalArtifact ? "Saved artifact tail READY" : "Selected window READY"}: <b>{drawable.length.toLocaleString("en-US")}/{points.length.toLocaleString("en-US")}</b></span>
-        {frozenMode && typeof series.formula_v3_frozen_meta?.anchor_timestamp_ms === "number" && <span>Frozen anchor: <b>{timeLabel(series.formula_v3_frozen_meta.anchor_timestamp_ms)} Iran</b></span>}
-        {useHistoricalArtifact && series.formula_v3_historical_run_id && <span>Saved run: <b>{series.formula_v3_historical_run_id}</b></span>}
-        {typeof buildMetrics.observed_slots === "number" && <span>Artifact READY: <b>{Number(buildMetrics.ready_slots || 0).toLocaleString("en-US")}/{Number(buildMetrics.observed_slots || 0).toLocaleString("en-US")} · {readyCoverage}</b></span>}
-        {typeof buildMetrics.total_build_seconds === "number" && <span>Artifact build: <b>{buildMetrics.total_build_seconds.toFixed(1)}s</b></span>}
-        <span style={{ marginLeft: "auto", color: "var(--muted)" }}>{frozenMode ? "Saved raw artifact seasonal references + exact current Collector V4 observations · frozen Level/calibration" : useHistoricalArtifact ? "Saved CSV · historical time range · not a live overlay" : series.formula_v3_source === "saved_artifact_live_continuation" ? "Saved artifact exact overlap + same V3 model continued on Collector V4 timestamps" : usingSavedArtifact ? "Saved CSV candidate · joined to exact live source timestamps" : series.formula_v3_source === "saved_artifact_warm_started" ? "Collector V4 Hot/Cold SQLite · causal recomputation" : (series.formula_v3_source === "collector_v4_sqlite_recomputed" || series.formula_v3_source === "collector_v4_sqlite") ? "Collector V4 Hot/Cold SQLite · live recomputation" : "Formula v3 source unavailable"}</span>
-      </div>
-      {!useHistoricalArtifact && (
-      <section className="formula-v3-validation" aria-label={"Walk-forward accuracy evidence for " + series.label}>
-        <div className="formula-v3-validation-heading">
-          <div>
-            <strong>{frozenMode ? "FROZEN REFERENCE TEST VALIDATION" : "WALK-FORWARD VALIDATION"}</strong>
-            <span>{frozenMode ? "Current live observations compared with the saved V3 reference · test only, not rolling READY" : "READY predictions compared with actual samples at the same timestamps"}</span>
-          </div>
-          <b>{validation.evaluatedSamples.toLocaleString("en-US")} samples</b>
-        </div>
-        <div className="formula-v3-validation-grid">
-          <div><span>MAE · ACTUAL UNITS</span><strong>{validation.mae === null ? "—" : validation.mae.toLocaleString("en-US", { maximumFractionDigits: 3 })}</strong></div>
-          <div><span>RMSE · ACTUAL UNITS</span><strong>{validation.rmse === null ? "—" : validation.rmse.toLocaleString("en-US", { maximumFractionDigits: 3 })}</strong></div>
-          <div><span>WAPE · RELATIVE ERROR</span><strong>{percentMetric(validation.wapePercent)}</strong></div>
-          <div><span>VS LAST WEEK · ERROR CHANGE</span><strong>{percentMetric(validation.wapeImprovementPercent)}</strong><small>{validation.comparisonSamples.toLocaleString("en-US")} paired samples · Formula WAPE {percentMetric(validation.formulaWapeOnBenchmarkPercent)} vs prior-week WAPE {percentMetric(validation.benchmarkWapePercent)}</small></div>
-          <div><span>BIAS · EXPECTED − ACTUAL</span><strong>{percentMetric(validation.biasPercent)}</strong></div>
-          <div><span>INSIDE 50% BAND</span><strong>{percentMetric(validation.coverage50Percent)}</strong><small>{validation.coverage50Samples.toLocaleString("en-US")} valid intervals · target 50%</small></div>
-          <div><span>INSIDE 80% BAND</span><strong>{percentMetric(validation.coverage80Percent)}</strong><small>{validation.coverage80Samples.toLocaleString("en-US")} valid intervals · target 80%</small></div>
-        </div>
-        <small className="formula-v3-validation-note">
-          {validation.fromTimestamp !== null && validation.toTimestamp !== null
-            ? "Measured window · " + timeLabel(validation.fromTimestamp) + " to " + timeLabel(validation.toTimestamp) + " Iran · "
-            : ""}
-          {frozenMode
-            ? "Frozen-reference WAPE and coverage are descriptive only. Level and calibration quantiles are held at the last historical READY point; these figures are not a rolling walk-forward acceptance result."
-            : "WAPE = sum of absolute errors ÷ sum of absolute actual values. Comparison uses the same paired samples against the exact same-slot value one week earlier. Positive reduction means Formula v3 has lower error; missing pairs are excluded."}
-        </small>
-      </section>
-      )}
-      {useHistoricalArtifact && <small className="formula-v3-validation-note">This is the saved historical CSV artifact, not a live timestamp overlay. Live accuracy metrics are intentionally not calculated across different time ranges.</small>}
-      <svg viewBox="0 0 960 198" role="img" aria-label="Live telemetry compared with Formula v3 expected values and calibrated 50 and 80 percent bands" style={{ width: "100%", height: "auto", display: "block" }}>
-        <path d={band(lower80, upper80)} fill="#60a5fa" fillOpacity="0.14" />
-        <path d={band(lower50, upper50)} fill="#0d9488" fillOpacity="0.22" />
-        <path d={line(expected)} fill="none" stroke="#7c3aed" strokeWidth="2.4" strokeDasharray="7 4" />
-        <path d={line(live)} fill="none" stroke="#2563eb" strokeWidth="1.8" />
-        <line x1="28" x2="932" y1="180" y2="180" stroke="var(--line)" strokeWidth="1" />
-      </svg>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 12, fontSize: 9, color: "var(--muted)" }}>
-        <span><i style={{ display: "inline-block", width: 14, borderTop: "2px solid #2563eb", marginRight: 4 }} />Observed</span>
-        <span><i style={{ display: "inline-block", width: 14, borderTop: "2px dashed #7c3aed", marginRight: 4 }} />Expected</span>
-        <span><i style={{ display: "inline-block", width: 12, height: 8, background: "#0d9488", opacity: 0.5, marginRight: 4 }} />50% calibrated band</span>
-        <span><i style={{ display: "inline-block", width: 12, height: 8, background: "#60a5fa", opacity: 0.5, marginRight: 4 }} />80% calibrated band</span>
-        {absZ !== null && <span>Latest absolute deviation: {absZ.toFixed(2)}σ</span>}
-      </div>
-      <div style={{ fontSize: 9, color: "var(--muted)", fontWeight: 800, letterSpacing: ".05em" }}>WALK-FORWARD Z-SCORE · DISPLAY CLIPPED TO ±8σ</div>
-      <svg viewBox="0 0 960 122" role="img" aria-label="Formula v3 walk-forward Z score with plus and minus three sigma guides" style={{ width: "100%", height: "auto", display: "block" }}>
-        <rect x="28" y={zY(3)} width="904" height={zY(-3) - zY(3)} fill="#0d9488" fillOpacity="0.07" />
-        <line x1="28" x2="932" y1={zY(3)} y2={zY(3)} stroke="#d97706" strokeDasharray="5 4" />
-        <line x1="28" x2="932" y1={zY(-3)} y2={zY(-3)} stroke="#d97706" strokeDasharray="5 4" />
-        <line x1="28" x2="932" y1={zY(0)} y2={zY(0)} stroke="var(--line)" />
-        <path d={zPath} fill="none" stroke="#7c3aed" strokeWidth="1.8" />
-      </svg>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 10, fontSize: 9, color: "var(--muted)" }}>
-        <span>Reference samples · median {typeof modelDiagnostics.reference_count_median === "number" ? modelDiagnostics.reference_count_median.toFixed(1) : "—"} / max {typeof modelDiagnostics.reference_max_samples === "number" ? modelDiagnostics.reference_max_samples : "—"}</span>
-        <span>Level samples · median {typeof modelDiagnostics.level_sample_count_median === "number" ? modelDiagnostics.level_sample_count_median.toFixed(1) : "—"}</span>
-        <span>Calibration samples · median {typeof modelDiagnostics.calibration_sample_count_median === "number" ? modelDiagnostics.calibration_sample_count_median.toFixed(1) : "—"}</span>
-        <span>Workers · {typeof modelDiagnostics.reference_workers === "number" ? modelDiagnostics.reference_workers : "—"}</span>
-        <span>Reference compute · {typeof modelDiagnostics.reference_compute_seconds === "number" ? modelDiagnostics.reference_compute_seconds.toFixed(2) + "s" : "—"}</span>
-      </div>
-      <div style={{ border: "1px solid var(--line)", borderRadius: 8, padding: "9px 11px", display: "grid", gap: 5, fontSize: 10 }}>
-        <strong>{frozenMode ? "HOW THE FROZEN V3 TEST OVERLAY IS BUILT" : "HOW FORMULA V3 BUILDS THIS POINT"}</strong>
-        {frozenMode ? (
-          <>
-            <span>History source: <b>the saved Formula v3 artifact raw observations only</b>. New live points are not added to the historical training reference.</span>
-            <span>1 · Weekly Base and Sigma are recalculated per live timestamp from up to 42 exact references in the artifact (six prior weeks × seven nearby 2-minute slots).</span>
-            <span>2 · Level, m50 and m80 are frozen from the latest earlier READY row in the saved artifact.</span>
-            <span>3 · Current live Actual is compared with Expected = Base + frozen Level; Z and the calibrated 50% / 80% bands are calculated in log1p space.</span>
-            <span>4 · This is an immediate visual test only. It is not rolling live READY, does not update calibration, and cannot activate Core or alerts.</span>
-          </>
-        ) : (
-          <>
-            <span>History source: <b>{series.formula_v3_source === "saved_artifact_warm_started" ? "Collector V4 Hot/Cold SQLite observations" : series.formula_v3_source || "not available"}</b>. Saved Expected values are not copied onto current timestamps.</span>
-            <span>1 · Weekly Base = median of up to 42 exact historical references (six prior weeks × seven nearby 2-minute slots).</span>
-            <span>2 · Sigma = max(1.4826 × MAD of those references, 0.07). It scales the deviation in log1p space.</span>
-            <span>3 · Adaptive Level = median of clean past residuals in [t−26h, t−2h]; Expected = Base + Level.</span>
-            <span>4 · Z = (log1p(Actual) − Expected in log1p space) ÷ Sigma. Calibration bands use only prior 14-day |Z| values.</span>
-            <span>5 · READY requires at least 95% of the expected calibration samples. Missing/gapped points are not filled.</span>
-          </>
-        )}
-      </div>
-      <small style={{ color: "var(--muted)", fontSize: 9 }}>The ±3σ lines are visual reference guides only. Same-side runs and 80% band excursions are diagnostics, not automatic alerts or confirmed incidents.</small>
-    </div>
-  );
-}
-
 function statusText(series: DcnSeries): string {
   if (series.status === "ready") return "data available";
   if (series.status === "no_data") return "waiting for data";
@@ -1343,7 +1034,7 @@ function QueryAnalytics({ panels, search, historical = false, chartRangeKey = "d
                               : "PREVIEW NOT AVAILABLE"}
                     </span>
                   </div>
-                  <FormulaV3ShadowChart series={series} mode={baselineSource === "formula_v3_frozen_reference" ? "frozen" : "live"} />
+                  <FormulaV3AnalysisChart series={series} mode={baselineSource === "formula_v3_frozen_reference" ? "frozen" : "live"} />
                   <small style={{ color: "var(--muted)", fontSize: 9 }}>Read-only comparison · model points are calculated for the selected historical window from Collector V4. Formula v3 does not change active Baseline, alerts, Core decisions or Collector behavior.</small>
                 </section>
                 {hasThresholdInput && !hasBaselineMedian && (
@@ -1397,12 +1088,34 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
   const [limit, setLimit] = useState("180");
   const [rangeHours, setRangeHours] = useState("6");
   const [rangeEndMs, setRangeEndMs] = useState<number | null>(null);
+  const [historyOverview, setHistoryOverview] = useState<HistoryOverview | null>(null);
+  const [historyOverviewError, setHistoryOverviewError] = useState("");
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
   const requestSequence = useRef(0);
 
+  useEffect(() => {
+    if (dashboardType !== "shad-rubika") {
+      setHistoryOverview(null);
+      setHistoryOverviewError("");
+      return;
+    }
+    let active = true;
+    fetchSourceDashboardOverview(90).then((payload) => {
+      if (!active) return;
+      if (payload?.status === "ok" && Array.isArray(payload.series)) {
+        setHistoryOverview(payload as HistoryOverview);
+        setHistoryOverviewError("");
+      } else {
+        setHistoryOverviewError(String(payload?.error || "The 90-day history overview is unavailable."));
+      }
+    }).catch((reason) => {
+      if (active) setHistoryOverviewError(errorMessage(reason));
+    });
+    return () => { active = false; };
+  }, [dashboardType]);
   const refresh = useCallback(async () => {
     const requestId = ++requestSequence.current;
     setLoading(true);
@@ -1572,6 +1285,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             <div className="shad-history-toolbar" role="group" aria-label="Historical chart navigation">
               <Clock3 size={15} />
               <select aria-label="Historical time window" value={rangeHours} onChange={(event) => { setRangeHours(event.target.value); setRangeEndMs(null); }}>
+                <option value="0.25">Last 15 minutes</option>
                 <option value="1">Last 1 hour</option>
                 <option value="6">Last 6 hours</option>
                 <option value="24">Last 24 hours</option>
@@ -1613,6 +1327,17 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
         <p className="dcn-source-note">
           Registry: {data?.registry_series_count ?? "—"} DCN records · visible panels: {filteredPanels.length}/{data?.panel_count ?? "—"} · each repeated source signal is queried once and can appear in more than one original panel.
         </p>
+        {dashboardType === "shad-rubika" && historyOverview && (
+          <HistoryNavigator
+            overview={historyOverview}
+            selectedFromMs={(rangeEndMs ?? historyOverview.window_end_ms) - Number(rangeHours) * 60 * 60 * 1000}
+            selectedToMs={rangeEndMs ?? historyOverview.window_end_ms}
+            onSelectWindowEnd={(timestamp) => setRangeEndMs(timestamp >= Date.now() - 30000 ? null : timestamp)}
+          />
+        )}
+        {dashboardType === "shad-rubika" && historyOverviewError && (
+          <p className="dcn-source-note" role="status">90-day navigator unavailable · {historyOverviewError}</p>
+        )}
       </div>
       {data && data.panels.length > 0 ? (
         <div className="dcn-panel-grid">

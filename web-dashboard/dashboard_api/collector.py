@@ -41,6 +41,21 @@ def handle_collector_get(handler, path: str, parsed, services: dict) -> bool:
         except Exception as exc:
             handler.send_json(500, {"status": "error", "error": f"{type(exc).__name__}: {exc}", "panels": []})
         return True
+    if path == "/api/source-dashboard-overview":
+        from dashboard_api.phase_d_api import api_source_dashboard_overview
+        query = parse_qs(parsed.query)
+        source = str((query.get("source") or [""])[0]).strip()
+        try:
+            days = int((query.get("days") or ["90"])[0])
+            maximum_points = int((query.get("maximum_points") or ["1800"])[0])
+        except (TypeError, ValueError, OverflowError):
+            handler.send_json(400, {"status": "error", "error": "days and maximum_points must be integers", "series": []})
+            return True
+        try:
+            handler.send_json(200, api_source_dashboard_overview(source, days=days, maximum_points=maximum_points))
+        except Exception as exc:
+            handler.send_json(500, {"status": "error", "error": f"{type(exc).__name__}: {exc}", "series": []})
+        return True
     if path == "/api/source-dashboard":
         from dashboard_api.phase_d_api import api_source_dashboard
         query = parse_qs(parsed.query)

@@ -307,7 +307,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self.send_json(404, {
                 "error": f"Unknown API endpoint: {path}",
                 "available": [
-                    "/api/health", "/api/series", "/api/points", "/api/collector/config", "/api/source-dashboard", "/api/dcn/dashboard", "/api/mci-wan/dashboard", "/api/core/monitor-status", "/api/core/evaluations", "/api/core/baselines", "/api/core/rules-config", "/api/history/info", "/api/history/status", "/api/history/collections", "/api/history/start", "/api/history/stop", "/api/baselines/builder/info", "/api/baselines/builder/status", "/api/baselines/builder/runs", "/api/baselines/builder/start", "/api/baselines/builder/stop", "/api/baselines/builder/shadow-curves",
+                    "/api/health", "/api/series", "/api/points", "/api/collector/config", "/api/source-dashboard", "/api/source-dashboard-overview", "/api/dcn/dashboard", "/api/mci-wan/dashboard", "/api/core/monitor-status", "/api/core/evaluations", "/api/core/baselines", "/api/core/rules-config", "/api/history/info", "/api/history/status", "/api/history/collections", "/api/history/start", "/api/history/stop", "/api/baselines/builder/info", "/api/baselines/builder/status", "/api/baselines/builder/runs", "/api/baselines/builder/start", "/api/baselines/builder/stop", "/api/baselines/builder/shadow-curves",
                 ],
             })
             return

@@ -139,3 +139,35 @@
 .formula-v3-validation-note{display:block;margin-top:8px;color:var(--muted);font-size:8px;line-height:1.5;}
 @media(max-width:900px){.formula-v3-executive-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.formula-v3-validation-grid{grid-template-columns:repeat(3,minmax(0,1fr));}}
 @media(max-width:520px){.formula-v3-executive{padding:12px;}.formula-v3-executive-heading{display:grid;}.formula-v3-executive-source{justify-self:start;}.formula-v3-validation-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.formula-v3-validation-heading{align-items:flex-start;}}
+
+
+/* Ninety-day, min/max-preserving history navigator for the Shad/Rubika V4 signals. */
+.shad-history-navigator{
+  display:grid;gap:8px;margin:12px 0 16px;padding:12px 14px;
+  border:1px solid var(--line);border-radius:11px;background:var(--surface);
+}
+.shad-history-navigator-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;}
+.shad-history-navigator-head>div{display:grid;gap:3px;min-width:0;}
+.shad-history-navigator-head strong{color:var(--ink);font-size:9px;font-weight:950;letter-spacing:.08em;}
+.shad-history-navigator-head span{color:var(--muted);font-size:8px;line-height:1.45;}
+.shad-history-navigator-head>small{color:var(--muted);font-size:8px;font-variant-numeric:tabular-nums;}
+.shad-history-navigator-plot{display:block;width:100%;height:64px;overflow:visible;}
+.shad-history-navigator-legend{display:flex;align-items:center;gap:13px;flex-wrap:wrap;color:var(--muted);font-size:8px;}
+.shad-history-navigator-legend span{display:inline-flex;align-items:center;gap:5px;}
+.shad-history-navigator-legend i{display:inline-block;width:15px;height:0;border-top:2px solid;}
+.shad-history-navigator-legend i.sessions{border-color:#2563eb;}
+.shad-history-navigator-legend i.traffic{border-color:#0d9488;}
+.shad-history-navigator-legend small{margin-left:auto;font-size:8px;}
+.shad-history-navigator-slider{display:grid;grid-template-columns:145px minmax(0,1fr) 145px;gap:9px;align-items:center;}
+.shad-history-navigator-slider>span{color:var(--ink-secondary);font-size:8px;font-variant-numeric:tabular-nums;white-space:nowrap;}
+.shad-history-navigator-slider>span:last-child{text-align:right;}
+.shad-history-navigator-slider input{width:100%;min-width:0;accent-color:var(--blue);cursor:pointer;}
+.shad-history-navigator-slider input:disabled{cursor:default;opacity:.5;}
+.shad-history-navigator-foot{padding-top:6px;border-top:1px solid var(--line);color:var(--muted);font-size:8px;line-height:1.45;}
+@media(max-width:640px){
+  .shad-history-navigator{padding:10px;}
+  .shad-history-navigator-slider{grid-template-columns:1fr 1fr;gap:3px 8px;}
+  .shad-history-navigator-slider input{grid-column:1/-1;grid-row:2;}
+  .shad-history-navigator-slider>span:last-child{text-align:right;}
+  .shad-history-navigator-legend small{width:100%;margin-left:0;}
+}

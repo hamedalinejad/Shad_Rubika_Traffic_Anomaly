@@ -15,9 +15,13 @@ if str(WEB_DIR) not in sys.path:
 
 from dashboard_api.web_dashboard_live_formula_v3 import (
     _build_frozen_reference_points,
+    _cache_connection,
     _historical_artifact_rows,
     _latest_ready_artifact_anchor,
     _normalise_observations,
+    _read_cached,
+    _safe_point,
+    _write_cached,
     _slot,
     build_live_formula_v3_shadow,
 )
@@ -307,6 +311,105 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
         self.assertEqual(metadata["live_matched_points"], 0)
         self.assertEqual(len(points), 1)
         self.assertEqual(points[0]["status"], "FROZEN_LIVE_VALUE_MISSING")
+
+
+    def test_live_cache_migrates_diagnostics_and_round_trips_calibration_quantiles(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            cache_path = Path(temporary) / "formula_v3_live_cache.sqlite"
+            with sqlite3.connect(str(cache_path)) as connection:
+                connection.execute(
+                    """
+                    CREATE TABLE formula_v3_live_cache (
+                        series_id TEXT PRIMARY KEY,
+                        fingerprint TEXT NOT NULL,
+                        points_json TEXT NOT NULL,
+                        updated_at_utc TEXT NOT NULL
+                    )
+                    """
+                )
+
+            timestamp = 60_000
+            fingerprint = "test-fingerprint"
+            point = {
+                "timestamp_ms": timestamp,
+                "status": "READY",
+                "m50": 0.62,
+                "m80": 1.18,
+                "abs_z": 0.91,
+                "reference_count": 42,
+                "reference_week_count": 6,
+                "level_sample_count": 700,
+                "calibration_sample_count": 9_800,
+            }
+            diagnostics = {
+                "rows_input": 60_383,
+                "reference_count_median": 41.5,
+                "level_sample_count_median": 702.0,
+                "calibration_sample_count_median": 9_900.0,
+                "reference_compute_seconds": 0.45,
+            }
+
+            _write_cached(
+                cache_path,
+                "SHAD_RUBIKA_TRAFFIC",
+                fingerprint,
+                [point],
+                diagnostics,
+            )
+            cached = _read_cached(
+                cache_path,
+                "SHAD_RUBIKA_TRAFFIC",
+                fingerprint,
+                [timestamp],
+            )
+
+            self.assertIsNotNone(cached)
+            cached_points, cached_diagnostics = cached
+            self.assertEqual(cached_points[0]["m50"], 0.62)
+            self.assertEqual(cached_points[0]["m80"], 1.18)
+            self.assertEqual(cached_points[0]["abs_z"], 0.91)
+            self.assertEqual(cached_diagnostics["rows_input"], 60_383)
+            self.assertEqual(cached_diagnostics["reference_count_median"], 41.5)
+
+            with _cache_connection(cache_path) as connection:
+                columns = {
+                    str(row[1])
+                    for row in connection.execute("PRAGMA table_info(formula_v3_live_cache)")
+                }
+            self.assertIn("diagnostics_json", columns)
+
+    def test_safe_point_preserves_point_in_time_calibration_diagnostics(self):
+        source = {
+            "timestamp_ms": 60_000,
+            "expected": 120.0,
+            "lower_50": 110.0,
+            "upper_50": 130.0,
+            "lower_80": 100.0,
+            "upper_80": 140.0,
+            "z": 0.75,
+            "abs_z": 0.75,
+            "base": 4.0,
+            "level": 0.1,
+            "sigma": 0.07,
+            "residual": 0.12,
+            "clean_residual": 0.1,
+            "expected_log1p": 4.1,
+            "value_log1p": 4.15,
+            "m50": 0.55,
+            "m80": 1.12,
+            "reference_count": 42,
+            "reference_week_count": 6,
+            "level_sample_count": 700,
+            "calibration_sample_count": 10_000,
+            "benchmark_last_week": 118.0,
+            "status": "READY",
+        }
+        point = _safe_point(source)
+        self.assertEqual(point["m50"], 0.55)
+        self.assertEqual(point["m80"], 1.12)
+        self.assertEqual(point["reference_week_count"], 6)
+        self.assertEqual(point["calibration_sample_count"], 10_000)
+        self.assertEqual(point["benchmark_last_week"], 118.0)
 
 
 

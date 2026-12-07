@@ -1,0 +1,962 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  createChart,
+  CrosshairMode,
+  LineSeries,
+  LineStyle,
+  type AutoscaleInfo,
+  type IChartApi,
+  type IPrimitivePaneRenderer,
+  type IPrimitivePaneView,
+  type ISeriesApi,
+  type ISeriesPrimitive,
+  type Logical,
+  type MouseEventParams,
+  type SeriesAttachedParameter,
+  type SeriesType,
+  type Time,
+  type UTCTimestamp,
+} from "lightweight-charts";
+import type { CanvasRenderingTarget2D } from "fancy-canvas";
+import "./FormulaV3AnalysisChart.css";
+
+type ActualPoint = { timestamp_ms: number; value: number };
+type ModelPoint = {
+  timestamp_ms: number;
+  expected: number | null;
+  lower_50: number | null;
+  upper_50: number | null;
+  lower_80: number | null;
+  upper_80: number | null;
+  z: number | null;
+  abs_z?: number | null;
+  base?: number | null;
+  level?: number | null;
+  sigma?: number | null;
+  residual?: number | null;
+  expected_log1p?: number | null;
+  value_log1p?: number | null;
+  m50?: number | null;
+  m80?: number | null;
+  actual?: number | null;
+  reference_count?: number | null;
+  reference_week_count?: number | null;
+  level_sample_count?: number | null;
+  calibration_sample_count?: number | null;
+  benchmark_last_week?: number | null;
+  status: string;
+};
+type SeriesInput = {
+  label: string;
+  points: ActualPoint[];
+  formula_v3_points?: ModelPoint[];
+  formula_v3_historical_points?: ModelPoint[];
+  formula_v3_historical_run_id?: string | null;
+  formula_v3_historical_build_metrics?: BuildMeta | null;
+  formula_v3_build_metrics?: BuildMeta | null;
+  formula_v3_frozen_points?: ModelPoint[];
+  formula_v3_frozen_meta?: Record<string, unknown> | null;
+  formula_v3_status?: string;
+  formula_v3_source?: string | null;
+  formula_v3_reason?: string | null;
+  formula_v3_run_id?: string | null;
+  formula_v3_meta?: Record<string, unknown> | null;
+  formula_v3_live_meta?: Record<string, unknown> | null;
+};
+type BuildMeta = {
+  window_start?: string | null;
+  window_end?: string | null;
+  ready_slots?: number;
+  observed_slots?: number;
+  ready_coverage_ratio?: number | null;
+  total_build_seconds?: number | null;
+};
+type Props = { series: SeriesInput; mode?: "live" | "frozen" };
+type BandPoint = {
+  time: UTCTimestamp;
+  timestamp_ms: number;
+  lower50: number | null;
+  upper50: number | null;
+  lower80: number | null;
+  upper80: number | null;
+};
+type RenderPoint = { x: number; lower50: number; upper50: number; lower80: number; upper80: number };
+type SegmentStats = {
+  label: string;
+  from: number;
+  to: number;
+  count: number;
+  coverage50: number | null;
+  coverage80: number | null;
+  bias: number | null;
+  medianZ: number | null;
+};
+
+const numberFormat = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+const compactFormat = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 2 });
+
+function formatNumber(value: number | null | undefined): string {
+  return typeof value === "number" && Number.isFinite(value) ? numberFormat.format(value) : "—";
+}
+function formatPercent(value: number | null): string {
+  return value === null || !Number.isFinite(value) ? "—" : value.toFixed(1) + "%";
+}
+function formatTime(timestamp: number): string {
+  if (!Number.isFinite(timestamp)) return "—";
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Tehran",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).format(new Date(timestamp));
+}
+function toChartTime(timestampMs: number): UTCTimestamp {
+  return Math.floor(timestampMs / 1000) as UTCTimestamp;
+}
+function finite(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+function median(values: number[]): number | null {
+  const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
+  if (!sorted.length) return null;
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+function quantile(values: number[], q: number): number | null {
+  const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
+  if (!sorted.length) return null;
+  const position = (sorted.length - 1) * q;
+  const lower = Math.floor(position);
+  const fraction = position - lower;
+  return lower + 1 < sorted.length
+    ? sorted[lower] + (sorted[lower + 1] - sorted[lower]) * fraction
+    : sorted[lower];
+}
+function visibleTimeFormatter(time: Time): string {
+  if (typeof time !== "number") return String(time);
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Tehran",
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(new Date(Number(time) * 1000));
+}
+
+class PredictionBandRenderer implements IPrimitivePaneRenderer {
+  private readonly segments: RenderPoint[][];
+  private readonly show50: boolean;
+  private readonly show80: boolean;
+
+  constructor(segments: RenderPoint[][], show50: boolean, show80: boolean) {
+    this.segments = segments;
+    this.show50 = show50;
+    this.show80 = show80;
+  }
+
+  draw(): void {}
+
+  drawBackground(target: CanvasRenderingTarget2D): void {
+    target.useBitmapCoordinateSpace((scope) => {
+      const context = scope.context;
+      context.save();
+      context.scale(scope.horizontalPixelRatio, scope.verticalPixelRatio);
+      for (const segment of this.segments) {
+        if (segment.length < 2) continue;
+        if (this.show80) {
+          const outer = new Path2D();
+          outer.moveTo(segment[0].x, segment[0].upper80);
+          for (let index = 1; index < segment.length; index += 1) {
+            outer.lineTo(segment[index].x, segment[index].upper80);
+          }
+          for (let index = segment.length - 1; index >= 0; index -= 1) {
+            outer.lineTo(segment[index].x, segment[index].lower80);
+          }
+          outer.closePath();
+          context.fillStyle = "rgba(59, 130, 246, 0.13)";
+          context.fill(outer);
+        }
+        if (this.show50) {
+          const inner = new Path2D();
+          inner.moveTo(segment[0].x, segment[0].upper50);
+          for (let index = 1; index < segment.length; index += 1) {
+            inner.lineTo(segment[index].x, segment[index].upper50);
+          }
+          for (let index = segment.length - 1; index >= 0; index -= 1) {
+            inner.lineTo(segment[index].x, segment[index].lower50);
+          }
+          inner.closePath();
+          context.fillStyle = "rgba(13, 148, 136, 0.20)";
+          context.fill(inner);
+        }
+      }
+      context.restore();
+    });
+  }
+}
+
+class PredictionBandPaneView implements IPrimitivePaneView {
+  private readonly source: PredictionBandPrimitive;
+  private segments: RenderPoint[][] = [];
+  private renderer: PredictionBandRenderer | null = null;
+  private show50 = true;
+  private show80 = true;
+
+  constructor(source: PredictionBandPrimitive) {
+    this.source = source;
+  }
+
+  get isShowing50(): boolean { return this.show50; }
+  get isShowing80(): boolean { return this.show80; }
+
+  setVisibility(show50: boolean, show80: boolean): void {
+    this.show50 = show50;
+    this.show80 = show80;
+    this.renderer = this.segments.length
+      ? new PredictionBandRenderer(this.segments, show50, show80)
+      : null;
+  }
+
+  update(): void {
+    const chart = this.source.chart;
+    const series = this.source.series;
+    if (!chart || !series) {
+      this.segments = [];
+      this.renderer = null;
+      return;
+    }
+    const scale = chart.timeScale();
+    const points = this.source.data;
+    const deltas = points.slice(1)
+      .map((point, index) => point.timestamp_ms - points[index].timestamp_ms)
+      .filter((value) => value > 0);
+    const cadence = median(deltas) ?? 120_000;
+    const maxGap = Math.max(120_000, cadence * 1.5);
+    const segments: RenderPoint[][] = [];
+    let current: RenderPoint[] = [];
+    let previousTimestamp: number | null = null;
+    const flush = () => {
+      if (current.length > 1) segments.push(current);
+      current = [];
+    };
+
+    for (const point of points) {
+      const valid50 = finite(point.lower50) && finite(point.upper50) && point.lower50 <= point.upper50;
+      const valid80 = finite(point.lower80) && finite(point.upper80) && point.lower80 <= point.upper80;
+      const valid = (!this.show50 || valid50) && (!this.show80 || valid80) && (this.show50 || this.show80);
+      if (!valid) {
+        flush();
+        previousTimestamp = point.timestamp_ms;
+        continue;
+      }
+      if (previousTimestamp !== null && point.timestamp_ms - previousTimestamp > maxGap) flush();
+      const x = scale.timeToCoordinate(point.time);
+      const lower50 = finite(point.lower50) ? series.priceToCoordinate(point.lower50) : null;
+      const upper50 = finite(point.upper50) ? series.priceToCoordinate(point.upper50) : null;
+      const lower80 = finite(point.lower80) ? series.priceToCoordinate(point.lower80) : null;
+      const upper80 = finite(point.upper80) ? series.priceToCoordinate(point.upper80) : null;
+      const coordinatesReady = x !== null &&
+        (!this.show50 || (lower50 !== null && upper50 !== null)) &&
+        (!this.show80 || (lower80 !== null && upper80 !== null));
+      if (!coordinatesReady) {
+        flush();
+      } else {
+        current.push({
+          x,
+          lower50: lower50 ?? 0,
+          upper50: upper50 ?? 0,
+          lower80: lower80 ?? 0,
+          upper80: upper80 ?? 0,
+        });
+      }
+      previousTimestamp = point.timestamp_ms;
+    }
+    flush();
+    this.segments = segments;
+    this.renderer = segments.length
+      ? new PredictionBandRenderer(segments, this.show50, this.show80)
+      : null;
+  }
+
+  zOrder(): "bottom" {
+    return "bottom";
+  }
+
+  renderer(): IPrimitivePaneRenderer | null {
+    return this.renderer;
+  }
+}
+
+class PredictionBandPrimitive implements ISeriesPrimitive<Time> {
+  private readonly paneView: PredictionBandPaneView;
+  private sourceData: BandPoint[];
+  private requestUpdate: (() => void) | null = null;
+  chart: IChartApi | null = null;
+  series: ISeriesApi<SeriesType> | null = null;
+
+  constructor(data: BandPoint[]) {
+    this.sourceData = data;
+    this.paneView = new PredictionBandPaneView(this);
+  }
+
+  get data(): BandPoint[] {
+    return this.sourceData;
+  }
+
+  setData(data: BandPoint[]): void {
+    this.sourceData = data;
+    this.updateAllViews();
+  }
+
+  setVisibility(show50: boolean, show80: boolean): void {
+    this.paneView.setVisibility(show50, show80);
+    this.paneView.update();
+    this.requestUpdate?.();
+  }
+
+  attached(param: SeriesAttachedParameter<Time>): void {
+    this.chart = param.chart as IChartApi;
+    this.series = param.series as ISeriesApi<SeriesType>;
+    this.requestUpdate = param.requestUpdate;
+    this.updateAllViews();
+  }
+
+  detached(): void {
+    this.chart = null;
+    this.series = null;
+    this.requestUpdate = null;
+  }
+
+  updateAllViews(): void {
+    this.paneView.update();
+    this.requestUpdate?.();
+  }
+
+  paneViews(): readonly IPrimitivePaneView[] {
+    return [this.paneView];
+  }
+
+  autoscaleInfo(startTimePoint: Logical, endTimePoint: Logical): AutoscaleInfo | null {
+    const start = Math.max(0, Math.floor(Number(startTimePoint)));
+    const end = Math.min(this.sourceData.length - 1, Math.ceil(Number(endTimePoint)));
+    if (end < start) return null;
+    let minValue = Number.POSITIVE_INFINITY;
+    let maxValue = Number.NEGATIVE_INFINITY;
+    for (let index = start; index <= end; index += 1) {
+      const point = this.sourceData[index];
+      if (this.paneView.isShowing80 && finite(point.lower80)) minValue = Math.min(minValue, point.lower80);
+      if (this.paneView.isShowing80 && finite(point.upper80)) maxValue = Math.max(maxValue, point.upper80);
+      if (this.paneView.isShowing50 && finite(point.lower50)) minValue = Math.min(minValue, point.lower50);
+      if (this.paneView.isShowing50 && finite(point.upper50)) maxValue = Math.max(maxValue, point.upper50);
+    }
+    return Number.isFinite(minValue) && Number.isFinite(maxValue)
+      ? { priceRange: { minValue, maxValue } }
+      : null;
+  }
+}
+
+function buildSegmentStats(points: ModelPoint[], actualByTime: Map<number, number>): SegmentStats[] {
+  const matched = points.map((point) => ({
+    point,
+    actual: actualByTime.get(point.timestamp_ms) ?? (finite(point.actual) ? point.actual : null),
+  })).filter((item): item is { point: ModelPoint; actual: number } =>
+    item.point.status === "READY" && finite(item.point.expected) && finite(item.actual));
+
+  if (!matched.length) return [];
+  return Array.from({ length: 3 }, (_, index) => {
+    const startIndex = Math.floor(index * matched.length / 3);
+    const endIndex = Math.floor((index + 1) * matched.length / 3);
+    const rows = matched.slice(startIndex, endIndex);
+    let absoluteActual = 0;
+    let signedError = 0;
+    let hits50 = 0;
+    let valid50 = 0;
+    let hits80 = 0;
+    let valid80 = 0;
+    const zValues: number[] = [];
+    for (const row of rows) {
+      const point = row.point;
+      absoluteActual += Math.abs(row.actual);
+      signedError += (point.expected as number) - row.actual;
+      if (finite(point.lower_50) && finite(point.upper_50) && point.lower_50 <= point.upper_50) {
+        valid50 += 1;
+        if (row.actual >= point.lower_50 && row.actual <= point.upper_50) hits50 += 1;
+      }
+      if (finite(point.lower_80) && finite(point.upper_80) && point.lower_80 <= point.upper_80) {
+        valid80 += 1;
+        if (row.actual >= point.lower_80 && row.actual <= point.upper_80) hits80 += 1;
+      }
+      if (finite(point.z)) zValues.push(point.z);
+    }
+    return {
+      label: "Window " + (index + 1),
+      from: rows[0].point.timestamp_ms,
+      to: rows[rows.length - 1].point.timestamp_ms,
+      count: rows.length,
+      coverage50: valid50 ? hits50 / valid50 * 100 : null,
+      coverage80: valid80 ? hits80 / valid80 * 100 : null,
+      bias: absoluteActual > 1e-12 ? signedError / absoluteActual * 100 : null,
+      medianZ: median(zValues),
+    };
+  }).filter((segment) => segment.count > 0);
+}
+
+export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
+  const frozenMode = mode === "frozen";
+  const frozenPoints = (series.formula_v3_frozen_points || [])
+    .filter((point) => Number.isFinite(point.timestamp_ms))
+    .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
+  const livePoints = (series.formula_v3_points || [])
+    .filter((point) => Number.isFinite(point.timestamp_ms))
+    .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
+  const liveReadyPoints = livePoints.filter((point) => point.status === "READY" && finite(point.expected));
+  const historicalPoints = (series.formula_v3_historical_points || [])
+    .filter((point) => Number.isFinite(point.timestamp_ms))
+    .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
+  const useHistoricalArtifact = !frozenMode && historicalPoints.length > 0 && liveReadyPoints.length === 0;
+  const points = frozenMode ? frozenPoints : useHistoricalArtifact ? historicalPoints : livePoints;
+  const drawable = points.filter((point) =>
+    (frozenMode ? point.status === "FROZEN_TEST" : point.status === "READY") && finite(point.expected));
+  const diagnostics = frozenMode
+    ? series.formula_v3_frozen_meta || {}
+    : useHistoricalArtifact
+      ? (series.formula_v3_meta?.diagnostics as Record<string, unknown> | undefined) || {}
+      : (series.formula_v3_live_meta?.diagnostics as Record<string, unknown> | undefined) || {};
+
+  const liveByTime = useMemo(() => new Map(
+    (series.points || []).filter((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value))
+      .map((point) => [point.timestamp_ms, point.value] as const),
+  ), [series.points]);
+  const chartRows = useMemo(() => drawable.map((point) => ({
+    point,
+    actual: liveByTime.get(point.timestamp_ms) ?? (finite(point.actual) ? point.actual : null),
+    time: toChartTime(point.timestamp_ms),
+  })), [drawable, liveByTime]);
+  const latest = drawable.length ? drawable[drawable.length - 1] : points[points.length - 1];
+  const latestTimestamp = latest?.timestamp_ms ?? 0;
+  const chartInput = useMemo(() => ({
+    bands: chartRows.map(({ point, time }) => ({
+      time,
+      timestamp_ms: point.timestamp_ms,
+      lower50: point.lower_50,
+      upper50: point.upper_50,
+      lower80: point.lower_80,
+      upper80: point.upper_80,
+    })),
+    expected: chartRows.map(({ point, time }) => ({ time, value: point.expected as number })),
+    observed: chartRows.filter((row) => finite(row.actual))
+      .map((row) => ({ time: row.time, value: row.actual as number })),
+    z: chartRows.filter((row) => finite(row.point.z)).map(({ point, time }) => ({
+      time,
+      value: Math.max(-8, Math.min(8, point.z as number)),
+    })),
+    firstTime: chartRows[0]?.time ?? null,
+    lastTime: chartRows[chartRows.length - 1]?.time ?? null,
+  }), [chartRows]);
+
+  const mainContainerRef = useRef<HTMLDivElement | null>(null);
+  const zContainerRef = useRef<HTMLDivElement | null>(null);
+  const mainChartRef = useRef<IChartApi | null>(null);
+  const zChartRef = useRef<IChartApi | null>(null);
+  const expectedSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const observedSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const zSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const zUpperGuideRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const zLowerGuideRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const zZeroGuideRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const bandPrimitiveRef = useRef<PredictionBandPrimitive | null>(null);
+  const dataByTimeRef = useRef<Map<number, ModelPoint>>(new Map());
+  const fitModeRef = useRef(true);
+  const [selectedPoint, setSelectedPoint] = useState<ModelPoint | null>(latest ?? null);
+  const [showObserved, setShowObserved] = useState(true);
+  const [showExpected, setShowExpected] = useState(true);
+  const [show50, setShow50] = useState(true);
+  const [show80, setShow80] = useState(true);
+  const [showZ, setShowZ] = useState(true);
+  const [rangePreset, setRangePreset] = useState("fit");
+
+  useEffect(() => {
+    dataByTimeRef.current = new Map(chartRows.map(({ point }) => [Number(toChartTime(point.timestamp_ms)), point]));
+    if (latest) setSelectedPoint(latest);
+  }, [chartRows, latestTimestamp]);
+
+  useEffect(() => {
+    const mainNode = mainContainerRef.current;
+    const zNode = zContainerRef.current;
+    if (!mainNode || !zNode) return;
+
+    const chartOptions = {
+      autoSize: true,
+      layout: { background: { color: "transparent" }, textColor: "#64748b", fontSize: 11 },
+      grid: {
+        vertLines: { color: "rgba(148, 163, 184, 0.12)" },
+        horzLines: { color: "rgba(148, 163, 184, 0.16)" },
+      },
+      crosshair: {
+        mode: CrosshairMode.Normal,
+        vertLine: { color: "#64748b", width: 1 as const, style: LineStyle.Dashed, labelBackgroundColor: "#334155" },
+        horzLine: { color: "#64748b", width: 1 as const, style: LineStyle.Dashed, labelBackgroundColor: "#334155" },
+      },
+      rightPriceScale: {
+        borderColor: "rgba(148, 163, 184, 0.25)",
+        scaleMargins: { top: 0.12, bottom: 0.12 },
+      },
+      timeScale: {
+        borderColor: "rgba(148, 163, 184, 0.25)",
+        timeVisible: true,
+        secondsVisible: false,
+        rightOffset: 2,
+        barSpacing: 7,
+        fixLeftEdge: false,
+        fixRightEdge: false,
+      },
+      localization: { locale: "en-GB", timeFormatter: visibleTimeFormatter },
+      handleScale: {
+        mouseWheel: true,
+        pinch: true,
+        axisPressedMouseMove: { time: true, price: true },
+        axisDoubleClickReset: { time: true, price: true },
+      },
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: false,
+      },
+    } as const;
+
+    const main = createChart(mainNode, { ...chartOptions, height: 282 });
+    const zChart = createChart(zNode, { ...chartOptions, height: 126 });
+    const expected = main.addSeries(LineSeries, {
+      color: "#7c3aed",
+      lineWidth: 2,
+      lineStyle: LineStyle.Dashed,
+      lastValueVisible: true,
+      priceLineVisible: false,
+      crosshairMarkerVisible: true,
+      priceFormat: { type: "custom", minMove: 1, formatter: (price: number) => compactFormat.format(price) },
+      title: "Expected",
+    });
+    const observed = main.addSeries(LineSeries, {
+      color: "#2563eb",
+      lineWidth: 2,
+      lastValueVisible: true,
+      priceLineVisible: true,
+      crosshairMarkerVisible: true,
+      priceFormat: { type: "custom", minMove: 1, formatter: (price: number) => compactFormat.format(price) },
+      title: "Observed",
+    });
+    const z = zChart.addSeries(LineSeries, {
+      color: "#7c3aed",
+      lineWidth: 1.8,
+      lastValueVisible: true,
+      priceLineVisible: false,
+      crosshairMarkerVisible: true,
+      title: "Z-Score",
+    });
+    const upperGuide = zChart.addSeries(LineSeries, {
+      color: "#d97706",
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      crosshairMarkerVisible: false,
+    });
+    const lowerGuide = zChart.addSeries(LineSeries, {
+      color: "#d97706",
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      crosshairMarkerVisible: false,
+    });
+    const zeroGuide = zChart.addSeries(LineSeries, {
+      color: "rgba(100, 116, 139, 0.7)",
+      lineWidth: 1,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      crosshairMarkerVisible: false,
+    });
+    const bandPrimitive = new PredictionBandPrimitive([]);
+    expected.attachPrimitive(bandPrimitive);
+
+    expectedSeriesRef.current = expected;
+    observedSeriesRef.current = observed;
+    zSeriesRef.current = z;
+    zUpperGuideRef.current = upperGuide;
+    zLowerGuideRef.current = lowerGuide;
+    zZeroGuideRef.current = zeroGuide;
+    mainChartRef.current = main;
+    zChartRef.current = zChart;
+    bandPrimitiveRef.current = bandPrimitive;
+
+    const syncRange = (source: IChartApi, target: IChartApi) => {
+      const range = source.timeScale().getVisibleLogicalRange();
+      const current = target.timeScale().getVisibleLogicalRange();
+      if (!range) return;
+      if (current && Math.abs(current.from - range.from) < 0.05 && Math.abs(current.to - range.to) < 0.05) return;
+      target.timeScale().setVisibleLogicalRange(range);
+    };
+    const syncMainRange = () => syncRange(main, zChart);
+    const syncZRange = () => syncRange(zChart, main);
+    main.timeScale().subscribeVisibleLogicalRangeChange(syncMainRange);
+    zChart.timeScale().subscribeVisibleLogicalRangeChange(syncZRange);
+
+    let crosshairSync = false;
+    const mainCrosshair = (param: MouseEventParams<UTCTimestamp>) => {
+      if (crosshairSync) return;
+      if (typeof param.time !== "number") {
+        setSelectedPoint(latest ?? null);
+        zChart.clearCrosshairPosition();
+        return;
+      }
+      const point = dataByTimeRef.current.get(Number(param.time));
+      if (!point) return;
+      setSelectedPoint(point);
+      if (finite(point.z)) {
+        crosshairSync = true;
+        zChart.setCrosshairPosition(Math.max(-8, Math.min(8, point.z)), param.time, z);
+        crosshairSync = false;
+      } else {
+        zChart.clearCrosshairPosition();
+      }
+    };
+    const zCrosshair = (param: MouseEventParams<UTCTimestamp>) => {
+      if (crosshairSync) return;
+      if (typeof param.time !== "number") {
+        setSelectedPoint(latest ?? null);
+        main.clearCrosshairPosition();
+        return;
+      }
+      const point = dataByTimeRef.current.get(Number(param.time));
+      if (!point) return;
+      setSelectedPoint(point);
+      if (finite(point.expected)) {
+        crosshairSync = true;
+        main.setCrosshairPosition(point.expected, param.time, expected);
+        crosshairSync = false;
+      } else {
+        main.clearCrosshairPosition();
+      }
+    };
+    main.subscribeCrosshairMove(mainCrosshair);
+    zChart.subscribeCrosshairMove(zCrosshair);
+
+    return () => {
+      main.unsubscribeCrosshairMove(mainCrosshair);
+      zChart.unsubscribeCrosshairMove(zCrosshair);
+      main.timeScale().unsubscribeVisibleLogicalRangeChange(syncMainRange);
+      zChart.timeScale().unsubscribeVisibleLogicalRangeChange(syncZRange);
+      expected.detachPrimitive(bandPrimitive);
+      main.remove();
+      zChart.remove();
+      mainChartRef.current = null;
+      zChartRef.current = null;
+      expectedSeriesRef.current = null;
+      observedSeriesRef.current = null;
+      zSeriesRef.current = null;
+      zUpperGuideRef.current = null;
+      zLowerGuideRef.current = null;
+      zZeroGuideRef.current = null;
+      bandPrimitiveRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const main = mainChartRef.current;
+    const zChart = zChartRef.current;
+    const expected = expectedSeriesRef.current;
+    const observed = observedSeriesRef.current;
+    const z = zSeriesRef.current;
+    const zUpper = zUpperGuideRef.current;
+    const zLower = zLowerGuideRef.current;
+    const zZero = zZeroGuideRef.current;
+    const band = bandPrimitiveRef.current;
+    if (!main || !zChart || !expected || !observed || !z || !zUpper || !zLower || !zZero || !band) return;
+
+    const previousRange = main.timeScale().getVisibleRange();
+    expected.setData(chartInput.expected);
+    observed.setData(chartInput.observed);
+    band.setData(chartInput.bands);
+    z.setData(chartInput.z);
+
+    const guideData = chartInput.firstTime !== null && chartInput.lastTime !== null
+      ? chartInput.firstTime === chartInput.lastTime
+        ? [{ time: chartInput.firstTime, value: 3 }]
+        : [
+            { time: chartInput.firstTime, value: 3 },
+            { time: chartInput.lastTime, value: 3 },
+          ]
+      : [];
+    zUpper.setData(guideData);
+    zLower.setData(guideData.map((item) => ({ time: item.time, value: -3 })));
+    zZero.setData(guideData.map((item) => ({ time: item.time, value: 0 })));
+
+    if (fitModeRef.current || !previousRange) {
+      main.timeScale().fitContent();
+      const range = main.timeScale().getVisibleLogicalRange();
+      if (range) zChart.timeScale().setVisibleLogicalRange(range);
+    } else {
+      try {
+        main.timeScale().setVisibleRange(previousRange);
+      } catch {
+        main.timeScale().fitContent();
+      }
+    }
+  }, [chartInput]);
+
+  useEffect(() => {
+    expectedSeriesRef.current?.applyOptions({ visible: showExpected });
+    observedSeriesRef.current?.applyOptions({ visible: showObserved });
+    bandPrimitiveRef.current?.setVisibility(show50, show80);
+  }, [showObserved, showExpected, show50, show80]);
+
+  const selected = selectedPoint || latest || null;
+  const selectedActual = selected
+    ? liveByTime.get(selected.timestamp_ms) ?? (finite(selected.actual) ? selected.actual : null)
+    : null;
+  const matched = chartRows.filter((row) => row.actual !== null);
+  let absoluteErrorSum = 0;
+  let squaredErrorSum = 0;
+  let errorSum = 0;
+  let actualSum = 0;
+  let benchmarkErrorSum = 0;
+  let benchmarkFormulaErrorSum = 0;
+  let benchmarkActualSum = 0;
+  let benchmarkSamples = 0;
+  const absZValues: number[] = [];
+  const m50Values: number[] = [];
+  const m80Values: number[] = [];
+  const sigmaValues: number[] = [];
+  let outsideAbove = 0;
+  let outsideBelow = 0;
+  let hits50 = 0;
+  let samples50 = 0;
+  let hits80 = 0;
+  let samples80 = 0;
+  for (const row of matched) {
+    const point = row.point;
+    const actual = row.actual as number;
+    const error = (point.expected as number) - actual;
+    absoluteErrorSum += Math.abs(error);
+    squaredErrorSum += error * error;
+    errorSum += error;
+    actualSum += Math.abs(actual);
+    if (finite(point.benchmark_last_week)) {
+      benchmarkErrorSum += Math.abs(point.benchmark_last_week - actual);
+      benchmarkFormulaErrorSum += Math.abs(error);
+      benchmarkActualSum += Math.abs(actual);
+      benchmarkSamples += 1;
+    }
+    if (finite(point.z)) absZValues.push(Math.abs(point.z));
+    if (finite(point.m50)) m50Values.push(point.m50);
+    if (finite(point.m80)) m80Values.push(point.m80);
+    if (finite(point.sigma)) sigmaValues.push(point.sigma);
+    if (finite(point.lower_50) && finite(point.upper_50) && point.lower_50 <= point.upper_50) {
+      samples50 += 1;
+      if (actual >= point.lower_50 && actual <= point.upper_50) hits50 += 1;
+    }
+    if (finite(point.lower_80) && finite(point.upper_80) && point.lower_80 <= point.upper_80) {
+      samples80 += 1;
+      if (actual >= point.lower_80 && actual <= point.upper_80) hits80 += 1;
+      else if (actual > point.upper_80) outsideAbove += 1;
+      else outsideBelow += 1;
+    }
+  }
+  const coverage50 = samples50 ? hits50 / samples50 * 100 : null;
+  const coverage80 = samples80 ? hits80 / samples80 * 100 : null;
+  const bias = actualSum > 1e-12 ? errorSum / actualSum * 100 : null;
+  const mae = matched.length ? absoluteErrorSum / matched.length : null;
+  const rmse = matched.length ? Math.sqrt(squaredErrorSum / matched.length) : null;
+  const wape = actualSum > 1e-12 ? absoluteErrorSum / actualSum * 100 : null;
+  const benchmarkWape = benchmarkActualSum > 1e-12 ? benchmarkErrorSum / benchmarkActualSum * 100 : null;
+  const formulaBenchmarkWape = benchmarkActualSum > 1e-12 ? benchmarkFormulaErrorSum / benchmarkActualSum * 100 : null;
+  const benchmarkImprovement = benchmarkWape !== null && benchmarkWape > 1e-12 && formulaBenchmarkWape !== null
+    ? (benchmarkWape - formulaBenchmarkWape) / benchmarkWape * 100
+    : null;
+  const zMedian = median(chartRows.map((row) => row.point.z).filter(finite));
+  const absZ95 = quantile(absZValues, 0.95);
+  const segments = buildSegmentStats(drawable, liveByTime);
+  const latestDirection = selectedActual === null || !selected
+    ? "NO LIVE MATCH"
+    : finite(selected.upper_80) && selectedActual > selected.upper_80
+      ? "ABOVE 80% BAND"
+      : finite(selected.lower_80) && selectedActual < selected.lower_80
+        ? "BELOW 80% BAND"
+        : "WITHIN 80% BAND";
+
+  const applyDuration = (durationMs: number | null) => {
+    const main = mainChartRef.current;
+    const zChart = zChartRef.current;
+    if (!main || !zChart) return;
+    setRangePreset(durationMs === null ? "fit" : String(durationMs));
+    fitModeRef.current = durationMs === null;
+    if (durationMs === null || chartInput.firstTime === null || chartInput.lastTime === null) {
+      main.timeScale().fitContent();
+      const range = main.timeScale().getVisibleLogicalRange();
+      if (range) zChart.timeScale().setVisibleLogicalRange(range);
+      return;
+    }
+    const last = Number(chartInput.lastTime) as UTCTimestamp;
+    const first = Number(chartInput.firstTime) as UTCTimestamp;
+    const from = Math.max(Number(first), Number(last) - durationMs / 1000) as UTCTimestamp;
+    main.timeScale().setVisibleRange({ from, to: last });
+  };
+
+  const modelRows = points.length;
+  const historyDays = typeof diagnostics.history_context_days === "number" ? Number(diagnostics.history_context_days) : 84;
+  const historyRows = typeof diagnostics.historical_context_rows === "number"
+    ? Number(diagnostics.historical_context_rows)
+    : typeof diagnostics.rows_input === "number" ? Number(diagnostics.rows_input) : null;
+  const cacheHit = diagnostics.cache_hit === true;
+  const offlineBuild = useHistoricalArtifact
+    ? series.formula_v3_historical_build_metrics || series.formula_v3_build_metrics || null
+    : series.formula_v3_build_metrics || null;
+
+  return (
+    <div className="formula-v3-analysis">
+      <div className="formula-v3-analysis-heading">
+        <div>
+          <strong>{frozenMode ? "FROZEN HISTORICAL V3 · LIVE TEST" : useHistoricalArtifact ? "SAVED FORMULA V3 · HISTORICAL ARTIFACT" : "FORMULA V3 · LIVE WALK-FORWARD"}</strong>
+          <span>{modelRows.toLocaleString("en-US")} matched · {drawable.length.toLocaleString("en-US")} {frozenMode ? "test points" : "READY predictions"}</span>
+        </div>
+        <div className={"formula-v3-analysis-status " + (drawable.length ? "is-ready" : "is-empty")}>{drawable.length ? "MODEL POINTS READY" : "NO READY POINTS"}</div>
+      </div>
+
+      {!drawable.length && (
+        <div className="formula-v3-analysis-empty">
+          <strong>{useHistoricalArtifact ? "Saved Formula V3 artifact has no READY rows in this window" : "Formula V3 has no READY predictions in this window"}</strong>
+          <span>{series.formula_v3_reason || "The selected source window does not contain enough causal reference, level, or calibration history."}</span>
+          {historyRows !== null && <small>Live history context: {historyRows.toLocaleString("en-US")} rows · {historyDays} days</small>}
+        </div>
+      )}
+
+      <div className="formula-v3-analysis-controls" role="group" aria-label="Formula V3 chart time range">
+        <span>TIME RANGE</span>
+        <button type="button" className={rangePreset === "900000" ? "is-active" : ""} onClick={() => applyDuration(15 * 60_000)}>15m</button>
+        <button type="button" className={rangePreset === "3600000" ? "is-active" : ""} onClick={() => applyDuration(60 * 60_000)}>1h</button>
+        <button type="button" className={rangePreset === "21600000" ? "is-active" : ""} onClick={() => applyDuration(6 * 60 * 60_000)}>6h</button>
+        <button type="button" className={rangePreset === "86400000" ? "is-active" : ""} onClick={() => applyDuration(24 * 60 * 60_000)}>24h</button>
+        <button type="button" className={rangePreset === "604800000" ? "is-active" : ""} onClick={() => applyDuration(7 * 24 * 60 * 60_000)}>7d</button>
+        <button type="button" className={rangePreset === "fit" ? "is-active" : ""} onClick={() => applyDuration(null)}>Fit</button>
+        <span className="formula-v3-analysis-hint">Drag to pan · Wheel to zoom time · Drag the price scale to zoom values · Crosshair is shared with Z-Score</span>
+      </div>
+
+      <div className="formula-v3-chart-legend">
+        <button type="button" aria-pressed={showObserved} onClick={() => setShowObserved((value) => !value)}><i className="observed" />Observed</button>
+        <button type="button" aria-pressed={showExpected} onClick={() => setShowExpected((value) => !value)}><i className="expected" />Expected</button>
+        <button type="button" aria-pressed={show50} onClick={() => setShow50((value) => !value)}><i className="band50" />50% calibrated band</button>
+        <button type="button" aria-pressed={show80} onClick={() => setShow80((value) => !value)}><i className="band80" />80% calibrated band</button>
+        <button type="button" aria-pressed={showZ} onClick={() => setShowZ((value) => !value)}><i className="zscore" />Z-Score</button>
+      </div>
+
+      <div className="formula-v3-chart-main" ref={mainContainerRef} aria-label="Formula V3 observed, expected and calibrated prediction bands" />
+      {showZ && <div className="formula-v3-z-heading"><strong>WALK-FORWARD Z-SCORE</strong><span>Visual range is clipped to ±8σ; tooltip retains the full calculated Z value</span></div>}
+      <div className="formula-v3-chart-z" ref={zContainerRef} style={{ display: showZ ? "block" : "none" }} aria-label="Formula V3 Z score chart" />
+
+      <section className="formula-v3-crosshair-tooltip" aria-live="polite">
+        <div className="formula-v3-crosshair-time">
+          <strong>{selected ? formatTime(selected.timestamp_ms) + " IRAN" : "Move the crosshair over either chart"}</strong>
+          <span>{selected?.status || "UNKNOWN"} · {latestDirection}</span>
+        </div>
+        <div><span>OBSERVED</span><strong>{formatNumber(selectedActual)}</strong></div>
+        <div><span>EXPECTED</span><strong>{formatNumber(selected?.expected)}</strong></div>
+        <div><span>50% BAND</span><strong>{formatNumber(selected?.lower_50)} — {formatNumber(selected?.upper_50)}</strong></div>
+        <div><span>80% BAND</span><strong>{formatNumber(selected?.lower_80)} — {formatNumber(selected?.upper_80)}</strong></div>
+        <div><span>Z-SCORE</span><strong>{formatNumber(selected?.z)}σ</strong></div>
+        <div><span>BASE · LOG1P</span><strong>{formatNumber(selected?.base)}</strong></div>
+        <div><span>LEVEL · LOG1P</span><strong>{formatNumber(selected?.level)}</strong></div>
+        <div><span>RESIDUAL · LOG1P</span><strong>{formatNumber(selected?.residual)}</strong></div>
+        <div><span>SIGMA · LOG1P</span><strong>{formatNumber(selected?.sigma)}</strong></div>
+        <div><span>m50 / m80</span><strong>{formatNumber(selected?.m50)} / {formatNumber(selected?.m80)}</strong></div>
+        <div><span>REFERENCES / WEEKS</span><strong>{selected?.reference_count ?? "—"}/42 · {selected?.reference_week_count ?? "—"}/6</strong></div>
+        <div><span>LEVEL SAMPLES</span><strong>{selected?.level_sample_count ?? "—"}</strong></div>
+        <div><span>CALIBRATION N</span><strong>{selected?.calibration_sample_count ?? "—"}</strong></div>
+        <div><span>LAST-WEEK ACTUAL</span><strong>{formatNumber(selected?.benchmark_last_week)}</strong></div>
+      </section>
+
+      {!useHistoricalArtifact && (
+        <>
+          <section className="formula-v3-validation" aria-label={"Walk-forward accuracy evidence for " + series.label}>
+            <div className="formula-v3-validation-heading">
+              <div><strong>WALK-FORWARD VALIDATION</strong><span>READY predictions compared with actual samples at the same timestamps</span></div>
+              <b>{matched.length.toLocaleString("en-US")} samples</b>
+            </div>
+            <div className="formula-v3-validation-grid">
+              <div><span>MAE · ACTUAL UNITS</span><strong>{formatNumber(mae)}</strong></div>
+              <div><span>RMSE · ACTUAL UNITS</span><strong>{formatNumber(rmse)}</strong></div>
+              <div><span>WAPE · RELATIVE ERROR</span><strong>{formatPercent(wape)}</strong></div>
+              <div><span>VS LAST WEEK · ERROR CHANGE</span><strong>{formatPercent(benchmarkImprovement)}</strong><small>{benchmarkSamples.toLocaleString("en-US")} paired samples · Formula WAPE {formatPercent(formulaBenchmarkWape)} vs prior-week WAPE {formatPercent(benchmarkWape)}</small></div>
+              <div><span>BIAS · EXPECTED − ACTUAL</span><strong>{formatPercent(bias)}</strong></div>
+              <div><span>INSIDE 50% BAND</span><strong>{formatPercent(coverage50)}</strong><small>{samples50.toLocaleString("en-US")} valid intervals · target 50%</small></div>
+              <div><span>INSIDE 80% BAND</span><strong>{formatPercent(coverage80)}</strong><small>{samples80.toLocaleString("en-US")} valid intervals · target 80%</small></div>
+              <div><span>MEDIAN Z</span><strong>{formatNumber(zMedian)}σ</strong></div>
+              <div><span>P95 ABSOLUTE Z</span><strong>{formatNumber(absZ95)}σ</strong></div>
+              <div><span>OUTSIDE 80% · ABOVE / BELOW</span><strong>{outsideAbove} / {outsideBelow}</strong></div>
+            </div>
+          </section>
+
+          <section className="formula-v3-calibration-diagnostics">
+            <div className="formula-v3-calibration-heading">
+              <div><strong>TRAFFIC / SESSIONS CALIBRATION DIAGNOSTICS</strong><span>Temporal slices reveal whether misses are persistent, directional, or concentrated in one part of the window</span></div>
+              <small>Read-only · no band or model adjustment</small>
+            </div>
+            <div className="formula-v3-calibration-grid">
+              <div><span>MEDIAN m50</span><strong>{formatNumber(median(m50Values))}</strong><small>Prior 14-day |Z| quantile</small></div>
+              <div><span>MEDIAN m80</span><strong>{formatNumber(median(m80Values))}</strong><small>Prior 14-day |Z| quantile</small></div>
+              <div><span>MEDIAN SIGMA</span><strong>{formatNumber(median(sigmaValues))}</strong><small>Log1p scale</small></div>
+              <div><span>MEDIAN |Z|</span><strong>{formatNumber(median(absZValues))}</strong><small>Absolute model deviation</small></div>
+            </div>
+            <div className="formula-v3-slice-table">
+              <div className="formula-v3-slice-row is-header"><span>TIME SLICE</span><span>READY</span><span>50% COVERAGE</span><span>80% COVERAGE</span><span>BIAS</span><span>MEDIAN Z</span></div>
+              {segments.map((segment) => (
+                <div className="formula-v3-slice-row" key={segment.label}>
+                  <span>{segment.label}<small>{formatTime(segment.from)} — {formatTime(segment.to)}</small></span>
+                  <span>{segment.count}</span>
+                  <span>{formatPercent(segment.coverage50)}</span>
+                  <span>{formatPercent(segment.coverage80)}</span>
+                  <span>{formatPercent(segment.bias)}</span>
+                  <span>{formatNumber(segment.medianZ)}σ</span>
+                </div>
+              ))}
+            </div>
+            <small className="formula-v3-calibration-note">m50 and m80 are the point-in-time rolling quantiles computed from strictly prior calibration samples. Their display is diagnostic only: source observations, Sigma, expected values, and calibrated limits remain unchanged.</small>
+          </section>
+        </>
+      )}
+
+      <div className="formula-v3-history-meta">
+        <span>History source: <b>Collector V4 Hot/Cold SQLite</b></span>
+        <span>Live causal context: <b>{historyDays} days</b></span>
+        <span>Live history rows: <b>{historyRows === null ? "—" : historyRows.toLocaleString("en-US")}</b></span>
+        <span>Cache: <b>{cacheHit ? "HIT · diagnostics restored" : "RECOMPUTED"}</b></span>
+        {offlineBuild?.window_start && offlineBuild?.window_end && (
+          <span>Offline build window: <b>{offlineBuild.window_start} — {offlineBuild.window_end}</b></span>
+        )}
+        {typeof offlineBuild?.observed_slots === "number" && (
+          <span>Offline READY: <b>{Number(offlineBuild.ready_slots || 0).toLocaleString("en-US")}/{offlineBuild.observed_slots.toLocaleString("en-US")}</b></span>
+        )}
+        {typeof diagnostics.reference_count_median === "number" && <span>Reference median: <b>{Number(diagnostics.reference_count_median).toFixed(1)}/42</b></span>}
+        {typeof diagnostics.level_sample_count_median === "number" && <span>Level median: <b>{Number(diagnostics.level_sample_count_median).toFixed(1)}</b></span>}
+        {typeof diagnostics.calibration_sample_count_median === "number" && <span>Calibration median: <b>{Number(diagnostics.calibration_sample_count_median).toFixed(1)}</b></span>}
+        {typeof diagnostics.reference_compute_seconds === "number" && <span>Reference compute: <b>{Number(diagnostics.reference_compute_seconds).toFixed(2)}s</b></span>}
+        {useHistoricalArtifact && series.formula_v3_historical_run_id && <span>Saved run: <b>{series.formula_v3_historical_run_id}</b></span>}
+      </div>
+
+      <div className="formula-v3-how-it-works">
+        <strong>HOW FORMULA V3 BUILDS EACH POINT</strong>
+        <span>1 · Weekly Base = median of up to 42 exact historical references (six prior weeks × seven nearby 2-minute slots).</span>
+        <span>2 · Sigma = max(1.4826 × MAD of those references, 0.07), in log1p space.</span>
+        <span>3 · Adaptive Level = median of clean past residuals in [t−26h, t−2h]; Expected = Base + Level.</span>
+        <span>4 · Z = (log1p(Actual) − Expected in log1p space) ÷ Sigma. m50/m80 use only strictly prior 14-day |Z| samples.</span>
+        <span>5 · READY requires at least 95% of expected calibration samples. Missing or gapped source points are not filled.</span>
+      </div>
+      <small className="formula-v3-analysis-foot">Prediction bands are rendered from their actual calculated limits. The chart applies visible-range autoscaling only; it does not widen, rescale, or alter any model values. The ±3σ Z guides are visual references, not automatic incident declarations.</small>
+    </div>
+  );
+}
