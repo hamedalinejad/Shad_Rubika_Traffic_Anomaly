@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { AlertCircle, RefreshCw, Search, Waves, ZoomIn, ZoomOut, Maximize2, ChevronLeft, ChevronRight, Clock3 } from "lucide-react";
 import { errorMessage, fetchBaselineCurves, fetchFormulaV3ShadowCurves, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
 import "./QueryAnalytics.css";
+import { FormulaV3LineChart } from "./FormulaV3LineChart";
 
 type DcnPoint = {
   timestamp_ms: number;
@@ -732,22 +733,6 @@ function FormulaV3ShadowChart({ series, mode = "live" }: { series: DcnSeries; mo
     </div>;
   }
   const liveByTime = new Map(series.points.map((point) => [point.timestamp_ms, point.value]));
-  const combined = drawable.flatMap((point) => [
-    point.expected,
-    point.lower_50, point.upper_50, point.lower_80, point.upper_80,
-    liveByTime.get(point.timestamp_ms) ?? (useHistoricalArtifact ? point.actual ?? null : null),
-  ]).filter((value): value is number => value !== null && Number.isFinite(value));
-  const min = Math.min(...combined);
-  const max = Math.max(...combined);
-  const spread = Math.max(max - min, Math.abs(max) * 0.02, 1);
-  const low = min - spread * 0.08;
-  const high = max + spread * 0.08;
-  const firstTimestamp = drawable[0].timestamp_ms;
-  const lastTimestamp = drawable[drawable.length - 1].timestamp_ms;
-  const timeSpan = Math.max(1, lastTimestamp - firstTimestamp);
-  // Use elapsed time, not array position, so outages retain their true visual width.
-  const xAt = (timestamp: number) => 28 + ((timestamp - firstTimestamp) / timeSpan) * 904;
-  const y = (value: number) => 12 + ((high - value) / (high - low)) * 168;
   const cadenceCandidates = drawable.slice(1)
     .map((point, index) => point.timestamp_ms - drawable[index].timestamp_ms)
     .filter((delta) => Number.isFinite(delta) && delta > 0);
@@ -933,35 +918,12 @@ function FormulaV3ShadowChart({ series, mode = "live" }: { series: DcnSeries; mo
       </section>
       )}
       {useHistoricalArtifact && <small className="formula-v3-validation-note">This is the saved historical CSV artifact, not a live timestamp overlay. Live accuracy metrics are intentionally not calculated across different time ranges.</small>}
-      <svg viewBox="0 0 960 198" role="img" aria-label="Live telemetry compared with Formula v3 expected values and calibrated 50 and 80 percent bands" style={{ width: "100%", height: "auto", display: "block" }}>
-        <path d={band(lower80, upper80)} fill="#60a5fa" fillOpacity="0.14" />
-        <path d={band(lower50, upper50)} fill="#0d9488" fillOpacity="0.22" />
-        <path d={line(expected)} fill="none" stroke="#7c3aed" strokeWidth="2.4" strokeDasharray="7 4" />
-        <path d={line(live)} fill="none" stroke="#2563eb" strokeWidth="1.8" />
-        <line x1="28" x2="932" y1="180" y2="180" stroke="var(--line)" strokeWidth="1" />
-      </svg>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 12, fontSize: 9, color: "var(--muted)" }}>
-        <span><i style={{ display: "inline-block", width: 14, borderTop: "2px solid #2563eb", marginRight: 4 }} />Observed</span>
-        <span><i style={{ display: "inline-block", width: 14, borderTop: "2px dashed #7c3aed", marginRight: 4 }} />Expected</span>
-        <span><i style={{ display: "inline-block", width: 12, height: 8, background: "#0d9488", opacity: 0.5, marginRight: 4 }} />50% calibrated band</span>
-        <span><i style={{ display: "inline-block", width: 12, height: 8, background: "#60a5fa", opacity: 0.5, marginRight: 4 }} />80% calibrated band</span>
-        {absZ !== null && <span>Latest absolute deviation: {absZ.toFixed(2)}σ</span>}
-      </div>
-      <div style={{ fontSize: 9, color: "var(--muted)", fontWeight: 800, letterSpacing: ".05em" }}>WALK-FORWARD Z-SCORE · DISPLAY CLIPPED TO ±8σ</div>
-      <svg viewBox="0 0 960 122" role="img" aria-label="Formula v3 walk-forward Z score with plus and minus three sigma guides" style={{ width: "100%", height: "auto", display: "block" }}>
-        <rect x="28" y={zY(3)} width="904" height={zY(-3) - zY(3)} fill="#0d9488" fillOpacity="0.07" />
-        <line x1="28" x2="932" y1={zY(3)} y2={zY(3)} stroke="#d97706" strokeDasharray="5 4" />
-        <line x1="28" x2="932" y1={zY(-3)} y2={zY(-3)} stroke="#d97706" strokeDasharray="5 4" />
-        <line x1="28" x2="932" y1={zY(0)} y2={zY(0)} stroke="var(--line)" />
-        <path d={zPath} fill="none" stroke="#7c3aed" strokeWidth="1.8" />
-      </svg>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 10, fontSize: 9, color: "var(--muted)" }}>
-        <span>Reference samples · median {typeof modelDiagnostics.reference_count_median === "number" ? modelDiagnostics.reference_count_median.toFixed(1) : "—"} / max {typeof modelDiagnostics.reference_max_samples === "number" ? modelDiagnostics.reference_max_samples : "—"}</span>
-        <span>Level samples · median {typeof modelDiagnostics.level_sample_count_median === "number" ? modelDiagnostics.level_sample_count_median.toFixed(1) : "—"}</span>
-        <span>Calibration samples · median {typeof modelDiagnostics.calibration_sample_count_median === "number" ? modelDiagnostics.calibration_sample_count_median.toFixed(1) : "—"}</span>
-        <span>Workers · {typeof modelDiagnostics.reference_workers === "number" ? modelDiagnostics.reference_workers : "—"}</span>
-        <span>Reference compute · {typeof modelDiagnostics.reference_compute_seconds === "number" ? modelDiagnostics.reference_compute_seconds.toFixed(2) + "s" : "—"}</span>
-      </div>
+      <FormulaV3LineChart points={drawable.map((point) => ({
+        timestamp_ms: point.timestamp_ms,
+        actual: liveByTime.get(point.timestamp_ms) ?? (useHistoricalArtifact ? point.actual ?? null : null),
+        expected: point.expected, lower_50: point.lower_50, upper_50: point.upper_50,
+        lower_80: point.lower_80, upper_80: point.upper_80, z: point.z,
+      }))} label={series.label} />
       <div style={{ border: "1px solid var(--line)", borderRadius: 8, padding: "9px 11px", display: "grid", gap: 5, fontSize: 10 }}>
         <strong>{frozenMode ? "HOW THE FROZEN V3 TEST OVERLAY IS BUILT" : "HOW FORMULA V3 BUILDS THIS POINT"}</strong>
         {frozenMode ? (
