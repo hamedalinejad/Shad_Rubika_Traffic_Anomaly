@@ -361,7 +361,7 @@ function Chart({
 
   return (
     <div className="dcn-chart-shell">
-      <div className="dcn-chart-controls" role="group" aria-label="Chart navigation" style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 6, padding: "0 4px 8px" }}>
+      <div className="dcn-chart-controls" role="group" aria-label="Chart navigation" style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", flexWrap: "wrap", gap: 6, padding: "0 4px 8px" }}>
         <span style={{ marginRight: "auto", color: "var(--muted)", fontSize: 11 }}>Wheel: time zoom · Shift+wheel: value zoom · Drag: time pan · Shift+drag: value pan · {timeLabel(viewMinTime)} — {timeLabel(viewMaxTime)}</span>
         <button type="button" onClick={() => zoomAt(0.7)} title="Zoom time in" aria-label="Zoom time in" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}><ZoomIn size={14} /> Time +</button>
         <button type="button" onClick={() => zoomAt(1.4)} title="Zoom time out" aria-label="Zoom time out" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}><ZoomOut size={14} /> Time −</button>
@@ -1338,7 +1338,7 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                     </span>
                   </div>
                   <FormulaV3ShadowChart series={series} mode={baselineSource === "formula_v3_frozen_reference" ? "frozen" : "live"} />
-                  <small style={{ color: "var(--muted)", fontSize: 9 }}>Read-only comparison · up to the latest 180 samples per Series. Formula v3 does not change active Baseline, alerts, Core decisions or Collector behavior.</small>
+                  <small style={{ color: "var(--muted)", fontSize: 9 }}>Read-only comparison · model points are calculated for the selected historical window from Collector V4. Formula v3 does not change active Baseline, alerts, Core decisions or Collector behavior.</small>
                 </section>
                 {hasThresholdInput && !hasBaselineMedian && (
                   <p className="query-threshold-notice">Threshold values are saved for this query, but no active READY Baseline median points are available to draw the lines.</p>
@@ -1524,7 +1524,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
           <div>
             <div className="eyebrow">{dashboardType === "mci-wan" ? "MCI WAN · SOURCE DASHBOARD REPLICA" : dashboardType === "dcn" ? "MCI DATA CENTER · SOURCE DASHBOARD REPLICA" : dashboardType === "keyhan-users" ? "KEYHAN USERS · SOURCE DASHBOARD REPLICA" : "SHAD + RUBIKA · SOURCE DASHBOARD REPLICA"}</div>
             <h2 style={{ margin: "5px 0 4px" }}>{data?.dashboard_title || (dashboardType === "mci-wan" ? "MCI-WAN Dashboard" : dashboardType === "dcn" ? "DCN Dashboard" : dashboardType === "keyhan-users" ? "Keyhan Users Dashboard" : "Shad + Rubika Dashboard")}</h2>
-            <p className="dcn-source-note">Panel layout and signal definitions are read from {dashboardType === "mci-wan" ? "Other-Data/grafana-mci-wan.json" : dashboardType === "dcn" ? "Other-Data/grafana-mci-dcn.json" : dashboardType === "keyhan-users" ? "Other-Data/grafana-keyhan-users.json" : "Other-Data/grafana-rubika.json"}. Bus data is refreshed every 30 seconds.</p>
+            <p className="dcn-source-note">Panel layout and signal definitions are read from {dashboardType === "mci-wan" ? "Other-Data/grafana-mci-wan.json" : dashboardType === "dcn" ? "Other-Data/grafana-mci-dcn.json" : dashboardType === "keyhan-users" ? "Other-Data/grafana-keyhan-users.json" : "Other-Data/grafana-rubika.json"}. Shad/Rubika telemetry is read from Collector V4 Hot + Cold SQLite; other source dashboards retain their configured collector source.</p>
           </div>
           <Waves size={25} color="var(--blue)" />
         </div>
