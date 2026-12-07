@@ -213,6 +213,188 @@ function Chart({
   />;
 }
 
+function formulaV3ValidationMetrics(
+  series: DcnSeries,
+  modelPoints: FormulaV3Point[] = series.formula_v3_points || [],
+  includeFrozenTest = false,
+): FormulaV3ValidationMetrics {
+  const liveByTime = new Map<number, number>();
+  for (const point of series.points || []) {
+    if (Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value)) {
+      liveByTime.set(point.timestamp_ms, point.value);
+    }
+  }
+
+  const matched = modelPoints
+    .filter((point) =>
+      (point.status === "READY" || (includeFrozenTest && point.status === "FROZEN_TEST")) &&
+      Number.isFinite(point.timestamp_ms) &&
+      typeof point.expected === "number" &&
+      Number.isFinite(point.expected) &&
+      liveByTime.has(point.timestamp_ms)
+    )
+    .map((point) => ({
+      timestamp: point.timestamp_ms,
+      actual: liveByTime.get(point.timestamp_ms)!,
+      expected: point.expected as number,
+      lower50: point.lower_50,
+      upper50: point.upper_50,
+      lower80: point.lower_80,
+      upper80: point.upper_80,
+      benchmarkLastWeek: point.benchmark_last_week,
+    }))
+    .sort((a, b) => a.timestamp - b.timestamp);
+
+  let absoluteErrorSum = 0;
+  let squaredErrorSum = 0;
+  let signedErrorSum = 0;
+  let actualMagnitudeSum = 0;
+  let coverage50Hits = 0;
+  let coverage80Hits = 0;
+  let coverage50Samples = 0;
+  let coverage80Samples = 0;
+  let benchmarkErrorSum = 0;
+  let formulaErrorOnBenchmarkSum = 0;
+  let benchmarkActualMagnitudeSum = 0;
+  let comparisonSamples = 0;
+
+  for (const point of matched) {
+    const error = point.expected - point.actual;
+    absoluteErrorSum += Math.abs(error);
+    squaredErrorSum += error * error;
+    signedErrorSum += error;
+    actualMagnitudeSum += Math.abs(point.actual);
+    if (typeof point.benchmarkLastWeek === "number" && Number.isFinite(point.benchmarkLastWeek)) {
+      benchmarkErrorSum += Math.abs(point.benchmarkLastWeek - point.actual);
+      formulaErrorOnBenchmarkSum += Math.abs(point.expected - point.actual);
+      benchmarkActualMagnitudeSum += Math.abs(point.actual);
+      comparisonSamples += 1;
+    }
+
+    if (
+      typeof point.lower50 === "number" && Number.isFinite(point.lower50) &&
+      typeof point.upper50 === "number" && Number.isFinite(point.upper50) &&
+      point.lower50 <= point.upper50
+    ) {
+      coverage50Samples += 1;
+      if (point.actual >= point.lower50 && point.actual <= point.upper50) coverage50Hits += 1;
+    }
+    if (
+      typeof point.lower80 === "number" && Number.isFinite(point.lower80) &&
+      typeof point.upper80 === "number" && Number.isFinite(point.upper80) &&
+      point.lower80 <= point.upper80
+    ) {
+      coverage80Samples += 1;
+      if (point.actual >= point.lower80 && point.actual <= point.upper80) coverage80Hits += 1;
+    }
+  }
+
+  const evaluatedSamples = matched.length;
+  const denominatorAvailable = actualMagnitudeSum > 1e-12;
+  const benchmarkDenominatorAvailable = benchmarkActualMagnitudeSum > 1e-12;
+  const benchmarkWapePercent = benchmarkDenominatorAvailable
+    ? benchmarkErrorSum / benchmarkActualMagnitudeSum * 100
+    : null;
+  const formulaWapeOnBenchmarkPercent = benchmarkDenominatorAvailable
+    ? formulaErrorOnBenchmarkSum / benchmarkActualMagnitudeSum * 100
+    : null;
+  const wapeImprovementPercent = benchmarkWapePercent !== null && benchmarkWapePercent > 1e-12
+    && formulaWapeOnBenchmarkPercent !== null
+    ? (benchmarkWapePercent - formulaWapeOnBenchmarkPercent) / benchmarkWapePercent * 100
+    : null;
+  return {
+    evaluatedSamples,
+    mae: evaluatedSamples ? absoluteErrorSum / evaluatedSamples : null,
+    rmse: evaluatedSamples ? Math.sqrt(squaredErrorSum / evaluatedSamples) : null,
+    wapePercent: denominatorAvailable ? absoluteErrorSum / actualMagnitudeSum * 100 : null,
+    biasPercent: denominatorAvailable ? signedErrorSum / actualMagnitudeSum * 100 : null,
+    coverage50Percent: coverage50Samples ? coverage50Hits / coverage50Samples * 100 : null,
+    coverage80Percent: coverage80Samples ? coverage80Hits / coverage80Samples * 100 : null,
+    coverage50Samples,
+    coverage80Samples,
+    coverage50Hits,
+    coverage80Hits,
+    comparisonSamples,
+    benchmarkWapePercent,
+    formulaWapeOnBenchmarkPercent,
+    wapeImprovementPercent,
+    fromTimestamp: evaluatedSamples ? matched[0].timestamp : null,
+    toTimestamp: evaluatedSamples ? matched[evaluatedSamples - 1].timestamp : null,
+  };
+}
+
+function percentMetric(value: number | null): string {
+  return value === null || !Number.isFinite(value) ? "—" : value.toFixed(1) + "%";
+}
+
+function medianNumber(values: number[]): number | null {
+  const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
+  if (!sorted.length) return null;
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+function statusText(series: DcnSeries): string {
+  if (series.status === "ready") return "data available";
+  if (series.status === "no_data") return "waiting for data";
+  if (series.status === "unregistered") return "not registered";
+  if (series.status === "disabled") return "disabled";
+  return series.status.replace(/_/g, " ");
+}
+
+function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
+  const visible = panel.series.filter((item) => {
+    const q = search.trim().toLowerCase();
+    return !q || [item.label, item.series_id, item.itemid].some((value) => String(value || "").toLowerCase().includes(q));
+  });
+  if (!visible.length) return null;
+  const ready = visible.filter((item) => item.status === "ready").length;
+  return (
+    <section className="dcn-panel-card">
+      <div className="dcn-panel-heading">
+        <div>
+          <h2>{panel.title}</h2>
+          <p>GRAFANA PANEL {panel.panel_id} · {panel.viz_type || "TIMESERIES"}</p>
+        </div>
+        <span className="dcn-panel-count">{ready}/{visible.length} with data</span>
+      </div>
+      {["stat", "gauge"].includes(String(panel.viz_type || "").toLowerCase()) ? (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 10, padding: "12px 0" }}>
+          {visible.map((item, index) => {
+            const ordered = item.points
+              .filter((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value))
+              .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
+            const latest = ordered.length ? ordered[ordered.length - 1] : null;
+            const maximum = ordered.length ? ordered.reduce((best, point) => point.value > best.value ? point : best, ordered[0]) : null;
+            const selected = item.display_mode === "max" ? maximum : latest;
+            return (
+              <div key={(item.series_id || item.itemid || item.label) + "-" + index} style={{ border: "1px solid var(--line)", borderRadius: 10, padding: 12, minWidth: 0, background: "var(--surface-soft)" }}>
+                <span style={{ display: "block", color: "var(--muted)", fontSize: 9, fontWeight: 800, overflowWrap: "anywhere" }}>{item.label}</span>
+                <strong style={{ display: "block", marginTop: 8, fontSize: 23, color: selected ? "var(--ink)" : "var(--muted)", fontVariantNumeric: "tabular-nums" }}>{selected ? numberLabel(selected.value) : "—"}</strong>
+                <small style={{ display: "block", marginTop: 5, color: "var(--muted)", fontSize: 9 }}>{selected ? (item.display_mode === "max" ? "Maximum of loaded samples · " : "Latest stored · ") + timeLabel(selected.timestamp_ms) : statusText(item)}</small>
+              </div>
+            );
+          })}
+        </div>
+      ) : <Chart series={visible} bands={{ outer: false, inner: false, median: false }} />}
+      <div className="dcn-legend">
+        {visible.map((item, index) => (
+          <div className="dcn-legend-item" key={(item.series_id || "unregistered") + "-" + item.itemid + "-" + index} title={item.reason || item.series_id || ""}>
+            <i className="dcn-legend-dot" style={{ background: item.status === "ready" ? LINE_COLORS[index % LINE_COLORS.length] : "#94a3b8" }} />
+            <span>{item.label}</span>
+            <span style={{ color: item.status === "ready" ? "var(--green)" : "var(--muted)" }}>· {statusText(item)}</span>
+          </div>
+        ))}
+      </div>
+      {visible.some((item) => item.status !== "ready") && (
+        <div className="dcn-panel-alert">
+          {visible.filter((item) => item.status !== "ready").length} signal(s) have no plotted samples or need attention. They are still listed above.
+        </div>
+      )}
+    </section>
+  );
+}
+
 type QueryAnalyticsProps = { panels: DcnPanel[]; search: string; historical?: boolean; chartRangeKey?: string };
 
 /** One independent live chart per unique collected series; repeated panel references are deduplicated. */
@@ -836,4 +1018,8 @@ export function DCNDashboardPage() {
 
 export function MciWanDashboardPage() {
   return <SourceDashboardPage dashboardType="mci-wan" />;
+}
+
+export function KeyhanDashboardPage() {
+  return <SourceDashboardPage dashboardType="keyhan-users" />;
 }
