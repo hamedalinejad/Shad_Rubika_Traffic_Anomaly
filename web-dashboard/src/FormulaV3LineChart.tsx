@@ -14,6 +14,7 @@ function dataSpan(points: FormulaV3ChartPoint[]) {\n  if(points.length<2)return 
   const host=useRef<HTMLDivElement>(null), zHost=useRef<HTMLDivElement>(null);
   const chartRef=useRef<IChartApi|null>(null), zChartRef=useRef<IChartApi|null>(null);
   const lines=useRef<Record<string,ISeriesApi<"Line">>>({});
+  const syncingCrosshair=useRef(false);
   const [hover,setHover]=useState<Hover>(null);
   const [rangeLabel,setRangeLabel]=useState("ALL LOADED");
   const [visible,setVisible]=useState({actual:true,expected:true,inner:true,outer:true});
@@ -39,9 +40,9 @@ function dataSpan(points: FormulaV3ChartPoint[]) {\n  if(points.length<2)return 
     chart.timeScale().fitContent();z.timeScale().fitContent();
     const syncRange=(range:any)=>{if(range)z.timeScale().setVisibleLogicalRange(range);};
     chart.timeScale().subscribeVisibleLogicalRangeChange(syncRange);
-    const cross=(p:any)=>{if(!p?.time||!p.seriesData){setHover(null);z.clearCrosshairPosition();return;}const get=(k:string)=>{const d=p.seriesData.get(lines.current[k]);return typeof d?.value==="number"?d.value:undefined;};const second=typeof p.time==="number"?p.time:0;const matched=bySecond.get(second);const zValue=typeof matched?.z==="number"?matched.z:undefined;setHover({time:second,actual:get("actual"),expected:get("expected"),lower50:get("lower_50"),upper50:get("upper_50"),lower80:get("lower_80"),upper80:get("upper_80"),z:zValue});if(zValue!==undefined)z.setCrosshairPosition(zValue,p.time,zLine);else z.clearCrosshairPosition();};
+    const cross=(p:any)=>{if(!p?.time||!p.seriesData){setHover(null);z.clearCrosshairPosition();return;}const get=(k:string)=>{const d=p.seriesData.get(lines.current[k]);return typeof d?.value==="number"?d.value:undefined;};const second=typeof p.time==="number"?p.time:0;const matched=bySecond.get(second);const zValue=typeof matched?.z==="number"?matched.z:undefined;setHover({time:second,actual:get("actual"),expected:get("expected"),lower50:get("lower_50"),upper50:get("upper_50"),lower80:get("lower_80"),upper80:get("upper_80"),z:zValue});if(zValue!==undefined){syncingCrosshair.current=true;z.setCrosshairPosition(zValue,p.time,zLine);syncingCrosshair.current=false;}else z.clearCrosshairPosition();};
     chart.subscribeCrosshairMove(cross);
-    const zCross=(p:any)=>{if(!p?.time||!p.seriesData)return;const d=p.seriesData.get(zLine);const zValue=typeof d?.value==="number"?d.value:undefined;setHover(old=>old?{...old,z:zValue}:old);const matched=typeof p.time==="number"?bySecond.get(p.time):undefined;const yValue=typeof matched?.actual==="number"?matched.actual:typeof matched?.expected==="number"?matched.expected:undefined;if(yValue!==undefined)chart.setCrosshairPosition(yValue,p.time,lines.current.actual);};
+    const zCross=(p:any)=>{if(syncingCrosshair.current||!p?.time||!p.seriesData)return;const d=p.seriesData.get(zLine);const zValue=typeof d?.value==="number"?d.value:undefined;setHover(old=>old?{...old,z:zValue}:old);const matched=typeof p.time==="number"?bySecond.get(p.time):undefined;const yValue=typeof matched?.actual==="number"?matched.actual:typeof matched?.expected==="number"?matched.expected:undefined;if(yValue!==undefined){syncingCrosshair.current=true;chart.setCrosshairPosition(yValue,p.time,lines.current.actual);syncingCrosshair.current=false;}};
     z.subscribeCrosshairMove(zCross);
     const ro=new ResizeObserver(()=>{if(host.current)chart.resize(host.current.clientWidth,330);if(zHost.current)z.resize(zHost.current.clientWidth,132);});ro.observe(host.current);ro.observe(zHost.current);
     return()=>{ro.disconnect();chart.unsubscribeCrosshairMove(cross);z.unsubscribeCrosshairMove(zCross);chart.remove();z.remove();chartRef.current=null;zChartRef.current=null;lines.current={};};
