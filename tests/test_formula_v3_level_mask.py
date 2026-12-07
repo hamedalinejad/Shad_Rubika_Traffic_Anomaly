@@ -8,7 +8,7 @@ from src.baseline_v3_model import build_formula_v3_walk_forward
 
 
 class FormulaV3LevelMaskTests(unittest.TestCase):
-    def test_persistent_thirty_percent_level_shift_is_learned_without_mask_lockout(self):
+    def test_persistent_thirty_percent_shift_is_not_learned_and_remains_visible(self):
         grid_ms = 120_000
         day_ms = 86_400_000
         total_days = 70
@@ -42,19 +42,20 @@ class FormulaV3LevelMaskTests(unittest.TestCase):
             },
         )
 
-        # At +30%, the former Base-centered mask rejected every shifted
-        # residual forever (log(1301/1001) ~= 0.262 > 3*0.07).
-        # The causal prior-Level-centered mask must recover after its robust
-        # trailing median has enough post-shift history.
+        # A +30% step is outside the 3-sigma admission gate
+        # (log(1.3) ~= 0.262 > 3*0.07). It must not retrain Level, and the
+        # last qualified Level must be held so READY/Z/bands remain available.
         settled = result.iloc[-(36 * 60 // 2):]
-        self.assertGreater(float(settled["level"].median()), 0.20)
+        self.assertLess(abs(float(settled["level"].median())), 0.02)
         self.assertGreater(int(settled["level_sample_count"].median()), 500)
-        self.assertGreater(int(settled["status"].eq("READY").sum()), 0)
-        self.assertGreater(metadata["diagnostics"]["level_mask_accepted"], 0)
+        self.assertTrue(settled["status"].eq("READY").all())
+        self.assertGreater(float(result.iloc[-1]["z"]), 3.0)
+        self.assertGreater(float(result.iloc[-1]["value_raw"]), float(result.iloc[-1]["upper_80"]))
+        self.assertGreater(metadata["diagnostics"]["level_mask_rejected"], 0)
+        self.assertIn("abs(residual_i / sigma_i) < 3", metadata["level_mask"])
         self.assertEqual(
-            metadata["level_mask"],
-            "abs((residual_i - prior_causal_level_i) / sigma_i) < 3; "
-            "prior Level uses unmasked trailing median [i-window-exclusion, i-exclusion]",
+            metadata["level_hold_policy"],
+            "hold_last_qualified_level_and_readiness_count_when_new_samples_are_out_of_band",
         )
 
     def test_isolated_spike_does_not_become_a_persistent_level_shift(self):
