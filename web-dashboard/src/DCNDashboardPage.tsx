@@ -887,12 +887,12 @@ function FormulaV3ShadowChart({ series, mode = "live" }: { series: DcnSeries; mo
         <span>Longest same-side run: <b>{maxOutside80Streak} samples</b></span>
         <span>{frozenMode ? "Latest test comparison" : "Latest READY"}: <b>{latestReadyDirection}</b></span>
         {latestReadyDelta !== null && <span>Observed − Expected: <b>{latestReadyDelta > 0 ? "+" : ""}{numberLabel(latestReadyDelta)}</b></span>}
-        <span>{frozenMode ? "Frozen test points" : useHistoricalArtifact ? "Saved artifact tail READY" : "Live window READY"}: <b>{drawable.length.toLocaleString("en-US")}/{points.length.toLocaleString("en-US")}</b></span>
+        <span>{frozenMode ? "Frozen test points" : useHistoricalArtifact ? "Saved artifact tail READY" : "Selected window READY"}: <b>{drawable.length.toLocaleString("en-US")}/{points.length.toLocaleString("en-US")}</b></span>
         {frozenMode && typeof series.formula_v3_frozen_meta?.anchor_timestamp_ms === "number" && <span>Frozen anchor: <b>{timeLabel(series.formula_v3_frozen_meta.anchor_timestamp_ms)} Iran</b></span>}
         {useHistoricalArtifact && series.formula_v3_historical_run_id && <span>Saved run: <b>{series.formula_v3_historical_run_id}</b></span>}
         {typeof buildMetrics.observed_slots === "number" && <span>Artifact READY: <b>{Number(buildMetrics.ready_slots || 0).toLocaleString("en-US")}/{Number(buildMetrics.observed_slots || 0).toLocaleString("en-US")} · {readyCoverage}</b></span>}
         {typeof buildMetrics.total_build_seconds === "number" && <span>Artifact build: <b>{buildMetrics.total_build_seconds.toFixed(1)}s</b></span>}
-        <span style={{ marginLeft: "auto", color: "var(--muted)" }}>{frozenMode ? "Saved raw artifact seasonal references + exact current Collector V4 observations · frozen Level/calibration" : useHistoricalArtifact ? "Saved CSV · historical time range · not a live overlay" : series.formula_v3_source === "saved_artifact_live_continuation" ? "Saved artifact exact overlap + same V3 model continued on Collector V4 timestamps" : usingSavedArtifact ? "Saved CSV candidate · joined to exact live source timestamps" : series.formula_v3_source === "saved_artifact_warm_started" ? "Collector V4 Hot/Cold SQLite · live recomputation" : (series.formula_v3_source === "collector_v4_sqlite_recomputed" || series.formula_v3_source === "collector_v4_sqlite") ? "Collector V4 Hot/Cold SQLite · live recomputation" : "Formula v3 source unavailable"}</span>
+        <span style={{ marginLeft: "auto", color: "var(--muted)" }}>{frozenMode ? "Saved raw artifact seasonal references + exact current Collector V4 observations · frozen Level/calibration" : useHistoricalArtifact ? "Saved CSV · historical time range · not a live overlay" : series.formula_v3_source === "saved_artifact_live_continuation" ? "Saved artifact exact overlap + same V3 model continued on Collector V4 timestamps" : usingSavedArtifact ? "Saved CSV candidate · joined to exact live source timestamps" : series.formula_v3_source === "saved_artifact_warm_started" ? "Collector V4 Hot/Cold SQLite · causal recomputation" : (series.formula_v3_source === "collector_v4_sqlite_recomputed" || series.formula_v3_source === "collector_v4_sqlite") ? "Collector V4 Hot/Cold SQLite · live recomputation" : "Formula v3 source unavailable"}</span>
       </div>
       {!useHistoricalArtifact && (
       <section className="formula-v3-validation" aria-label={"Walk-forward accuracy evidence for " + series.label}>
@@ -1323,8 +1323,8 @@ function QueryAnalytics({ panels, search, historical = false }: QueryAnalyticsPr
                         ? "FROZEN TEST · NOT OPERATIONAL"
                         : series.formula_v3_source === "collector_v4_sqlite_recomputed" || series.formula_v3_source === "collector_v4_sqlite" || series.formula_v3_source === "saved_artifact_warm_started" || series.formula_v3_source === "saved_artifact_live_continuation"
                         ? series.formula_v3_status === "shadow_ready"
-                          ? (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "LIVE READY · SAVED BUILD AVAILABLE" : "LIVE READY"
-                          : (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "LIVE WARMUP · SAVED BUILD READY" : "LIVE WARMUP"
+                          ? historical ? "HISTORICAL READY" : (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "LIVE READY · SAVED BUILD AVAILABLE" : "LIVE READY"
+                          : historical ? "HISTORICAL WARMUP" : (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "LIVE WARMUP · SAVED BUILD READY" : "LIVE WARMUP"
                         : series.formula_v3_status === "shadow_ready" ? "ARTIFACT READY"
                           : series.formula_v3_status === "shadow_warmup"
                             ? (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "ARTIFACT READY · OUTSIDE LIVE WINDOW" : "ARTIFACT WARMUP"
