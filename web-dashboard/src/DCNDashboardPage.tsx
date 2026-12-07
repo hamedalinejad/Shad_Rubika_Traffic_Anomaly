@@ -316,11 +316,14 @@ function Chart({
     ...line.below.filter((point) => point.timestamp_ms >= viewMinTime && point.timestamp_ms <= viewMaxTime).map((point) => point.value),
   ]);
   const visibleFinite = [...visibleValues, ...visibleThresholdValues].filter(Number.isFinite);
-  const visibleRawMin = visibleFinite.length ? Math.min(...visibleFinite) : rawMin;
-  const visibleRawMax = visibleFinite.length ? Math.max(...visibleFinite) : rawMax;
+  const visibleRange = visibleFinite.reduce((range, value) => ({
+    min: Math.min(range.min, value), max: Math.max(range.max, value),
+  }), { min: Number.POSITIVE_INFINITY, max: Number.NEGATIVE_INFINITY });
+  const visibleRawMin = visibleFinite.length ? visibleRange.min : rawMin;
+  const visibleRawMax = visibleFinite.length ? visibleRange.max : rawMax;
   const visibleRawSpan = visibleRawMax - visibleRawMin;
   const visiblePad = visibleRawSpan > 0 ? visibleRawSpan * 0.12 : Math.max(Math.abs(visibleRawMax) * 0.12, 1);
-  const autoMinValue = Math.max(0, visibleRawMin - visiblePad);
+  const autoMinValue = visibleRawMin - visiblePad;
   const autoMaxValue = visibleRawMax + visiblePad;
   const requestedValueWindow = valueWindow
     ? [Math.max(fullMinValue, valueWindow[0]), Math.min(fullMaxValue, valueWindow[1])] as [number, number]
