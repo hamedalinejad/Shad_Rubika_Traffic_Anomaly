@@ -5,6 +5,8 @@ import "./QueryAnalytics.css";
 
 type DcnPoint = {
   timestamp_ms: number;
+  baseline_slot_timestamp_ms?: number;
+  baseline_slot_offset_ms?: number;
   value: number;
   grid_status?: string;
   source_lag_seconds?: number | null;
@@ -1529,6 +1531,26 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
 
   const readySignals = data?.ready_series_count || 0;
   const totalSignals = data?.unique_series_count || 0;
+  const shadSlotAlignment = useMemo(() => {
+    const allSeries = (data?.panels || []).flatMap((panel) => panel.series || []);
+    const sessions = allSeries.find((item) => item.series_id === "SHAD_RUBIKA_SESSIONS");
+    const traffic = allSeries.find((item) => item.series_id === "SHAD_RUBIKA_TRAFFIC");
+    if (!sessions || !traffic) return null;
+    const slots = (item: DcnSeries) => new Set((item.points || [])
+      .map((point) => point.baseline_slot_timestamp_ms ?? point.timestamp_ms)
+      .filter((timestamp) => Number.isSafeInteger(timestamp) && timestamp > 0));
+    const sessionSlots = slots(sessions);
+    const trafficSlots = slots(traffic);
+    let common = 0;
+    for (const slot of sessionSlots) if (trafficSlots.has(slot)) common += 1;
+    return {
+      sessions: sessionSlots.size,
+      traffic: trafficSlots.size,
+      common,
+      sessionsOnly: sessionSlots.size - common,
+      trafficOnly: trafficSlots.size - common,
+    };
+  }, [data?.panels]);
 
   return (
     <div className={"dcn-dashboard" + (dashboardType === "shad-rubika" ? " dcn-dashboard-shad-rubika" : "")}>
@@ -1571,6 +1593,9 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
         </div>
         {dashboardType === "shad-rubika" && (
           <p className="dcn-source-note">Historical source: Collector V4 Hot + Cold SQLite · {rangeEndMs === null ? "Latest" : "Historical"} {rangeHours === "168" ? "7-day" : rangeHours + "-hour"} window · {timeLabel((rangeEndMs ?? Date.now()) - Number(rangeHours) * 3600000)} — {timeLabel(rangeEndMs ?? Date.now())} Iran · use Earlier / Later to navigate retained history.</p>
+        )}
+        {dashboardType === "shad-rubika" && shadSlotAlignment && (
+          <p className="dcn-source-note">SERIES SLOT ALIGNMENT · Sessions {shadSlotAlignment.sessions.toLocaleString("en-US")} slots · Traffic {shadSlotAlignment.traffic.toLocaleString("en-US")} slots · shared {shadSlotAlignment.common.toLocaleString("en-US")} · Sessions-only {shadSlotAlignment.sessionsOnly.toLocaleString("en-US")} · Traffic-only {shadSlotAlignment.trafficOnly.toLocaleString("en-US")}. Formula V3 matches observations by canonical 2-minute slot.</p>
         )}
         {error && <p role="alert" aria-live="polite" style={{ color: "var(--red)", fontSize: 12 }}>
           <AlertCircle size={14} /> {data ? "Refresh failed. Showing the last successful snapshot. " : ""}{error}
