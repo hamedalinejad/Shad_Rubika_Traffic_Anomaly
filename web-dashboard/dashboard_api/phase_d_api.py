@@ -1685,7 +1685,7 @@ def api_source_dashboard(
         result: dict[str, Any] = {
             "series_id": sid, "itemid": itemid, "label": label,
             "enabled": row.get("enabled") is True, "status": "no_data",
-            "reason": None, "points": [],
+            "reason": None, "points": [], "source": "collector_bus",
         }
         if row.get("enabled") is not True:
             result.update(status="disabled", reason="series is disabled in Collector Registry")
@@ -1825,7 +1825,7 @@ def api_source_dashboard(
             "unique_series_count": len(cache), "registry_series_count": len(registry_rows),
             "ready_series_count": sum(1 for item in cache.values() if item.get("status") == "ready"),
             "point_limit_per_series": limit,
-            "data_source": "collector_v4_hot_cold_sqlite" if is_shad_rubika else "collector_bus",
+            "data_source": "mixed_v4_and_bus" if is_shad_rubika else "collector_bus",
             "time_window": ({"from_ms": from_ms, "to_ms": to_ms, "duration_ms": to_ms - from_ms} if is_shad_rubika else None),
             "panels": panels,
         }
