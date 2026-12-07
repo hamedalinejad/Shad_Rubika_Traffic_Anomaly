@@ -854,12 +854,17 @@ function FormulaV3ShadowChart({ series, mode = "live" }: { series: DcnSeries; mo
       </section>
       )}
       {useHistoricalArtifact && <small className="formula-v3-validation-note">This is the saved historical CSV artifact, not a live timestamp overlay. Live accuracy metrics are intentionally not calculated across different time ranges.</small>}
-      <FormulaV3LineChart points={drawable.map((point) => ({
-        timestamp_ms: point.timestamp_ms,
-        actual: liveByTime.get(point.timestamp_ms) ?? (useHistoricalArtifact ? point.actual ?? null : null),
-        expected: point.expected, lower_50: point.lower_50, upper_50: point.upper_50,
-        lower_80: point.lower_80, upper_80: point.upper_80, z: point.z,
-      }))} label={series.label} />
+      <FormulaV3LineChart points={points.map((point) => {
+        const ready = frozenMode ? point.status === "FROZEN_TEST" : point.status === "READY";
+        return {
+          timestamp_ms: point.timestamp_ms,
+          actual: liveByTime.get(point.timestamp_ms) ?? (useHistoricalArtifact ? point.actual ?? null : null),
+          expected: ready ? point.expected : null,
+          lower_50: ready ? point.lower_50 : null, upper_50: ready ? point.upper_50 : null,
+          lower_80: ready ? point.lower_80 : null, upper_80: ready ? point.upper_80 : null,
+          z: ready ? point.z : null,
+        };
+      })} label={series.label} />
       <div style={{ border: "1px solid var(--line)", borderRadius: 8, padding: "9px 11px", display: "grid", gap: 5, fontSize: 10 }}>
         <strong>{frozenMode ? "HOW THE FROZEN V3 TEST OVERLAY IS BUILT" : "HOW FORMULA V3 BUILDS THIS POINT"}</strong>
         {frozenMode ? (
