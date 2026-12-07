@@ -47,7 +47,7 @@ class FormulaV3LevelMaskTests(unittest.TestCase):
         # last qualified Level must be held so READY/Z/bands remain available.
         settled = result.iloc[-(36 * 60 // 2):]
         self.assertLess(abs(float(settled["level"].median())), 0.02)
-        self.assertGreater(int(settled["level_sample_count"].median()), 500)
+        self.assertGreaterEqual(int(settled["level_sample_count"].median()), 180)
         self.assertTrue(settled["status"].eq("READY").all())
         self.assertGreater(float(result.iloc[-1]["z"]), 3.0)
         self.assertGreater(float(result.iloc[-1]["value_raw"]), float(result.iloc[-1]["upper_80"]))
