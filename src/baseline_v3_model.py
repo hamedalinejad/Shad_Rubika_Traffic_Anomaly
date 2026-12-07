@@ -417,7 +417,7 @@ def build_formula_v3_walk_forward(
     metadata = {
         "algorithm": "causal_weekly_mad_adaptive_level_quantile_v3",
         "algorithm_version": 3,
-        "algorithm_revision": "3.1.2",
+        "algorithm_revision": "3.1.3",
         "level_mask_version": 2,
         "artifact_schema_version": 2,
         "expected_output_scale": "raw",
