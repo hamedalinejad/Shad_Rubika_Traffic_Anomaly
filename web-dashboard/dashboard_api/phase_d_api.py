@@ -1681,6 +1681,23 @@ def api_source_dashboard(
                 v4_rows, source_audit = read_graph_points(
                     graph, project_root=ROOT, lower_ms=from_ms, upper_ms=to_ms, now_ms=now_ms,
                 )
+                # Formula V3 consumes one latest valid observation per canonical
+                # two-minute slot. Plot the exact same observation set; otherwise
+                # duplicate/off-grid source rows could be shown against a repeated
+                # model prediction and distort chart counts and validation.
+                latest_by_slot: dict[int, dict[str, Any]] = {}
+                for point in v4_rows:
+                    slot_ms = int(point["baseline_slot_timestamp_ms"])
+                    previous = latest_by_slot.get(slot_ms)
+                    if previous is None or int(point["timestamp_ms"]) >= int(previous["timestamp_ms"]):
+                        latest_by_slot[slot_ms] = point
+                display_rows = sorted(latest_by_slot.values(), key=lambda point: int(point["timestamp_ms"]))
+                display_audit = {
+                    **source_audit,
+                    "dashboard_points_after_slot_dedupe": len(display_rows),
+                    "dashboard_same_slot_rows_collapsed": max(0, len(v4_rows) - len(display_rows)),
+                    "dashboard_model_input_alignment": "latest_valid_observation_per_canonical_2m_slot",
+                }
                 result.update(
                     points=[{
                         "timestamp_ms": int(point["timestamp_ms"]),
@@ -1689,11 +1706,11 @@ def api_source_dashboard(
                         "value": float(point["value"]),
                         "grid_status": str(point.get("source_quality") or "unknown"),
                         "source_lag_seconds": point.get("source_lag_seconds"),
-                    } for point in v4_rows],
-                    status="ready" if v4_rows else "no_data",
-                    reason=None if v4_rows else "No eligible Collector V4 samples exist in the selected time window.",
+                    } for point in display_rows],
+                    status="ready" if display_rows else "no_data",
+                    reason=None if display_rows else "No eligible Collector V4 samples exist in the selected time window.",
                     source="collector_v4_hot_cold_sqlite",
-                    source_audit=source_audit,
+                    source_audit=display_audit,
                 )
             except Exception as exc:
                 result.update(status="source_unavailable", reason=f"Collector V4 read failed: {type(exc).__name__}: {exc}", source="collector_v4_hot_cold_sqlite")
