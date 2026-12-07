@@ -556,7 +556,7 @@ function QueryAnalytics({ panels, search, historical = false, chartRangeKey = "d
 }
 
 
-export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "dcn" | "mci-wan" | "keyhan-users" | "shad-rubika" }) {
+export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | "mci-wan" | "keyhan-users" | "shad-rubika" }) {
   const [data, setData] = useState<DcnPayload | null>(null);
   const [limit, setLimit] = useState("180");
   const [rangeHours, setRangeHours] = useState("6");
@@ -830,6 +830,10 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
 }
 
 
+export function DCNDashboardPage() {
+  return <SourceDashboardPage dashboardType="dcn" />;
+}
+
 export function MciWanDashboardPage() {
-  return <DCNDashboardPage dashboardType="mci-wan" />;
+  return <SourceDashboardPage dashboardType="mci-wan" />;
 }
