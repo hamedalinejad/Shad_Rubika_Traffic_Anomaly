@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from collector_v4.baseline_source import load_v4_registry, read_graph_points
+from collector_v4.baseline_source import load_v4_registry, read_graph_points, read_graph_revision_token
 
 import numpy as np
 import pandas as pd
@@ -33,7 +33,7 @@ _DAY_MS = 86_400_000
 _WEEK_MS = 7 * _DAY_MS
 _HISTORY_MS = 84 * _DAY_MS
 _CACHE_TAIL_ROWS = 6_000
-_CACHE_MODEL_REVISION = 9
+_CACHE_MODEL_REVISION = 10
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LOCK = threading.RLock()
 _ARTIFACT_CACHE: dict[str, tuple[int, int, str, list[dict[str, Any]]]] = {}
@@ -625,6 +625,67 @@ def build_live_formula_v3_shadow(
                 "not_operational_ready": True,
             }
             try:
+                config_signature = hashlib.sha256(
+                    json.dumps(formula_cfg, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+                ).hexdigest()
+                revision_token = read_graph_revision_token(item, project_root=project_root)
+                revision_fingerprint = None
+                if revision_token is not None:
+                    revision_fingerprint = (
+                        f"collector_v4_revision:{revision_token}:bounds:{lower_ms}:{upper_ms}:"
+                        f"model-v3-r{_CACHE_MODEL_REVISION}:{config_signature}"
+                    )
+                    # Most dashboard refreshes happen between Collector cycles.
+                    # If neither raw store changed, serve the derived tail without
+                    # scanning 84 days of SQLite rows or rebuilding its digest.
+                    cached_result = _read_cached(
+                        cache_path, series_id, revision_fingerprint, timestamps
+                    )
+                    if cached_result is not None:
+                        cached, cached_diagnostics = cached_result
+                        cached_diagnostics = dict(cached_diagnostics)
+                        cached_diagnostics.update({
+                            "cache_hit": True,
+                            "cache_preflight_hit": True,
+                            "cache_source": "collector_v4_raw_revision",
+                        })
+                        source_audit = cached_diagnostics.get("collector_v4_source_audit") or {}
+                        ready_count = sum(
+                            1 for point in cached
+                            if str(point.get("status") or "").upper() == "READY"
+                        )
+                        requested_count = len(cached)
+                        frozen_meta = {
+                            "mode": "frozen_historical_v3_test_only",
+                            "status": "unavailable",
+                            "reason": "Frozen historical reference is not part of the live revision cache.",
+                            "not_operational_ready": True,
+                        }
+                        results[series_id] = {
+                            "status": "shadow_ready" if ready_count else "shadow_warmup",
+                            "reason": None if ready_count else "Live Formula v3 points exist, but none are READY yet.",
+                            "source": "collector_v4_revision_cache",
+                            "historical_context_source": f"collector_v4_revision:{revision_token}",
+                            "historical_context_artifact": None,
+                            "historical_context_rows": int(cached_diagnostics.get("historical_context_rows") or 0),
+                            "collector_v4_source_audit": source_audit,
+                            "collector_v4_rows": int(cached_diagnostics.get("collector_v4_rows") or 0),
+                            "frozen_reference_points": [],
+                            "frozen_reference_meta": frozen_meta,
+                            "formula_v3": {
+                                "algorithm": "causal_weekly_mad_adaptive_level_quantile_v3",
+                                "algorithm_version": 3,
+                                "diagnostics": {
+                                    **cached_diagnostics,
+                                    "ready_points": ready_count,
+                                    "requested_points": requested_count,
+                                    "ready_coverage_ratio": round(ready_count / requested_count, 6) if requested_count else 0.0,
+                                },
+                            },
+                            "matched_rows": requested_count,
+                            "points": cached,
+                        }
+                        continue
                 source_rows, source_audit = read_graph_points(
                     item, project_root=project_root, lower_ms=lower_ms, upper_ms=upper_ms
                 )
@@ -659,10 +720,9 @@ def build_live_formula_v3_shadow(
                 # Formula V3 uses only the authoritative Collector V4 Hot/Cold observations.
                 rows = v4_rows
                 fingerprint = f"{bus_fingerprint}:source:collector_v4_sqlite"
-                config_signature = hashlib.sha256(
-                    json.dumps(formula_cfg, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
-                ).hexdigest()
-                fingerprint = f"{fingerprint}:model-v3-r{_CACHE_MODEL_REVISION}:{config_signature}"
+                fingerprint = revision_fingerprint or (
+                    f"{fingerprint}:model-v3-r{_CACHE_MODEL_REVISION}:{config_signature}"
+                )
                 cached_result = _read_cached(cache_path, series_id, fingerprint, timestamps)
                 if cached_result is not None:
                     cached, cached_diagnostics = cached_result
@@ -730,6 +790,9 @@ def build_live_formula_v3_shadow(
                     "model_input_rows": len(frame),
                     "history_source": "collector_v4_hot_cold_sqlite",
                     "collector_v4_source_audit": source_audit,
+                    "collector_v4_rows": len(v4_rows),
+                    "cache_source": "collector_v4_raw_revision" if revision_token is not None else "collector_v4_content_digest",
+                    "collector_v4_revision_token": revision_token,
                 })
                 # Same-slot previous-week value is a causal seasonal-naive
                 # benchmark. It is included only when that exact past slot exists.
