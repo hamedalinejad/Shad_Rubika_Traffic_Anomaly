@@ -1344,7 +1344,7 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "mode": "shadow_only", "items": {}}
 
     # Prefer a causal calculation over the immutable historical artifact. The
-    # live evaluator reads only Collector Bus observations up to each requested
+    # live evaluator reads only Collector V4 Hot/Cold SQLite observations up to each requested
     # timestamp and keeps its derived tail in a separate, restart-safe cache.
     try:
         live_items = build_live_formula_v3_shadow(normalized, PROJECT_ROOT)
@@ -1595,7 +1595,7 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             ),
             "source": (
                 "saved_artifact_live_continuation" if live_continuation_rows and artifact_matched_rows
-                else (live_item.get("source") or "collector_bus_recomputed") if live_continuation_rows
+                else (live_item.get("source") or "collector_v4_sqlite_recomputed") if live_continuation_rows
                 else "historical_artifact"
             ),
             "baseline_id": f"{run_date}/{run_id}",
@@ -1609,7 +1609,7 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             "artifact_matched_rows": artifact_matched_rows,
             "live_continuation_rows": live_continuation_rows,
             "historical_context_rows": int(live_item.get("historical_context_rows") or 0),
-            "live_bus_rows": int(live_item.get("live_bus_rows") or 0),
+            "collector_v4_rows": int(live_item.get("collector_v4_rows") or 0),
             "formula_v3": panel.get("formula_v3") or panel.get("experimental_v3_preview") or {},
             "live_formula_v3": live_item.get("formula_v3") or {},
             "historical_artifact_points": historical_points_for_display,
