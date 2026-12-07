@@ -33,7 +33,7 @@ export function FormulaV3LineChart({points,label}:Props) {
   const loadedSpanMs=dataSpan(points);
   const data=useMemo(()=>points.filter(p=>Number.isFinite(p.timestamp_ms)).slice().sort((a,b)=>a.timestamp_ms-b.timestamp_ms).filter((p,i,a)=>i===0||Math.floor(p.timestamp_ms/1000)!==Math.floor(a[i-1].timestamp_ms/1000)),[points]);
   const values=useCallback((key:keyof FormulaV3ChartPoint)=>data.map(p=>{const v=p[key];return typeof v==="number"&&Number.isFinite(v)?{time:Math.floor(p.timestamp_ms/1000) as Time,value:v}:{time:Math.floor(p.timestamp_ms/1000) as Time};}),[data]);
-  const bySecond=useMemo(()=>new Map(data.map(p=>[Math.floor(p.timestamp_ms/1000),p])),[data]);
+  const bySecond=useMemo(()=>new Map(data.map(p=>[Math.floor(p.timestamp_ms/1000),p] as const)),[data]);
 
   useEffect(()=>{
     if(!host.current||!zHost.current||!data.length)return;
