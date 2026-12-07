@@ -181,17 +181,37 @@ def build_formula_v3_walk_forward(
         (reference_count >= minimum_reference_samples)
         & (reference_week_count >= minimum_reference_weeks)
     )
+
+    utc_index = pd.to_datetime(timestamps, unit="ms", utc=True)
+    # Estimate the Level that was knowable at each historical observation using
+    # an unmasked, robust trailing median.  The +exclusion shift means a point at
+    # time i can only use residuals in [i-window-exclusion, i-exclusion].
+    # This prevents a persistent level shift from being permanently rejected
+    # by a mask centered on the old weekly Base (the former abs(residual/sigma)
+    # rule).  The median is robust to isolated spikes and remains strictly causal.
+    shifted_index = utc_index + pd.Timedelta(hours=level_exclusion_hours)
+    query_index = shifted_index.union(utc_index).sort_values()
+    raw_residual_source = pd.Series(
+        np.where(valid_residual & qualified_reference, residual, np.nan),
+        index=shifted_index,
+    ).reindex(query_index)
+
+    def calculate_prior_level() -> np.ndarray:
+        return raw_residual_source.rolling(
+            f"{level_window_hours:g}h", min_periods=1, closed="both"
+        ).median().reindex(utc_index).to_numpy(dtype=np.float64)
+
+    prior_level = calculate_prior_level()
+    centered_residual = residual - prior_level
     clean_mask = (
-        valid_residual & qualified_reference
-        & (np.abs(residual / sigma) < 3.0)
+        valid_residual & qualified_reference & np.isfinite(prior_level)
+        & (np.abs(centered_residual / sigma) < 3.0)
     )
     clean_residual[clean_mask] = residual[clean_mask]
 
-    utc_index = pd.to_datetime(timestamps, unit="ms", utc=True)
-    # Shift residual timestamps +2h. A trailing 24h median queried at t
-    # then covers exactly [t-26h, t-2h].
-    shifted_index = utc_index + pd.Timedelta(hours=level_exclusion_hours)
-    query_index = shifted_index.union(utc_index).sort_values()
+    # The production Level is still the median of accepted raw residuals over
+    # the original [t-26h, t-2h] window.  Only the admission test is now
+    # centered on the Level estimate available before each candidate sample.
     level_source = pd.Series(clean_residual, index=shifted_index).reindex(query_index)
     level_count_source = pd.Series(
         np.isfinite(clean_residual).astype(np.int32), index=shifted_index
@@ -324,6 +344,10 @@ def build_formula_v3_walk_forward(
         "rows_invalid_band_range": int((status == "INVALID_BAND_RANGE").sum()),
         "rows_insufficient_reference": int((status == "INSUFFICIENT_REFERENCE").sum()),
         "rows_insufficient_level": int((status == "INSUFFICIENT_LEVEL").sum()),
+        "level_mask_candidates": int((valid_residual & qualified_reference).sum()),
+        "level_mask_accepted": int(clean_mask.sum()),
+        "level_mask_rejected": int((valid_residual & qualified_reference & ~clean_mask).sum()),
+        "prior_level_available": int(np.isfinite(prior_level).sum()),
         "reference_count_min": int(reference_count[reference_count > 0].min()) if np.any(reference_count > 0) else 0,
         "reference_count_median": float(np.median(reference_count[reference_count > 0])) if np.any(reference_count > 0) else 0.0,
         "reference_count_max": int(reference_count.max()) if n else 0,
@@ -362,7 +386,7 @@ def build_formula_v3_walk_forward(
         "readiness_policy_version": 2,
         "sigma_formula": "max(1.4826 * MAD(R_t), 0.07)",
         "level_window": f"[t-{level_window_hours + level_exclusion_hours:g}h, t-{level_exclusion_hours:g}h]",
-        "level_mask": "abs(residual_i / sigma_i) < 3",
+        "level_mask": "abs((residual_i - prior_causal_level_i) / sigma_i) < 3; prior Level uses unmasked trailing median [i-window-exclusion, i-exclusion]",
         "calibration_window": f"[t-{calibration_days:g}d, t)",
         "calibration_quantiles": {"m50": 0.50, "m80": 0.80},
         "minimum_calibration_coverage_ratio": calibration_coverage,
