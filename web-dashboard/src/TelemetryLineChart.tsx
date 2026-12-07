@@ -27,7 +27,7 @@ export function TelemetryLineChart({series,bands,thresholds,label}:TelemetryProp
       const deltas=ordered.slice(1).map((p,i)=>p.timestamp_ms-ordered[i].timestamp_ms).filter(d=>d>0).sort((a,b)=>a-b);
       const typical=deltas.length?deltas[Math.floor((deltas.length-1)/2)]:120000;
       const out:Array<any>=[];
-      ordered.forEach((p,i)=>{if(i&&p.timestamp_ms-ordered[i-1].timestamp_ms>Math.max(120000,typical*1.5)){const missing=Math.floor(ordered[i-1].timestamp_ms/1000)+120;out.push({time:missing as Time});}out.push({time:Math.floor(p.timestamp_ms/1000) as Time,value:p.value});});
+      ordered.forEach((p,i)=>{if(i&&p.timestamp_ms-ordered[i-1].timestamp_ms>Math.max(120000,typical*1.5)){const missing=Math.floor((ordered[i-1].timestamp_ms+p.timestamp_ms)/2000);out.push({time:missing as Time});}out.push({time:Math.floor(p.timestamp_ms/1000) as Time,value:p.value});});
       return out;
     };
     const add=(title:string,color:string,rows:Array<{timestamp_ms:number;value:number}>,width:1|2,style=LineStyle.Solid,showLastValue=false)=>{
