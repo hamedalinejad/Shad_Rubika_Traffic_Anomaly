@@ -191,8 +191,16 @@ def build_formula_v3_walk_forward(
     # rule).  The median is robust to isolated spikes and remains strictly causal.
     shifted_index = utc_index + pd.Timedelta(hours=level_exclusion_hours)
     query_index = shifted_index.union(utc_index).sort_values()
+    # Only baseline-compatible residuals may move the causal Level prior.
+    # This prevents a sustained out-of-band regime shift from teaching the
+    # prior that the anomaly is normal. Small, in-band level movement remains
+    # adaptive; a shift beyond 3 robust sigma requires an explicit new baseline.
+    baseline_compatible = (
+        valid_residual & qualified_reference
+        & (np.abs(residual / sigma) < 3.0)
+    )
     raw_residual_source = pd.Series(
-        np.where(valid_residual & qualified_reference, residual, np.nan),
+        np.where(baseline_compatible, residual, np.nan),
         index=shifted_index,
     ).reindex(query_index)
 
@@ -388,7 +396,7 @@ def build_formula_v3_walk_forward(
         "readiness_policy_version": 2,
         "sigma_formula": "max(1.4826 * MAD(R_t), 0.07)",
         "level_window": f"[t-{level_window_hours + level_exclusion_hours:g}h, t-{level_exclusion_hours:g}h]",
-        "level_mask": "abs((residual_i - prior_causal_level_i) / sigma_i) < 3; prior Level uses unmasked trailing median [i-window-exclusion, i-exclusion]",
+        "level_mask": "prior Level history accepts only abs(residual_i / sigma_i) < 3; Level samples also require abs((residual_i - prior_causal_level_i) / sigma_i) < 3; prior Level uses trailing median [i-window-exclusion, i-exclusion]",
         "calibration_window": f"[t-{calibration_days:g}d, t)",
         "calibration_quantiles": {"m50": 0.50, "m80": 0.80},
         "minimum_calibration_coverage_ratio": calibration_coverage,
