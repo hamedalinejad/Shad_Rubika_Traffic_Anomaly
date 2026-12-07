@@ -10,15 +10,17 @@ type Hover = { time: number; actual?: number; expected?: number; lower50?: numbe
 const fmt = (v?: number) => v === undefined || !Number.isFinite(v) ? "—" : new Intl.NumberFormat("en-US",{maximumFractionDigits:2,notation:Math.abs(v)>=1e9?"compact":"standard"}).format(v);
 const timeText = (s:number) => new Date(s*1000).toLocaleString("en-GB",{timeZone:"Asia/Tehran",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false});
 
-export function FormulaV3LineChart({points,label}:Props) {
+function dataSpan(points: FormulaV3ChartPoint[]) {\n  if(points.length<2)return 0;\n  const times=points.map(p=>p.timestamp_ms).filter(Number.isFinite);\n  return times.length>1?Math.max(...times)-Math.min(...times):0;\n}\n\nexport function FormulaV3LineChart({points,label}:Props) {
   const host=useRef<HTMLDivElement>(null), zHost=useRef<HTMLDivElement>(null);
   const chartRef=useRef<IChartApi|null>(null), zChartRef=useRef<IChartApi|null>(null);
   const lines=useRef<Record<string,ISeriesApi<"Line">>>({});
   const [hover,setHover]=useState<Hover>(null);
   const [rangeLabel,setRangeLabel]=useState("ALL LOADED");
   const [visible,setVisible]=useState({actual:true,expected:true,inner:true,outer:true});
+  const loadedSpanMs=dataSpan(points);
   const data=useMemo(()=>points.filter(p=>Number.isFinite(p.timestamp_ms)).slice().sort((a,b)=>a.timestamp_ms-b.timestamp_ms).filter((p,i,a)=>i===0||p.timestamp_ms!==a[i-1].timestamp_ms),[points]);
   const values=useCallback((key:keyof FormulaV3ChartPoint)=>data.map(p=>{const v=p[key];return typeof v==="number"&&Number.isFinite(v)?{time:Math.floor(p.timestamp_ms/1000) as Time,value:v}:{time:Math.floor(p.timestamp_ms/1000) as Time};}),[data]);
+  const bySecond=useMemo(()=>new Map(data.map(p=>[Math.floor(p.timestamp_ms/1000),p])),[data]);
 
   useEffect(()=>{
     if(!host.current||!zHost.current||!data.length)return;
@@ -35,19 +37,21 @@ export function FormulaV3LineChart({points,label}:Props) {
     zLine.createPriceLine({price:-3,color:"#d97706",lineWidth:1,lineStyle:LineStyle.Dashed,axisLabelVisible:true,title:"−3σ"});
     zLine.createPriceLine({price:0,color:"#94a3b8",lineWidth:1,lineStyle:LineStyle.Dotted,axisLabelVisible:false});
     chart.timeScale().fitContent();z.timeScale().fitContent();
-    const cross=(p:any)=>{if(!p?.time||!p.seriesData){setHover(null);return;}const get=(k:string)=>{const d=p.seriesData.get(lines.current[k]);return typeof d?.value==="number"?d.value:undefined;};setHover({time:typeof p.time==="number"?p.time:0,actual:get("actual"),expected:get("expected"),lower50:get("lower_50"),upper50:get("upper_50"),lower80:get("lower_80"),upper80:get("upper_80")});};
+    const syncRange=(range:any)=>{if(range)z.timeScale().setVisibleLogicalRange(range);};
+    chart.timeScale().subscribeVisibleLogicalRangeChange(syncRange);
+    const cross=(p:any)=>{if(!p?.time||!p.seriesData){setHover(null);z.clearCrosshairPosition();return;}const get=(k:string)=>{const d=p.seriesData.get(lines.current[k]);return typeof d?.value==="number"?d.value:undefined;};const second=typeof p.time==="number"?p.time:0;const matched=bySecond.get(second);const zValue=typeof matched?.z==="number"?matched.z:undefined;setHover({time:second,actual:get("actual"),expected:get("expected"),lower50:get("lower_50"),upper50:get("upper_50"),lower80:get("lower_80"),upper80:get("upper_80"),z:zValue});if(zValue!==undefined)z.setCrosshairPosition(zValue,p.time,zLine);else z.clearCrosshairPosition();};
     chart.subscribeCrosshairMove(cross);
-    const zCross=(p:any)=>{if(!p?.time||!p.seriesData)return;const d=p.seriesData.get(zLine);setHover(old=>old?{...old,z:typeof d?.value==="number"?d.value:undefined}:old);};
+    const zCross=(p:any)=>{if(!p?.time||!p.seriesData)return;const d=p.seriesData.get(zLine);const zValue=typeof d?.value==="number"?d.value:undefined;setHover(old=>old?{...old,z:zValue}:old);const matched=typeof p.time==="number"?bySecond.get(p.time):undefined;const yValue=typeof matched?.actual==="number"?matched.actual:typeof matched?.expected==="number"?matched.expected:undefined;if(yValue!==undefined)chart.setCrosshairPosition(yValue,p.time,lines.current.actual);};
     z.subscribeCrosshairMove(zCross);
     const ro=new ResizeObserver(()=>{if(host.current)chart.resize(host.current.clientWidth,330);if(zHost.current)z.resize(zHost.current.clientWidth,132);});ro.observe(host.current);ro.observe(zHost.current);
     return()=>{ro.disconnect();chart.unsubscribeCrosshairMove(cross);z.unsubscribeCrosshairMove(zCross);chart.remove();z.remove();chartRef.current=null;zChartRef.current=null;lines.current={};};
-  },[data,values]);
+  },[data,values,bySecond]);
 
   useEffect(()=>{const map:Record<string,boolean>={actual:visible.actual,expected:visible.expected,lower_50:visible.inner,upper_50:visible.inner,lower_80:visible.outer,upper_80:visible.outer};Object.entries(map).forEach(([k,v])=>lines.current[k]?.applyOptions({visible:v}));},[visible]);
   const range=(ms:number|null,title:string)=>{if(!data.length||!chartRef.current)return;const end=data[data.length-1].timestamp_ms/1000,start=ms===null?data[0].timestamp_ms/1000:Math.max(data[0].timestamp_ms/1000,end-ms/1000);chartRef.current.timeScale().setVisibleRange({from:start as Time,to:end as Time});zChartRef.current?.timeScale().setVisibleRange({from:start as Time,to:end as Time});setRangeLabel(title);};
   const zoom=(factor:number)=>{const c=chartRef.current,r=c?.timeScale().getVisibleRange();if(!c||!r||typeof r.from!=="number"||typeof r.to!=="number")return;const mid=(r.from+r.to)/2,half=(r.to-r.from)*factor/2,from=Math.max(data[0].timestamp_ms/1000,mid-half),to=Math.min(data[data.length-1].timestamp_ms/1000,mid+half);c.timeScale().setVisibleRange({from:from as Time,to:to as Time});zChartRef.current?.timeScale().setVisibleRange({from:from as Time,to:to as Time});};
   return <section className="formula-v3-pro-chart" aria-label={"Professional telemetry line chart for "+label}>
-    <div className="formula-v3-pro-toolbar"><div className="formula-v3-range-buttons">{[[900000,"15m"],[3600000,"1h"],[21600000,"6h"],[86400000,"24h"],[604800000,"7d"],[null,"All loaded"]].map(([ms,title])=><button key={String(title)} type="button" className={rangeLabel===title?"active":""} onClick={()=>range(ms as number|null,String(title))}>{title}</button>)}</div><div className="formula-v3-chart-actions"><button type="button" onClick={()=>zoom(.65)}>Time +</button><button type="button" onClick={()=>zoom(1.55)}>Time −</button><button type="button" onClick={()=>{chartRef.current?.priceScale("right").applyOptions({autoScale:true});zChartRef.current?.priceScale("right").applyOptions({autoScale:true});}}>Fit Y</button><button type="button" onClick={()=>{chartRef.current?.timeScale().fitContent();zChartRef.current?.timeScale().fitContent();setRangeLabel("ALL LOADED");}}>Reset</button></div></div>
+    <div className="formula-v3-pro-toolbar"><div className="formula-v3-range-buttons">{[[900000,"15m"],[3600000,"1h"],[21600000,"6h"],[86400000,"24h"],[604800000,"7d"],[null,"All loaded"]].map(([ms,title])=><button key={String(title)} type="button" disabled={typeof ms==="number"&&loadedSpanMs<ms} className={rangeLabel===title?"active":""} onClick={()=>range(ms as number|null,String(title))}>{title}</button>)}</div><div className="formula-v3-chart-actions"><button type="button" onClick={()=>zoom(.65)}>Time +</button><button type="button" onClick={()=>zoom(1.55)}>Time −</button><button type="button" onClick={()=>{chartRef.current?.priceScale("right").applyOptions({autoScale:true});zChartRef.current?.priceScale("right").applyOptions({autoScale:true});}}>Fit Y</button><button type="button" onClick={()=>{chartRef.current?.timeScale().fitContent();zChartRef.current?.timeScale().fitContent();setRangeLabel("ALL LOADED");}}>Reset</button></div></div>
     <div className="formula-v3-pro-legend">
       <button type="button" className={visible.actual?"active":""} onClick={()=>setVisible(v=>({...v,actual:!v.actual}))}><i style={{background:"#2563eb"}}/>Observed</button>
       <button type="button" className={visible.expected?"active":""} onClick={()=>setVisible(v=>({...v,expected:!v.expected}))}><i style={{background:"#7c3aed"}}/>Expected</button>
