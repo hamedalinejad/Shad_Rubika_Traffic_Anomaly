@@ -31,7 +31,7 @@ export function FormulaV3LineChart({points,label}:Props) {
   const [rangeLabel,setRangeLabel]=useState("ALL LOADED");
   const [visible,setVisible]=useState({actual:true,expected:true,inner:true,outer:true});
   const loadedSpanMs=dataSpan(points);
-  const data=useMemo(()=>points.filter(p=>Number.isFinite(p.timestamp_ms)).slice().sort((a,b)=>a.timestamp_ms-b.timestamp_ms).filter((p,i,a)=>i===0||p.timestamp_ms!==a[i-1].timestamp_ms),[points]);
+  const data=useMemo(()=>points.filter(p=>Number.isFinite(p.timestamp_ms)).slice().sort((a,b)=>a.timestamp_ms-b.timestamp_ms).filter((p,i,a)=>i===0||Math.floor(p.timestamp_ms/1000)!==Math.floor(a[i-1].timestamp_ms/1000)),[points]);
   const values=useCallback((key:keyof FormulaV3ChartPoint)=>data.map(p=>{const v=p[key];return typeof v==="number"&&Number.isFinite(v)?{time:Math.floor(p.timestamp_ms/1000) as Time,value:v}:{time:Math.floor(p.timestamp_ms/1000) as Time};}),[data]);
   const bySecond=useMemo(()=>new Map(data.map(p=>[Math.floor(p.timestamp_ms/1000),p])),[data]);
 
@@ -95,7 +95,7 @@ export function TelemetryLineChart({series,bands,thresholds,label}:TelemetryProp
     chartRef.current=chart;
     const refs:Array<{api:ISeriesApi<"Line">;label:string;color:string}>=[];
     const gapData=(rows:Array<{timestamp_ms:number;value:number}>)=>{
-      const ordered=rows.slice().sort((a,b)=>a.timestamp_ms-b.timestamp_ms);
+      const sorted=rows.slice().sort((a,b)=>a.timestamp_ms-b.timestamp_ms);\n      const ordered=sorted.filter((p,i,a)=>i===0||Math.floor(p.timestamp_ms/1000)!==Math.floor(a[i-1].timestamp_ms/1000));
       const deltas=ordered.slice(1).map((p,i)=>p.timestamp_ms-ordered[i].timestamp_ms).filter(d=>d>0).sort((a,b)=>a-b);
       const typical=deltas.length?deltas[Math.floor((deltas.length-1)/2)]:120000;
       const out:Array<any>=[];
