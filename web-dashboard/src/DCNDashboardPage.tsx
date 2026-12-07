@@ -1377,7 +1377,7 @@ function QueryAnalytics({ panels, search, historical = false, chartRangeKey = "d
                 </div>
                 {series.source_audit && (
                   <small className="query-source-audit">
-                    V4 DATA AUDIT · {Number(series.source_audit.rows_included || 0).toLocaleString("en-US")} eligible raw rows · {Number(series.source_audit.observed_two_minute_slots || 0).toLocaleString("en-US")} unique 2-min slots / {Number(series.source_audit.expected_two_minute_slots || 0).toLocaleString("en-US")} expected · {typeof series.source_audit.slot_coverage_ratio === "number" ? (series.source_audit.slot_coverage_ratio * 100).toFixed(2) + "% slot coverage" : "coverage unavailable"} · offset P95 {typeof series.source_audit.timestamp_offset_ms?.p95 === "number" ? series.source_audit.timestamp_offset_ms.p95.toLocaleString("en-US") + " ms" : "—"}
+                    V4 DATA AUDIT · {Number(series.source_audit.rows_included || 0).toLocaleString("en-US")} eligible raw rows · {Number(series.source_audit.observed_two_minute_slots || 0).toLocaleString("en-US")} unique 2-min slots / {Number(series.source_audit.expected_two_minute_slots || 0).toLocaleString("en-US")} expected · {Number(series.source_audit.dashboard_same_slot_rows_collapsed || 0).toLocaleString("en-US")} same-slot duplicates collapsed for chart/model parity · {typeof series.source_audit.slot_coverage_ratio === "number" ? (series.source_audit.slot_coverage_ratio * 100).toFixed(2) + "% slot coverage" : "coverage unavailable"} · offset P95 {typeof series.source_audit.timestamp_offset_ms?.p95 === "number" ? series.source_audit.timestamp_offset_ms.p95.toLocaleString("en-US") + " ms" : "—"}
                   </small>
                 )}
               </article>
