@@ -1260,7 +1260,7 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                         ? " · V4 history rows " + Number(series.formula_v3_frozen_meta.historical_context_rows).toLocaleString("en-US")
                         : ""}
                       {typeof series.formula_v3_frozen_meta?.collector_v4_rows === "number"
-                        ? " · Current Bus rows " + Number(series.formula_v3_frozen_meta.live_bus_rows).toLocaleString("en-US")
+                        ? " · V4 source rows " + Number(series.formula_v3_frozen_meta.collector_v4_rows).toLocaleString("en-US")
                         : ""}
                     </small>
                   )}
