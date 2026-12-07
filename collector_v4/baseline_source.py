@@ -100,6 +100,21 @@ def read_graph_revision_token(
                 ).fetchone()
                 if not has_revision:
                     return None
+                required_triggers = {
+                    "trg_raw_points_revision_insert",
+                    "trg_raw_points_revision_delete",
+                    "trg_raw_points_revision_update_v2",
+                    "trg_conflicts_revision_insert_v2",
+                    "trg_conflicts_revision_delete_v2",
+                    "trg_conflicts_revision_update_v2",
+                }
+                present_triggers = {
+                    str(row[0]) for row in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='trigger'"
+                    )
+                }
+                if not required_triggers.issubset(present_triggers):
+                    return None
                 row = conn.execute(
                     "SELECT revision FROM raw_data_revision WHERE id=1"
                 ).fetchone()
