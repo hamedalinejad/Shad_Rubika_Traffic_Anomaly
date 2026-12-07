@@ -1039,10 +1039,10 @@ function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
   );
 }
 
-type QueryAnalyticsProps = { panels: DcnPanel[]; search: string };
+type QueryAnalyticsProps = { panels: DcnPanel[]; search: string; historical?: boolean };
 
 /** One independent live chart per unique collected series; repeated panel references are deduplicated. */
-function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
+function QueryAnalytics({ panels, search, historical = false }: QueryAnalyticsProps) {
   const uniqueCards = new Map<string, { key: string; panel: DcnPanel; series: DcnSeries; panelTitles: string[] }>();
   for (const panel of panels) {
     panel.series.forEach((series, index) => {
@@ -1163,7 +1163,7 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
         <div><i className="query-dot query-dot-muted" /><strong>{unavailable}</strong><span>Disabled / Needs attention</span></div>
         <div><i className="query-dot query-dot-baseline" /><strong>{activeBaselineCount}</strong><span>Series with active Baseline</span></div>
         <div><i className="query-dot query-dot-ready" /><strong>{formulaV3MatchedCount}</strong><span>Formula v3 Shadow matched</span></div>
-        <small>Live and Shadow refresh every 30 seconds · Formula V3 evaluates all points in the selected window (up to 10,000 per series)</small>
+        <small>Latest data auto-refreshes every 30 seconds; historical windows stay fixed · Formula V3 evaluates all selected timestamps (up to 10,000 per series)</small>
       </div>
       {queryCards.length ? (
         <div className="query-analytics-grid">
@@ -1238,10 +1238,10 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                     <h3>{series.label || "Unnamed query"}</h3>
                     <p>{panel.title}</p>
                   </div>
-                  <span className={`query-status query-status-${status}`}>{status === "ready" ? "LIVE DATA" : status === "waiting" ? "NO SAMPLES" : statusText(series).toUpperCase()}</span>
+                  <span className={`query-status query-status-${status}`}>{status === "ready" ? (historical ? "HISTORICAL DATA" : "LIVE DATA") : status === "waiting" ? "NO SAMPLES" : statusText(series).toUpperCase()}</span>
                 </div>
                 <div className="query-chart-metrics">
-                  <div><span>LATEST VALUE</span><strong>{latest ? numberLabel(latest.value) : "—"}</strong></div>
+                  <div><span>{historical ? "WINDOW END VALUE" : "LATEST VALUE"}</span><strong>{latest ? numberLabel(latest.value) : "—"}</strong></div>
                   <div><span>COLLECTED POINTS</span><strong>{ordered.length.toLocaleString("en-US")}</strong></div>
                   <div><span>CHANGE IN WINDOW</span><strong className={delta === null ? "" : delta > 0 ? "query-positive" : delta < 0 ? "query-negative" : ""}>{delta === null ? "—" : (delta > 0 ? "+" : "") + numberLabel(delta)}</strong></div>
                 </div>
@@ -1345,7 +1345,7 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                   </p>
                 )}
                 <div className="query-baseline-legend">
-                  <span><i className="query-legend-live" /> LIVE TELEMETRY</span>
+                  <span><i className="query-legend-live" /> OBSERVED TELEMETRY</span>
                   <span><i className="query-legend-baseline" /> {baselineSource === "formula_v3_candidate" ? "FORMULA V3 EXPECTED" : "CORE BASELINE MEDIAN"}</span>
                   <span><i className="query-legend-outer-band" /> {baselineSource === "formula_v3_candidate" ? "CALIBRATED 80% BAND" : "ROBUST ENVELOPE · ±3σ / P10–P90"}</span>
                   <span><i className="query-legend-inner-band" /> {baselineSource === "formula_v3_candidate" ? "CALIBRATED 50% BAND" : "INNER BAND · P25–P75"}</span>
@@ -1363,7 +1363,7 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                 </div>
                 <div className="query-chart-foot">
                   <span>{series.series_id ? `SERIES · ${series.series_id}` : series.itemid ? `ITEM · ${series.itemid}` : "UNMAPPED SOURCE QUERY"}</span>
-                  <span>{latest ? `LATEST · ${timeLabel(latest.timestamp_ms)} IRAN` : series.reason || statusText(series)}</span>
+                  <span>{latest ? `${historical ? "WINDOW END" : "LATEST"} · ${timeLabel(latest.timestamp_ms)} IRAN` : series.reason || statusText(series)}</span>
                 </div>
               </article>
             );
@@ -1588,7 +1588,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       ) : (
         <div className="dcn-empty-chart">The source dashboard contains no panels to display.</div>
       )}
-      <QueryAnalytics panels={filteredPanels} search={search} />
+      <QueryAnalytics panels={filteredPanels} search={search} historical={dashboardType === "shad-rubika" && rangeEndMs !== null} />
     </div>
   );
 }
