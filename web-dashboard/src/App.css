@@ -1431,6 +1431,7 @@ body { background: radial-gradient(ellipse 70% 48% at 90% -12%,rgba(51,130,224,.
 
 
 /* Interactive time-series navigation */
+.query-source-audit { display: block; margin-top: 5px; color: var(--muted); font: 9px/1.6 var(--font-mono); overflow-wrap: anywhere; }
 .dcn-chart-shell { min-width: 0; }
 .dcn-chart-controls { flex-wrap: wrap; }
 .dcn-chart-controls button {
