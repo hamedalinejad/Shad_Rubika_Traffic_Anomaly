@@ -25,6 +25,7 @@ import { HistoryCollectorPage } from "./HistoryCollectorPage";
 import { BaselineStudioPage } from "./BaselineStudioPage";
 import { CollectorConfigPage, LiveCollectorPage } from "./LiveCollectorPage";
 import { DCNDashboardPage, MciWanDashboardPage } from "./DCNDashboardPage";
+import { ShadRubikaDashboardPage } from "./ShadRubikaDashboardPage";
 import "./App.css";
 
 type NavId = "series" | "live-collector" | "dcn-dashboard" | "mci-wan-dashboard" | "keyhan-dashboard" | "shad-rubika-dashboard" | "collector-config" | "baseline" | "rules" | "evaluations" | "system-status" | "history-collector" | "baseline-studio";
@@ -252,7 +253,7 @@ export default function App() {
             {nav === "dcn-dashboard" && <DCNDashboardPage />}
             {nav === "mci-wan-dashboard" && <MciWanDashboardPage />}
             {nav === "keyhan-dashboard" && <DCNDashboardPage dashboardType="keyhan-users" />}
-            {nav === "shad-rubika-dashboard" && <DCNDashboardPage dashboardType="shad-rubika" />}
+            {nav === "shad-rubika-dashboard" && <ShadRubikaDashboardPage />}
             {nav === "baseline" && <BaselinePage />}
             {nav === "rules" && <RulesConfigPage />}
             {nav === "evaluations" && <EvaluationsPage />}
