@@ -1257,13 +1257,7 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                     onClick={() => setBaselineSourceBySeries((state) => ({ ...state, [key]: "core_active" }))}>Core Active</button>
                   {!formulaV3FrozenAvailable && (
                     <small className="query-threshold-help" style={{ flexBasis: "100%" }}>
-                      Frozen V3 test unavailable · {series.formula_v3_frozen_meta?.reason || "No matching saved Formula v3 artifact or valid READY anchor was found."}
-                      {typeof series.formula_v3_frozen_meta?.historical_context_rows === "number"
-                        ? " · V4 history rows " + Number(series.formula_v3_frozen_meta.historical_context_rows).toLocaleString("en-US")
-                        : ""}
-                      {typeof series.formula_v3_frozen_meta?.collector_v4_rows === "number"
-                        ? " · V4 source rows " + Number(series.formula_v3_frozen_meta.collector_v4_rows).toLocaleString("en-US")
-                        : ""}
+                      Frozen V3 test unavailable · {series.formula_v3_frozen_meta?.reason || "No saved READY V3 anchor is available. The live model is recomputed directly from Collector V4."}
                     </small>
                   )}
                   {baselineSource === "formula_v3_candidate" && !formulaCandidateAvailable && (series.formula_v3_points || []).length > 0 && (
