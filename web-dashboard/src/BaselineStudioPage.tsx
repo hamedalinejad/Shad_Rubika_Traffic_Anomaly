@@ -722,7 +722,7 @@ export function BaselineStudioPage() {
                 <th>Status</th>
                 <th>Window</th>
                 <th>READY rows</th>
-                <th>READY coverage</th>
+                <th>Model readiness</th>
                 <th>Formula v3 artifact / chart</th>
                 <th>Result / error</th>
               </tr>
@@ -752,12 +752,15 @@ export function BaselineStudioPage() {
                   <td>{item.baseline_ready_slots ?? item.ready_slots ?? "—"}</td>
                   <td>
                     {typeof item.baseline_ready_coverage_ratio === "number"
-                      ? (item.baseline_ready_coverage_ratio * 100).toFixed(1) + "% READY"
+                      ? (item.baseline_ready_coverage_ratio * 100).toFixed(1) + "% of expected slots READY"
                       : "—"}
                     <br />
                     <small>
                       {typeof item.baseline_slot_coverage_ratio === "number"
-                        ? (item.baseline_slot_coverage_ratio * 100).toFixed(1) + "% observed"
+                        ? (item.baseline_slot_coverage_ratio * 100).toFixed(1) + "% data coverage"
+                        : ""}
+                      {typeof item.baseline_observed_ready_ratio === "number"
+                        ? " · " + (item.baseline_observed_ready_ratio * 100).toFixed(1) + "% of observed rows READY"
                         : ""}
                       {item.baseline_source_interval_seconds
                         ? " · source " + item.baseline_source_interval_seconds + "s"
