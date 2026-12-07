@@ -75,6 +75,46 @@ def load_v4_registry(project_root: Path = ROOT) -> dict[str, dict[str, Any]]:
     return result
 
 
+def read_graph_revision_token(
+    graph: dict[str, Any],
+    *,
+    project_root: Path = ROOT,
+) -> str | None:
+    """Return a cheap, consistent token for raw Hot/Cold telemetry revisions.
+
+    This is a cache preflight only: it reads two revision counters under the
+    Collector snapshot lock and never scans telemetry rows. Older stores without
+    revision triggers return None so callers safely fall back to a full snapshot.
+    """
+    project_root = Path(project_root).resolve()
+    store = GraphStore(graph, root=project_root / "data" / "graphs", initialize=False)
+    revisions: dict[str, int] = {}
+    with store.data_snapshot_lock(wait_seconds=60):
+        for path in (store.hot_path, store.cold_path):
+            if not path.is_file():
+                return None
+            conn = _read_only(path)
+            try:
+                has_revision = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='raw_data_revision'"
+                ).fetchone()
+                if not has_revision:
+                    return None
+                row = conn.execute(
+                    "SELECT revision FROM raw_data_revision WHERE id=1"
+                ).fetchone()
+                if row is None:
+                    return None
+                revisions[str(path.relative_to(project_root))] = int(row[0])
+            finally:
+                conn.rollback()
+                conn.close()
+    identity = {"graph_id": graph.get("graph_id"), "series_id": graph.get("series_id"), "revisions": revisions}
+    return hashlib.sha256(
+        json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
 def read_graph_points(
     graph: dict[str, Any],
     *,
