@@ -1,4 +1,4 @@
-import { SourceDashboardPage } from "./DCNDashboardPage";
+import { SourceDashboardPage } from "./SourceDashboardPage";
 
 /** Dedicated Shad/Rubika page entrypoint; it shares only the source-dashboard renderer. */
 export function ShadRubikaDashboardPage() {
