@@ -1,0 +1,62 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createChart, LineSeries, LineStyle, type IChartApi, type ISeriesApi, type Time } from "lightweight-charts";
+
+export type FormulaV3ChartPoint = {
+  timestamp_ms: number; actual: number | null; expected: number | null;
+  lower_50: number | null; upper_50: number | null; lower_80: number | null; upper_80: number | null; z: number | null;
+};
+type Props = { points: FormulaV3ChartPoint[]; label: string };
+type Hover = { time: number; actual?: number; expected?: number; lower50?: number; upper50?: number; lower80?: number; upper80?: number; z?: number } | null;
+const fmt = (v?: number) => v === undefined || !Number.isFinite(v) ? "—" : new Intl.NumberFormat("en-US",{maximumFractionDigits:2,notation:Math.abs(v)>=1e9?"compact":"standard"}).format(v);
+const timeText = (s:number) => new Date(s*1000).toLocaleString("en-GB",{timeZone:"Asia/Tehran",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false});
+
+export function FormulaV3LineChart({points,label}:Props) {
+  const host=useRef<HTMLDivElement>(null), zHost=useRef<HTMLDivElement>(null);
+  const chartRef=useRef<IChartApi|null>(null), zChartRef=useRef<IChartApi|null>(null);
+  const lines=useRef<Record<string,ISeriesApi<"Line">>>({});
+  const [hover,setHover]=useState<Hover>(null);
+  const [rangeLabel,setRangeLabel]=useState("ALL LOADED");
+  const [visible,setVisible]=useState({actual:true,expected:true,inner:true,outer:true});
+  const data=useMemo(()=>points.filter(p=>Number.isFinite(p.timestamp_ms)).slice().sort((a,b)=>a.timestamp_ms-b.timestamp_ms).filter((p,i,a)=>i===0||p.timestamp_ms!==a[i-1].timestamp_ms),[points]);
+  const values=useCallback((key:keyof FormulaV3ChartPoint)=>data.map(p=>{const v=p[key];return typeof v==="number"&&Number.isFinite(v)?{time:Math.floor(p.timestamp_ms/1000) as Time,value:v}:{time:Math.floor(p.timestamp_ms/1000) as Time};}),[data]);
+
+  useEffect(()=>{
+    if(!host.current||!zHost.current||!data.length)return;
+    const opts:any={autoSize:true,layout:{background:{color:"#fff"},textColor:"#52657a",fontFamily:"Inter, Segoe UI, sans-serif",fontSize:11},grid:{vertLines:{color:"#edf2f7"},horzLines:{color:"#e8eef5"}},crosshair:{mode:0,vertLine:{color:"#64748b",width:1,style:LineStyle.Dashed,labelBackgroundColor:"#334155"},horzLine:{color:"#94a3b8",width:1,style:LineStyle.Dotted,labelBackgroundColor:"#334155"}},rightPriceScale:{borderColor:"#dce5ee",autoScale:true,scaleMargins:{top:.12,bottom:.12}},timeScale:{borderColor:"#dce5ee",timeVisible:true,secondsVisible:false,rightOffset:2,minBarSpacing:.5},handleScroll:{mouseWheel:true,pressedMouseMove:true,horzTouchDrag:true,vertTouchDrag:false},handleScale:{axisPressedMouseMove:{price:true,time:true},mouseWheel:true,pinch:true,axisDoubleClickReset:true},localization:{timeFormatter:(t:Time)=>typeof t==="number"?timeText(t):String(t)}};
+    const chart=createChart(host.current,{...opts,height:330});chartRef.current=chart;
+    const add=(key:string,title:string,color:string,width:1|2,style=LineStyle.Solid)=>{const s=chart.addSeries(LineSeries,{title,color,lineWidth:width,lineStyle:style,priceLineVisible:false,lastValueVisible:true,crosshairMarkerVisible:true});s.setData(values(key as keyof FormulaV3ChartPoint) as any);lines.current[key]=s;return s;};
+    add("lower_80","80% lower","#9ac4ee",1,LineStyle.Dashed);add("upper_80","80% upper","#9ac4ee",1,LineStyle.Dashed);
+    add("lower_50","50% lower","#4db6ac",1,LineStyle.Dotted);add("upper_50","50% upper","#4db6ac",1,LineStyle.Dotted);
+    add("expected","Expected","#7c3aed",2);add("actual","Observed","#2563eb",2);
+    const z=createChart(zHost.current,{...opts,height:132,rightPriceScale:{borderColor:"#dce5ee",autoScale:true,scaleMargins:{top:.08,bottom:.08}}});zChartRef.current=z;
+    const zLine=z.addSeries(LineSeries,{title:"Z-score",color:"#7c3aed",lineWidth:2,priceLineVisible:false,lastValueVisible:true,crosshairMarkerVisible:true});
+    zLine.setData(data.map(p=>typeof p.z==="number"&&Number.isFinite(p.z)?{time:Math.floor(p.timestamp_ms/1000) as Time,value:p.z}:{time:Math.floor(p.timestamp_ms/1000) as Time}));
+    zLine.createPriceLine({price:3,color:"#d97706",lineWidth:1,lineStyle:LineStyle.Dashed,axisLabelVisible:true,title:"+3σ"});
+    zLine.createPriceLine({price:-3,color:"#d97706",lineWidth:1,lineStyle:LineStyle.Dashed,axisLabelVisible:true,title:"−3σ"});
+    zLine.createPriceLine({price:0,color:"#94a3b8",lineWidth:1,lineStyle:LineStyle.Dotted,axisLabelVisible:false});
+    chart.timeScale().fitContent();z.timeScale().fitContent();
+    const cross=(p:any)=>{if(!p?.time||!p.seriesData){setHover(null);return;}const get=(k:string)=>{const d=p.seriesData.get(lines.current[k]);return typeof d?.value==="number"?d.value:undefined;};setHover({time:typeof p.time==="number"?p.time:0,actual:get("actual"),expected:get("expected"),lower50:get("lower_50"),upper50:get("upper_50"),lower80:get("lower_80"),upper80:get("upper_80")});};
+    chart.subscribeCrosshairMove(cross);
+    const zCross=(p:any)=>{if(!p?.time||!p.seriesData)return;const d=p.seriesData.get(zLine);setHover(old=>old?{...old,z:typeof d?.value==="number"?d.value:undefined}:old);};
+    z.subscribeCrosshairMove(zCross);
+    const ro=new ResizeObserver(()=>{if(host.current)chart.resize(host.current.clientWidth,330);if(zHost.current)z.resize(zHost.current.clientWidth,132);});ro.observe(host.current);ro.observe(zHost.current);
+    return()=>{ro.disconnect();chart.unsubscribeCrosshairMove(cross);z.unsubscribeCrosshairMove(zCross);chart.remove();z.remove();chartRef.current=null;zChartRef.current=null;lines.current={};};
+  },[data,values]);
+
+  useEffect(()=>{const map:Record<string,boolean>={actual:visible.actual,expected:visible.expected,lower_50:visible.inner,upper_50:visible.inner,lower_80:visible.outer,upper_80:visible.outer};Object.entries(map).forEach(([k,v])=>lines.current[k]?.applyOptions({visible:v}));},[visible]);
+  const range=(ms:number|null,title:string)=>{if(!data.length||!chartRef.current)return;const end=data[data.length-1].timestamp_ms/1000,start=ms===null?data[0].timestamp_ms/1000:Math.max(data[0].timestamp_ms/1000,end-ms/1000);chartRef.current.timeScale().setVisibleRange({from:start as Time,to:end as Time});zChartRef.current?.timeScale().setVisibleRange({from:start as Time,to:end as Time});setRangeLabel(title);};
+  const zoom=(factor:number)=>{const c=chartRef.current,r=c?.timeScale().getVisibleRange();if(!c||!r||typeof r.from!=="number"||typeof r.to!=="number")return;const mid=(r.from+r.to)/2,half=(r.to-r.from)*factor/2,from=Math.max(data[0].timestamp_ms/1000,mid-half),to=Math.min(data[data.length-1].timestamp_ms/1000,mid+half);c.timeScale().setVisibleRange({from:from as Time,to:to as Time});zChartRef.current?.timeScale().setVisibleRange({from:from as Time,to:to as Time});};
+  return <section className="formula-v3-pro-chart" aria-label={"Professional telemetry line chart for "+label}>
+    <div className="formula-v3-pro-toolbar"><div className="formula-v3-range-buttons">{[[900000,"15m"],[3600000,"1h"],[21600000,"6h"],[86400000,"24h"],[604800000,"7d"],[null,"All loaded"]].map(([ms,title])=><button key={String(title)} type="button" className={rangeLabel===title?"active":""} onClick={()=>range(ms as number|null,String(title))}>{title}</button>)}</div><div className="formula-v3-chart-actions"><button type="button" onClick={()=>zoom(.65)}>Time +</button><button type="button" onClick={()=>zoom(1.55)}>Time −</button><button type="button" onClick={()=>{chartRef.current?.priceScale("right").applyOptions({autoScale:true});zChartRef.current?.priceScale("right").applyOptions({autoScale:true});}}>Fit Y</button><button type="button" onClick={()=>{chartRef.current?.timeScale().fitContent();zChartRef.current?.timeScale().fitContent();setRangeLabel("ALL LOADED");}}>Reset</button></div></div>
+    <div className="formula-v3-pro-legend">
+      <button type="button" className={visible.actual?"active":""} onClick={()=>setVisible(v=>({...v,actual:!v.actual}))}><i style={{background:"#2563eb"}}/>Observed</button>
+      <button type="button" className={visible.expected?"active":""} onClick={()=>setVisible(v=>({...v,expected:!v.expected}))}><i style={{background:"#7c3aed"}}/>Expected</button>
+      <button type="button" className={visible.inner?"active":""} onClick={()=>setVisible(v=>({...v,inner:!v.inner}))}><i style={{background:"#4db6ac"}}/>50% boundaries</button>
+      <button type="button" className={visible.outer?"active":""} onClick={()=>setVisible(v=>({...v,outer:!v.outer}))}><i style={{background:"#9ac4ee"}}/>80% boundaries</button>
+    </div>
+    <div ref={host} className="formula-v3-pro-canvas"/>
+    {hover&&<div className="formula-v3-crosshair-readout"><strong>{timeText(hover.time)} Iran</strong><span>Observed <b>{fmt(hover.actual)}</b></span><span>Expected <b>{fmt(hover.expected)}</b></span><span>50% <b>{fmt(hover.lower50)} – {fmt(hover.upper50)}</b></span><span>80% <b>{fmt(hover.lower80)} – {fmt(hover.upper80)}</b></span><span>Z <b>{fmt(hover.z)}</b></span></div>}
+    <div className="formula-v3-z-heading">WALK-FORWARD Z-SCORE · ±3σ GUIDES · VISIBLE-RANGE AUTOSCALE</div><div ref={zHost} className="formula-v3-pro-z-canvas"/>
+    <small className="formula-v3-pro-foot">{data.length.toLocaleString("en-US")} timestamps · 2-minute telemetry points · line series only · no candle aggregation · wheel/pinch zoom · drag pan · independent value autoscale</small>
+  </section>;
+}
