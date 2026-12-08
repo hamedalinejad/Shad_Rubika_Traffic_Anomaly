@@ -14,6 +14,7 @@ import time
 import statistics
 import sys
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -30,6 +31,7 @@ def canonical_slot(ts: int) -> int:
     return PHASE_MS + round((ts - PHASE_MS) / GRID_MS) * GRID_MS
 
 
+@contextmanager
 def snapshot_lock(lock_path: Path, timeout: float = 60.0):
     """Use the Collector V4 per-graph snapshot lock while reading Hot + Cold."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -122,6 +124,18 @@ def load_series(root: Path, graph_id: str) -> tuple[dict[int, float], dict]:
                     merged[ts] = (value, quality)
                 elif not math.isclose(old[0], value, rel_tol=1e-12, abs_tol=0.0):
                     conflicts.add(ts)
+            if path.is_file():
+                conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+                try:
+                    has_conflicts = conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='conflicts'"
+                    ).fetchone()
+                    if has_conflicts:
+                        conflicts.update(int(row[0]) for row in conn.execute(
+                            "SELECT DISTINCT timestamp_ms FROM conflicts"
+                        ))
+                finally:
+                    conn.close()
     if conflicts:
         counts["excluded_conflicts"] = len(conflicts)
         for ts in conflicts:
