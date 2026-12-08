@@ -71,8 +71,8 @@
     "cycle_count": "Legacy schema compatibility field; Formula v3 records reference_count per timestamp.",
     "period_samples": "Legacy schema compatibility field; Formula v3 uses six prior weekly recurrences.",
     "median": "Legacy active-Baseline compatibility field; Formula v3 emits Base in log1p space.",
-    "mad": "Legacy schema compatibility field; Formula v3 emits sigma = max(1.4826 × MAD, 0.07).",
-    "robust_sigma": "Legacy schema compatibility field; Formula v3 emits sigma directly.",
+    "mad": "Legacy active-Baseline compatibility field; Formula v3 emits sigma = max(1.4826 × MAD, 0.07).",
+    "robust_sigma": "Legacy active-Baseline compatibility field; Formula v3 emits sigma directly.",
     "sigma_noise": "Not used by Formula v3.",
     "sigma": "Formula v3 scale in log1p space.",
     "lower_bound": "Legacy active-Baseline compatibility field; Formula v3 emits calibrated lower_50/lower_80.",
@@ -107,6 +107,11 @@
           "level_window_hours": 1,
           "level_exclusion_hours": 0.25,
           "minimum_level_samples": 20
+        },
+        "SHAD_RUBIKA_SESSIONS": {
+          "level_window_hours": 6,
+          "level_exclusion_hours": 0.5,
+          "minimum_level_samples": 90
         }
       },
       "sigma_floor": 0.07,
