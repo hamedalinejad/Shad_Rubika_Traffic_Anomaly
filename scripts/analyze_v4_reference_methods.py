@@ -227,10 +227,11 @@ def make_methods(weeks, pooled, exact, floor):
         else:
             scales[name] = math.nan
     # Crossed center/scale tests isolate whether the problem is the center or spread.
-    pool_scale = max(1.4826 * mad(pooled, centers["POOL3"]), floor) if pooled else math.nan
-    exact_scale = max(1.4826 * mad(exact, centers["EXACT"]), floor) if exact else math.nan
-    scales["POOL_MAD"] = pool_scale
-    scales["EXACT_MAD"] = exact_scale
+    # Crossed scale is recomputed around the paired center, not its own center.
+    pool_scale_at_exact = max(1.4826 * mad(pooled, centers["EXACT"]), floor) if pooled and math.isfinite(centers["EXACT"]) else math.nan
+    exact_scale_at_exact = max(1.4826 * mad(exact, centers["EXACT"]), floor) if exact else math.nan
+    scales["POOL_MAD"] = pool_scale_at_exact
+    scales["EXACT_MAD"] = exact_scale_at_exact
     scales["WEEK_MAD"] = max(
         1.4826 * mad([med([v for _, v in w]) for w in weeks if w]), floor
     ) if any(weeks) else math.nan
