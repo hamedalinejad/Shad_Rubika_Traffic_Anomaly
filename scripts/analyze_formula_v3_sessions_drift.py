@@ -43,9 +43,8 @@ def finite(value):
     return number if math.isfinite(number) else None
 
 
-def metrics(frame, hours):
-    cutoff = int(frame["timestamp_ms"].max()) - int(hours * 3_600_000)
-    selected = frame[(frame["timestamp_ms"] > cutoff) & frame["status"].eq("READY")].copy()
+def metrics_on_rows(frame):
+    selected = frame[frame["status"].eq("READY")].copy()
     if selected.empty:
         return {"ready": 0}
     actual = selected["value_raw"].to_numpy(dtype=float)
@@ -67,6 +66,11 @@ def metrics(frame, hours):
         "median_sigma_log": round(float(selected["sigma"].median()), 5),
         "level_acceptance_pct": round(float(selected["clean_residual"].notna().mean() * 100), 2),
     }
+
+
+def metrics(frame, hours):
+    cutoff = int(frame["timestamp_ms"].max()) - int(hours * 3_600_000)
+    return metrics_on_rows(frame[frame["timestamp_ms"] > cutoff])
 
 
 def main():
@@ -164,7 +168,7 @@ def main():
                 "slice": index + 1,
                 "start_utc": datetime.fromtimestamp(start / 1000, timezone.utc).isoformat(),
                 "end_utc": datetime.fromtimestamp(end / 1000, timezone.utc).isoformat(),
-                "metrics": metrics(piece, args.hours + 24),
+                "metrics": metrics_on_rows(piece),
             })
         recent.insert(0, "profile", profile_name)
         all_outputs.append(recent)
