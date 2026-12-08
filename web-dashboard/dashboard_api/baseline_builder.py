@@ -1249,7 +1249,8 @@ def _read_shadow_artifact_tail(artifact: Path, *, expected_is_log1p: bool) -> di
         reader = csv.DictReader(handle)
         if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
             raise BaselineStudioError("Formula v3 artifact does not match the Shadow chart schema.")
-        has_raw_values = "value_raw" in set(reader.fieldnames)
+        field_names = set(reader.fieldnames)
+        has_raw_values = "value_raw" in field_names
         for row in reader:
             try:
                 timestamp = int(float(row.get("timestamp_ms") or ""))
@@ -1267,6 +1268,32 @@ def _read_shadow_artifact_tail(artifact: Path, *, expected_is_log1p: bool) -> di
                     except OverflowError:
                         number = None
                 point[key] = number if number is not None and math.isfinite(number) else None
+            # Preserve the standardized diagnostics emitted by the same
+            # Formula V3 walk-forward artifact. Without m50/m80, the live Z
+            # chart can only show its fixed ±3σ guardrail even though the
+            # saved CSV contains the true calibrated limits.
+            for key in (
+                "expected_log1p", "value_log1p", "base", "level", "sigma",
+                "residual", "clean_residual", "m50", "m80",
+                "reference_count", "reference_week_count",
+                "level_sample_count", "calibration_sample_count",
+            ):
+                if key not in field_names:
+                    continue
+                try:
+                    number = float(row.get(key)) if row.get(key) not in (None, "") else None
+                except (TypeError, ValueError, OverflowError):
+                    number = None
+                if number is not None and math.isfinite(number):
+                    if key in {
+                        "reference_count", "reference_week_count",
+                        "level_sample_count", "calibration_sample_count",
+                    }:
+                        point[key] = int(number)
+                    else:
+                        point[key] = number
+                else:
+                    point[key] = None
             if has_raw_values:
                 try:
                     raw_value = float(row.get("value_raw")) if row.get("value_raw") not in (None, "") else None

@@ -1758,16 +1758,46 @@ def api_source_dashboard(
                 result.update(status="invalid_bus_schema", reason="Bus table has no supported timestamp column")
                 cache[sid] = result
                 return result
+            filters: list[str] = []
+            query_params: list[Any] = []
             if "series_id" in colset:
-                rows = conn.execute(
-                    f"SELECT * FROM [{table}] WHERE series_id = ? ORDER BY {ts_expr} DESC LIMIT ?",
-                    (sid, limit),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    f"SELECT * FROM [{table}] ORDER BY {ts_expr} DESC LIMIT ?", (limit,)
-                ).fetchall()
+                filters.append("series_id = ?")
+                query_params.append(sid)
+
+            # The two primary V4 signals already use the selected window above.
+            # The remaining Shad/Rubika signals still live in the legacy Bus;
+            # they must obey exactly the same from/to range rather than silently
+            # returning only the latest UI limit (typically 180 rows / six hours).
+            query_limit = limit
+            source_interval_seconds = None
+            if is_shad_rubika:
+                filters.extend([f"{ts_expr} >= ?", f"{ts_expr} <= ?"])
+                query_params.extend([int(from_ms), int(to_ms)])
+                schedule = row.get("schedule") if isinstance(row.get("schedule"), dict) else {}
+                poll_cfg = registry.get("poll") if isinstance(registry.get("poll"), dict) else {}
+                try:
+                    source_interval_seconds = max(1, int(
+                        schedule.get(
+                            "source_interval_seconds",
+                            row.get("source_interval_seconds", row.get("interval_seconds", poll_cfg.get("interval_seconds", 120))),
+                        ) or 120
+                    ))
+                except (TypeError, ValueError, OverflowError):
+                    source_interval_seconds = 120
+                expected_range_points = int(math.ceil(
+                    max(0, int(to_ms) - int(from_ms)) / (source_interval_seconds * 1000)
+                )) + 3
+                # A Shad/Rubika window is capped at seven days above. 10,000
+                # safely holds the full two-minute grid plus jitter/duplicates.
+                query_limit = min(10_000, max(1, expected_range_points))
+            where_sql = " WHERE " + " AND ".join(filters) if filters else ""
+            query_params.append(query_limit)
+            rows = conn.execute(
+                f"SELECT * FROM [{table}]{where_sql} ORDER BY {ts_expr} DESC LIMIT ?",
+                query_params,
+            ).fetchall()
             points = []
+            invalid_rows = 0
             for raw in rows:
                 data = dict(raw)
                 timestamp = data.get("source_timestamp_ms")
@@ -1778,12 +1808,15 @@ def api_source_dashboard(
                 if raw_value is None:
                     raw_value = data.get("value")
                 if timestamp_ms is None or isinstance(raw_value, bool):
+                    invalid_rows += 1
                     continue
                 try:
                     value = float(raw_value)
                 except (TypeError, ValueError, OverflowError):
+                    invalid_rows += 1
                     continue
                 if not math.isfinite(value):
+                    invalid_rows += 1
                     continue
                 points.append({
                     "timestamp_ms": timestamp_ms, "value": value,
@@ -1793,6 +1826,94 @@ def api_source_dashboard(
             points.reverse()
             result.update(points=points, status="ready" if points else "no_data",
                           reason=None if points else "no samples have been stored for this series yet")
+            if is_shad_rubika:
+                def nearest_slot(timestamp_value: int) -> tuple[int, int]:
+                    remainder = (int(timestamp_value) - 60_000) % 120_000
+                    signed = remainder if remainder <= 60_000 else remainder - 120_000
+                    return int(timestamp_value) - signed, abs(int(signed))
+
+                requested_first_slot, _ = nearest_slot(int(from_ms))
+                requested_last_slot, _ = nearest_slot(int(to_ms))
+                expected_slots = (
+                    max(0, (requested_last_slot - requested_first_slot) // 120_000 + 1)
+                    if requested_last_slot >= requested_first_slot else 0
+                )
+                observed_slots: set[int] = set()
+                offsets: list[int] = []
+                source_timestamps: list[int] = []
+                source_lags: list[float] = []
+                for point in points:
+                    slot, offset = nearest_slot(int(point["timestamp_ms"]))
+                    if requested_first_slot <= slot <= requested_last_slot:
+                        observed_slots.add(slot)
+                        offsets.append(offset)
+                        source_timestamps.append(int(point["timestamp_ms"]))
+                    lag = point.get("source_lag_seconds")
+                    if isinstance(lag, (int, float)) and math.isfinite(float(lag)):
+                        source_lags.append(float(lag))
+                ordered_slots = sorted(observed_slots)
+                slot_intervals = [
+                    (right - left) / 1000.0
+                    for left, right in zip(ordered_slots, ordered_slots[1:])
+                    if right > left
+                ]
+                ordered_offsets = sorted(offsets)
+                def percentile(values: list[float], quantile: float) -> float | None:
+                    if not values:
+                        return None
+                    position = (len(values) - 1) * quantile
+                    lower, upper = math.floor(position), math.ceil(position)
+                    return float(values[lower] + (values[upper] - values[lower]) * (position - lower))
+                observed_count = len(observed_slots)
+                missing_count = max(0, expected_slots - observed_count)
+                first_source = min(source_timestamps) if source_timestamps else None
+                last_source = max(source_timestamps) if source_timestamps else None
+                result["source_audit"] = {
+                    "source_type": "legacy_collector_bus",
+                    "rows_included": len(points),
+                    "rows_returned": len(rows),
+                    "rows_invalid": invalid_rows,
+                    "source_interval_seconds": source_interval_seconds,
+                    "query_row_limit": query_limit,
+                    "requested_window_start_ms": int(from_ms),
+                    "requested_window_end_ms": int(to_ms),
+                    "requested_window_expected_two_minute_slots": expected_slots,
+                    "requested_window_observed_two_minute_slots": observed_count,
+                    "requested_window_missing_two_minute_slots": missing_count,
+                    "requested_window_slot_coverage_ratio": (
+                        round(min(1.0, observed_count / expected_slots), 6) if expected_slots else 0.0
+                    ),
+                    "source_timestamp_min_ms": first_source,
+                    "source_timestamp_max_ms": last_source,
+                    "expected_two_minute_slots": (
+                        max(1, (ordered_slots[-1] - ordered_slots[0]) // 120_000 + 1)
+                        if len(ordered_slots) > 1 else len(ordered_slots)
+                    ),
+                    "observed_two_minute_slots": len(ordered_slots),
+                    "slot_coverage_ratio": (
+                        round(len(ordered_slots) / max(1, (ordered_slots[-1] - ordered_slots[0]) // 120_000 + 1), 6)
+                        if ordered_slots else 0.0
+                    ),
+                    "timestamp_offset_ms": {
+                        "nonzero_count": sum(1 for value in offsets if value > 0),
+                        "max": max(offsets) if offsets else None,
+                        "p50": percentile(ordered_offsets, 0.50),
+                        "p95": percentile(ordered_offsets, 0.95),
+                    },
+                    "source_cadence": {
+                        "interval_count": len(slot_intervals),
+                        "median_seconds": percentile(slot_intervals, 0.50),
+                        "p95_seconds": percentile(slot_intervals, 0.95),
+                        "max_seconds": max(slot_intervals) if slot_intervals else None,
+                        "non_120_second_intervals": sum(1 for value in slot_intervals if value != 120.0),
+                    },
+                    "ingest_lag_seconds_at_collection": {
+                        "sample_count": len(source_lags),
+                        "p50": percentile(source_lags, 0.50),
+                        "p95": percentile(source_lags, 0.95),
+                        "max": max(source_lags) if source_lags else None,
+                    },
+                }
         except sqlite3.Error as exc:
             result.update(status="query_error", reason=f"{type(exc).__name__}: {exc}")
         cache[sid] = result

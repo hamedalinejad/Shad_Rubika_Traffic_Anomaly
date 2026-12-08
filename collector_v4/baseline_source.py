@@ -299,6 +299,12 @@ def read_graph_points(
         coverage_ratio = 0.0
 
     ordered_offsets = sorted(offset_values)
+    ordered_slots = sorted(slot_values)
+    slot_intervals_seconds = [
+        (right - left) / 1000.0
+        for left, right in zip(ordered_slots, ordered_slots[1:])
+        if right > left
+    ]
     included_quality = Counter(str(row.get("source_quality") or "unknown") for row in accepted)
 
     def percentile(values: list[float | int], q: float) -> float | None:
@@ -367,6 +373,16 @@ def read_graph_points(
         "expected_two_minute_slots": expected_slots,
         "observed_two_minute_slots": len(slot_values),
         "slot_coverage_ratio": round(coverage_ratio, 6),
+        "source_cadence": {
+            "interval_count": len(slot_intervals_seconds),
+            "median_seconds": percentile(slot_intervals_seconds, 0.50),
+            "p95_seconds": percentile(slot_intervals_seconds, 0.95),
+            "max_seconds": max(slot_intervals_seconds) if slot_intervals_seconds else None,
+            "non_120_second_intervals": sum(1 for value in slot_intervals_seconds if value != 120.0),
+            "missing_two_minute_intervals": sum(
+                max(0, int(round(value / 120.0)) - 1) for value in slot_intervals_seconds
+            ),
+        },
         "requested_window_start_ms": int(lower_ms) if lower_ms is not None else None,
         "requested_window_end_ms": int(upper_ms) if upper_ms is not None else None,
         "requested_window_first_slot_ms": requested_first_slot,
