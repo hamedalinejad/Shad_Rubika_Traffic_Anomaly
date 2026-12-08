@@ -252,9 +252,10 @@ def build_formula_v3_walk_forward(
     )
     clean_residual[clean_mask] = residual[clean_mask]
 
-    # The production Level is still the median of accepted raw residuals over
-    # the original [t-26h, t-2h] window.  Only the admission test is now
-    # centered on the Level estimate available before each candidate sample.
+    # The production Level uses the same configured per-series trailing window
+    # and exclusion as its causal prior. Defaults are 24h/2h; the explicit
+    # Shad/Rubika Traffic profile is 1h/15m. Admission remains centered on
+    # the Level estimate available before each candidate sample.
     level_source = pd.Series(clean_residual, index=shifted_index).reindex(query_index)
     level_count_source = pd.Series(
         np.isfinite(clean_residual).astype(np.int32), index=shifted_index
