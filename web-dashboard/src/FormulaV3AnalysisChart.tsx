@@ -4,6 +4,7 @@ import {
   CrosshairMode,
   LineSeries,
   LineStyle,
+  PriceScaleMode,
   type AutoscaleInfo,
   type IChartApi,
   type IPrimitivePaneRenderer,
@@ -475,6 +476,12 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     firstTime: chartRows[0]?.time ?? null,
     lastTime: chartRows[chartRows.length - 1]?.time ?? null,
   }), [chartRows]);
+  const chartYValues = [
+    ...chartInput.expected.map(point => point.value),
+    ...chartInput.observed.map(point => point.value),
+    ...chartInput.bands.flatMap(point => [point.lower50, point.upper50, point.lower80, point.upper80].filter(finite)),
+  ];
+  const canUseLogScale = chartYValues.length > 0 && chartYValues.every(value => value > 0);
 
   const mainContainerRef = useRef<HTMLDivElement | null>(null);
   const zContainerRef = useRef<HTMLDivElement | null>(null);
@@ -496,6 +503,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const [show50, setShow50] = useState(true);
   const [show80, setShow80] = useState(true);
   const [showZ, setShowZ] = useState(true);
+  const [logScale, setLogScale] = useState(false);
   const [rangePreset, setRangePreset] = useState("fit");
   const [selectRangeMode, setSelectRangeMode] = useState(false);
   const [brush, setBrush] = useState<{ startX: number; currentX: number } | null>(null);
@@ -735,6 +743,13 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   }, [chartInput]);
 
   useEffect(() => {
+    if (!canUseLogScale && logScale) {
+      mainChartRef.current?.priceScale("right").applyOptions({ mode: PriceScaleMode.Normal, autoScale: true });
+      setLogScale(false);
+    }
+  }, [canUseLogScale, logScale]);
+
+  useEffect(() => {
     expectedSeriesRef.current?.applyOptions({ visible: showExpected });
     observedSeriesRef.current?.applyOptions({ visible: showObserved });
     bandPrimitiveRef.current?.setVisibility(show50, show80);
@@ -870,6 +885,16 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     setBrush(null);
   };
 
+  const toggleLogScale = () => {
+    if (!canUseLogScale) return;
+    const next = !logScale;
+    mainChartRef.current?.priceScale("right").applyOptions({
+      mode: next ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
+      autoScale: true,
+    });
+    setLogScale(next);
+  };
+
   const restorePreviousRange = () => {
     const chart = mainChartRef.current;
     const previous = previousRangeRef.current;
@@ -942,6 +967,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <button type="button" className={rangePreset === "86400000" ? "is-active" : ""} onClick={() => applyDuration(24 * 60 * 60_000)}>24h</button>
         <button type="button" className={rangePreset === "604800000" ? "is-active" : ""} onClick={() => applyDuration(7 * 24 * 60 * 60_000)}>7d</button>
         <button type="button" className={rangePreset === "fit" ? "is-active" : ""} onClick={() => applyDuration(null)}>Fit</button>
+        <button type="button" className={logScale ? "is-active" : ""} aria-pressed={logScale} disabled={!canUseLogScale} title={canUseLogScale ? "Logarithmic Y scale · equal percentage changes use equal vertical distance" : "Log scale requires positive plotted values"} onClick={toggleLogScale}>Log Y</button>
         <button type="button" className={selectRangeMode ? "is-active" : ""} onClick={() => { setSelectRangeMode((value) => !value); cancelRangeSelection(); }}>
           {selectRangeMode ? "Cancel selection" : "Select range"}
         </button>
