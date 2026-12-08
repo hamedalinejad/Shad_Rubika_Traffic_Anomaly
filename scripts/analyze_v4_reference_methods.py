@@ -249,6 +249,12 @@ def choose_samples(slots, recent_n=24, spread_n=18, volatile_n=10):
         spread = [last30[round(i * (len(last30)-1) / (spread_n-1))] for i in range(spread_n)]
     else:
         spread = last30
+    lower60 = latest - 60 * 86_400_000
+    last60 = [s for s in ordered if s >= lower60]
+    if len(last60) > spread_n:
+        spread60 = [last60[round(i * (len(last60)-1) / (spread_n-1))] for i in range(spread_n)]
+    else:
+        spread60 = last60
     changes = []
     for a, b in zip(ordered, ordered[1:]):
         if b - a == GRID_MS and a >= lower30:
@@ -257,6 +263,7 @@ def choose_samples(slots, recent_n=24, spread_n=18, volatile_n=10):
     return {
         "RECENT": sorted(set(recent)),
         "SPREAD30D": sorted(set(spread)),
+        "SPREAD60D": sorted(set(spread60)),
         "VOLATILE30D": sorted(set(volatile)),
     }
 
@@ -325,7 +332,7 @@ def run_series(series_name, graph_id, root, floor, min_refs):
             print(f"  {name:<16} {len(rows):>3} {fmt(med(absz),2):>7} {fmt(pct(absz,90),2):>7} {out3:>7.1f} {fmt(med(signed),2):>6} {floor_pct:>9.1f}")
     # Show a compact set of timestamps where pooled and exact-slot centers disagree most.
     disagreements = []
-    for target in groups["SPREAD30D"] + groups["VOLATILE30D"]:
+    for target in groups["SPREAD30D"] + groups["SPREAD60D"] + groups["VOLATILE30D"]:
         weeks, pooled, exact = references(slots, target)
         if len(pooled) < min_refs or sum(bool(w) for w in weeks) < 4 or len(exact) < 3:
             continue
