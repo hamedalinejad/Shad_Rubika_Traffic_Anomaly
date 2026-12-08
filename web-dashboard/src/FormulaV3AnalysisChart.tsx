@@ -473,6 +473,14 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       time,
       value: Math.max(-8, Math.min(8, point.z as number)),
     })),
+    zM50Upper: chartRows.filter((row) => finite(row.point.m50))
+      .map(({ point, time }) => ({ time, value: point.m50 as number })),
+    zM50Lower: chartRows.filter((row) => finite(row.point.m50))
+      .map(({ point, time }) => ({ time, value: -(point.m50 as number) })),
+    zM80Upper: chartRows.filter((row) => finite(row.point.m80))
+      .map(({ point, time }) => ({ time, value: point.m80 as number })),
+    zM80Lower: chartRows.filter((row) => finite(row.point.m80))
+      .map(({ point, time }) => ({ time, value: -(point.m80 as number) })),
     firstTime: chartRows[0]?.time ?? null,
     lastTime: chartRows[chartRows.length - 1]?.time ?? null,
   }), [chartRows]);
@@ -493,6 +501,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const zUpperGuideRef = useRef<ISeriesApi<"Line"> | null>(null);
   const zLowerGuideRef = useRef<ISeriesApi<"Line"> | null>(null);
   const zZeroGuideRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const zM50UpperRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const zM50LowerRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const zM80UpperRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const zM80LowerRef = useRef<ISeriesApi<"Line"> | null>(null);
   const bandPrimitiveRef = useRef<PredictionBandPrimitive | null>(null);
   const dataByTimeRef = useRef<Map<number, ModelPoint>>(new Map());
   const latestPointRef = useRef<ModelPoint | null>(latest ?? null);
@@ -614,6 +626,38 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       priceLineVisible: false,
       crosshairMarkerVisible: false,
     });
+    const m50Upper = zChart.addSeries(LineSeries, {
+      color: "#0d9488",
+      lineWidth: 1,
+      lineStyle: LineStyle.Dotted,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      crosshairMarkerVisible: false,
+    });
+    const m50Lower = zChart.addSeries(LineSeries, {
+      color: "#0d9488",
+      lineWidth: 1,
+      lineStyle: LineStyle.Dotted,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      crosshairMarkerVisible: false,
+    });
+    const m80Upper = zChart.addSeries(LineSeries, {
+      color: "#3b82f6",
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      crosshairMarkerVisible: false,
+    });
+    const m80Lower = zChart.addSeries(LineSeries, {
+      color: "#3b82f6",
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      crosshairMarkerVisible: false,
+    });
     const bandPrimitive = new PredictionBandPrimitive([]);
     expected.attachPrimitive(bandPrimitive);
 
@@ -623,6 +667,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     zUpperGuideRef.current = upperGuide;
     zLowerGuideRef.current = lowerGuide;
     zZeroGuideRef.current = zeroGuide;
+    zM50UpperRef.current = m50Upper;
+    zM50LowerRef.current = m50Lower;
+    zM80UpperRef.current = m80Upper;
+    zM80LowerRef.current = m80Lower;
     mainChartRef.current = main;
     zChartRef.current = zChart;
     bandPrimitiveRef.current = bandPrimitive;
@@ -695,6 +743,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       zUpperGuideRef.current = null;
       zLowerGuideRef.current = null;
       zZeroGuideRef.current = null;
+      zM50UpperRef.current = null;
+      zM50LowerRef.current = null;
+      zM80UpperRef.current = null;
+      zM80LowerRef.current = null;
       bandPrimitiveRef.current = null;
     };
   }, []);
@@ -708,8 +760,13 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     const zUpper = zUpperGuideRef.current;
     const zLower = zLowerGuideRef.current;
     const zZero = zZeroGuideRef.current;
+    const zM50Upper = zM50UpperRef.current;
+    const zM50Lower = zM50LowerRef.current;
+    const zM80Upper = zM80UpperRef.current;
+    const zM80Lower = zM80LowerRef.current;
     const band = bandPrimitiveRef.current;
-    if (!main || !zChart || !expected || !observed || !z || !zUpper || !zLower || !zZero || !band) return;
+    if (!main || !zChart || !expected || !observed || !z || !zUpper || !zLower || !zZero ||
+        !zM50Upper || !zM50Lower || !zM80Upper || !zM80Lower || !band) return;
 
     const previousRange = main.timeScale().getVisibleRange();
     expected.setData(chartInput.expected);
@@ -728,6 +785,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     zUpper.setData(guideData);
     zLower.setData(guideData.map((item) => ({ time: item.time, value: -3 })));
     zZero.setData(guideData.map((item) => ({ time: item.time, value: 0 })));
+    zM50Upper.setData(chartInput.zM50Upper);
+    zM50Lower.setData(chartInput.zM50Lower);
+    zM80Upper.setData(chartInput.zM80Upper);
+    zM80Lower.setData(chartInput.zM80Lower);
 
     if (fitModeRef.current || !previousRange) {
       main.timeScale().fitContent();
@@ -828,6 +889,15 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       : finite(selected.lower_80) && selectedActual < selected.lower_80
         ? "BELOW 80% BAND"
         : "WITHIN 80% BAND";
+  const selectedZBandStatus = selected && finite(selected.z) && finite(selected.m50) && finite(selected.m80)
+    ? Math.abs(selected.z) <= selected.m50
+      ? "WITHIN 50% CALIBRATED BAND"
+      : Math.abs(selected.z) <= selected.m80
+        ? "WITHIN 80% · OUTSIDE 50%"
+        : Math.abs(selected.z) <= 3
+          ? "OUTSIDE 80% · INSIDE ±3σ GUARDRAIL"
+          : "OUTSIDE ±3σ GUARDRAIL"
+    : "CALIBRATION UNAVAILABLE";
 
   const beginRangeSelection = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -1008,7 +1078,20 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
           </div>
         )}
       </div>
-      {showZ && <div className="formula-v3-z-heading"><strong>WALK-FORWARD Z-SCORE</strong><span>Visual range is clipped to ±8σ; tooltip retains the full calculated Z value</span></div>}
+      {showZ && (
+        <>
+          <div className="formula-v3-z-heading">
+            <strong>WALK-FORWARD Z-SCORE</strong>
+            <span>Dynamic ±m50 / ±m80 limits match the calibrated bands above; ±3σ is a separate guardrail</span>
+          </div>
+          <div className="formula-v3-z-legend" aria-label="Z-score reference limits">
+            <span><i className="z-m50" /> ±m50 · calibrated 50%</span>
+            <span><i className="z-m80" /> ±m80 · calibrated 80%</span>
+            <span><i className="z-guardrail" /> ±3σ · guardrail only</span>
+            <span><i className="z-center" /> 0 · expected level</span>
+          </div>
+        </>
+      )}
       <div className="formula-v3-chart-z" ref={zContainerRef} style={{ display: showZ ? "block" : "none" }} aria-label="Formula V3 Z score chart" />
 
       <section className="formula-v3-crosshair-tooltip" aria-live="polite">
@@ -1021,6 +1104,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <div><span>50% BAND</span><strong>{formatMetric(selected?.lower_50, series.unit)} — {formatMetric(selected?.upper_50, series.unit)}</strong></div>
         <div><span>80% BAND</span><strong>{formatMetric(selected?.lower_80, series.unit)} — {formatMetric(selected?.upper_80, series.unit)}</strong></div>
         <div><span>Z-SCORE</span><strong>{formatNumber(selected?.z)}σ</strong></div>
+        <div><span>Z VS CALIBRATED LIMITS</span><strong>{selectedZBandStatus}</strong></div>
         <div><span>BASE · LOG1P</span><strong>{formatNumber(selected?.base)}</strong></div>
         <div><span>LEVEL · LOG1P</span><strong>{formatNumber(selected?.level)}</strong></div>
         <div><span>RESIDUAL · LOG1P</span><strong>{formatNumber(selected?.residual)}</strong></div>
@@ -1108,7 +1192,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <span>4 · Z = (log1p(Actual) − Expected in log1p space) ÷ Sigma. m50/m80 use only strictly prior 14-day |Z| samples.</span>
         <span>5 · READY requires at least 95% of expected calibration samples. Missing or gapped source points are not filled.</span>
       </div>
-      <small className="formula-v3-analysis-foot">Prediction bands are rendered from their actual calculated limits. The chart applies visible-range autoscaling only; it does not widen, rescale, or alter any model values. The ±3σ Z guides are visual references, not automatic incident declarations.</small>
+      <small className="formula-v3-analysis-foot">Prediction bands are rendered from their actual calculated limits. On the Z chart, ±m50 and ±m80 are the exact standardized equivalents of the 50% and 80% calibrated bands above; ±3σ remains a separate outlier guardrail, not the 80% band. The chart does not widen, rescale, or alter model values.</small>
     </div>
   );
 }
