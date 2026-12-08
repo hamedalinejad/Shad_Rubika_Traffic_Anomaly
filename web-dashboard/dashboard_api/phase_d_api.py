@@ -1689,6 +1689,11 @@ def api_source_dashboard(
                 graph = load_v4_registry(ROOT).get(sid)
                 if graph is None:
                     raise RuntimeError(f"{sid} is missing from Collector V4 Registry.")
+                # V4 owns the authoritative semantics and display units for
+                # these two signals. The legacy dashboard Registry omits unit,
+                # which previously rendered raw bps/count integers in the UI.
+                result["semantic"] = graph.get("semantic") or result.get("semantic")
+                result["unit"] = graph.get("unit") or result.get("unit")
                 v4_rows, source_audit = read_graph_points(
                     graph, project_root=ROOT, lower_ms=from_ms, upper_ms=to_ms, now_ms=now_ms,
                 )

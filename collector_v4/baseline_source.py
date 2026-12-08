@@ -300,12 +300,49 @@ def read_graph_points(
 
     ordered_offsets = sorted(offset_values)
     included_quality = Counter(str(row.get("source_quality") or "unknown") for row in accepted)
-    def percentile(values: list[int], q: float) -> float | None:
+
+    def percentile(values: list[float | int], q: float) -> float | None:
         if not values:
             return None
         index = (len(values) - 1) * q
         lo, hi = math.floor(index), math.ceil(index)
         return float(values[lo] + (values[hi] - values[lo]) * (index - lo))
+
+    # Keep the legacy first-to-last coverage metric for compatibility, but
+    # measure completeness against the actual API request bounds as well.
+    requested_window_expected_slots: int | None = None
+    requested_window_observed_slots: int | None = None
+    requested_window_missing_slots: int | None = None
+    requested_window_coverage_ratio: float | None = None
+    requested_first_slot: int | None = None
+    requested_last_slot: int | None = None
+    if lower_ms is not None and upper_ms is not None and int(upper_ms) >= int(lower_ms):
+        requested_first_slot, _ = _slot(int(lower_ms))
+        requested_last_slot, _ = _slot(int(upper_ms))
+        if requested_last_slot >= requested_first_slot:
+            requested_window_expected_slots = (
+                (requested_last_slot - requested_first_slot) // GRID_MS
+            ) + 1
+            requested_window_observed_slots = sum(
+                1 for slot in slot_values
+                if requested_first_slot <= slot <= requested_last_slot
+            )
+            requested_window_missing_slots = max(
+                0, requested_window_expected_slots - requested_window_observed_slots
+            )
+            requested_window_coverage_ratio = (
+                min(1.0, requested_window_observed_slots / requested_window_expected_slots)
+                if requested_window_expected_slots else 0.0
+            )
+
+    ingest_lags: list[float] = []
+    for row in accepted:
+        try:
+            lag = float(row.get("source_lag_seconds"))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(lag):
+            ingest_lags.append(lag)
 
     digest = hashlib.sha256()
     for row in accepted:
@@ -330,6 +367,23 @@ def read_graph_points(
         "expected_two_minute_slots": expected_slots,
         "observed_two_minute_slots": len(slot_values),
         "slot_coverage_ratio": round(coverage_ratio, 6),
+        "requested_window_start_ms": int(lower_ms) if lower_ms is not None else None,
+        "requested_window_end_ms": int(upper_ms) if upper_ms is not None else None,
+        "requested_window_first_slot_ms": requested_first_slot,
+        "requested_window_last_slot_ms": requested_last_slot,
+        "requested_window_expected_two_minute_slots": requested_window_expected_slots,
+        "requested_window_observed_two_minute_slots": requested_window_observed_slots,
+        "requested_window_missing_two_minute_slots": requested_window_missing_slots,
+        "requested_window_slot_coverage_ratio": (
+            round(requested_window_coverage_ratio, 6)
+            if requested_window_coverage_ratio is not None else None
+        ),
+        "ingest_lag_seconds_at_collection": {
+            "sample_count": len(ingest_lags),
+            "p50": percentile(ingest_lags, 0.50),
+            "p95": percentile(ingest_lags, 0.95),
+            "max": max(ingest_lags) if ingest_lags else None,
+        },
         "timestamp_offset_ms": {
             "nonzero_count": sum(1 for value in offset_values if value > 0),
             "max": max(offset_values) if offset_values else None,

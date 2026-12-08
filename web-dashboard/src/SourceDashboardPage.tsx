@@ -762,7 +762,15 @@ function QueryAnalytics({ panels, search, historical = false, chartRangeKey = "d
                 </div>
                 {series.source_audit && (
                   <small className="query-source-audit">
-                    V4 DATA AUDIT · {Number(series.source_audit.rows_included || 0).toLocaleString("en-US")} eligible raw rows · {Number(series.source_audit.observed_two_minute_slots || 0).toLocaleString("en-US")} unique 2-min slots / {Number(series.source_audit.expected_two_minute_slots || 0).toLocaleString("en-US")} expected · {Number(series.source_audit.dashboard_same_slot_rows_collapsed || 0).toLocaleString("en-US")} same-slot duplicates collapsed for chart/model parity · {typeof series.source_audit.slot_coverage_ratio === "number" ? (series.source_audit.slot_coverage_ratio * 100).toFixed(2) + "% slot coverage" : "coverage unavailable"} · offset P95 {typeof series.source_audit.timestamp_offset_ms?.p95 === "number" ? series.source_audit.timestamp_offset_ms.p95.toLocaleString("en-US") + " ms" : "—"}
+                    V4 DATA AUDIT · {Number(series.source_audit.rows_included || 0).toLocaleString("en-US")} eligible raw rows · {Number(series.source_audit.observed_two_minute_slots || 0).toLocaleString("en-US")} unique 2-min slots / {Number(series.source_audit.expected_two_minute_slots || 0).toLocaleString("en-US")} expected · {Number(series.source_audit.dashboard_same_slot_rows_collapsed || 0).toLocaleString("en-US")} same-slot duplicates collapsed for chart/model parity · {typeof series.source_audit.slot_coverage_ratio === "number" ? (series.source_audit.slot_coverage_ratio * 100).toFixed(2) + "% coverage between first/last rows" : "coverage unavailable"}
+                    {typeof series.source_audit.requested_window_slot_coverage_ratio === "number" && (
+                      <> · selected-window coverage {(series.source_audit.requested_window_slot_coverage_ratio * 100).toFixed(2)}% ({Number(series.source_audit.requested_window_observed_two_minute_slots || 0).toLocaleString("en-US")}/{Number(series.source_audit.requested_window_expected_two_minute_slots || 0).toLocaleString("en-US")} slots) · missing {Number(series.source_audit.requested_window_missing_two_minute_slots || 0).toLocaleString("en-US")}</>
+                    )}
+                    · grid offset P95 {typeof series.source_audit.timestamp_offset_ms?.p95 === "number" ? series.source_audit.timestamp_offset_ms.p95.toLocaleString("en-US") + " ms" : "—"}
+                    {typeof series.source_audit.ingest_lag_seconds_at_collection?.p95 === "number" && (
+                      <> · ingest lag at collection P95 {Number(series.source_audit.ingest_lag_seconds_at_collection.p95).toFixed(1)} s</>
+                    )}
+                    · source epoch timestamps displayed in Asia/Tehran (no epoch timezone rewrite)
                     {Number.isSafeInteger(series.source_audit.source_timestamp_min_ms) && Number.isSafeInteger(series.source_audit.source_timestamp_max_ms) && (
                       <> · eligible timestamp span {timeLabel(Number(series.source_audit.source_timestamp_min_ms))} — {timeLabel(Number(series.source_audit.source_timestamp_max_ms))} IRAN</>
                     )}
@@ -799,6 +807,17 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
   const requestSequence = useRef(0);
   const refreshInFlight = useRef(false);
+  const refreshPending = useRef(false);
+  const refreshCallback = useRef<(() => Promise<void>) | null>(null);
+  const componentMounted = useRef(true);
+
+  useEffect(() => {
+    componentMounted.current = true;
+    return () => {
+      componentMounted.current = false;
+      refreshPending.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (dashboardType !== "shad-rubika") {
@@ -821,9 +840,12 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
     return () => { active = false; };
   }, [dashboardType]);
   const refresh = useCallback(async () => {
-    // Do not queue another expensive dashboard refresh while the previous
-    // request (including its Formula V3 work) is still running.
-    if (refreshInFlight.current) return;
+    // Coalesce overlapping refreshes, but do not drop a changed historical
+    // window while an expensive Formula V3 calculation is already running.
+    if (refreshInFlight.current) {
+      refreshPending.current = true;
+      return;
+    }
     refreshInFlight.current = true;
     const requestId = ++requestSequence.current;
     setLoading(true);
@@ -930,8 +952,18 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
     } finally {
       refreshInFlight.current = false;
       if (requestId === requestSequence.current) setLoading(false);
+      if (refreshPending.current) {
+        refreshPending.current = false;
+        if (componentMounted.current && refreshCallback.current) {
+          void refreshCallback.current();
+        }
+      }
     }
   }, [limit, dashboardType, rangeHours, rangeEndMs]);
+
+  useEffect(() => {
+    refreshCallback.current = refresh;
+  }, [refresh]);
 
   useEffect(() => {
     void refresh();
