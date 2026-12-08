@@ -95,7 +95,7 @@ def main():
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     rows, audit = read_graph_points(
         graph, project_root=ROOT,
-        lower_ms=now_ms - HISTORY_MS,
+        lower_ms=now_ms - HISTORY_MS - int(args.hours * 3_600_000),
         upper_ms=now_ms,
         now_ms=now_ms,
     )
