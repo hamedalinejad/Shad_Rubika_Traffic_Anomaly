@@ -839,6 +839,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   let samples50 = 0;
   let hits80 = 0;
   let samples80 = 0;
+  let zRecomputeChecked = 0;
+  let zRecomputeMismatches = 0;
+  let zBand80ParityChecked = 0;
+  let zBand80ParityMismatches = 0;
   for (const row of matched) {
     const point = row.point;
     const actual = row.actual as number;
@@ -867,6 +871,26 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       else if (actual > point.upper_80) outsideAbove += 1;
       else outsideBelow += 1;
     }
+    // Independently reconstruct Z from the same raw observation used by the
+    // top chart. A mismatch indicates a timestamp/join or payload consistency
+    // problem, not a model-quality issue.
+    if (actual >= 0 && finite(point.expected_log1p) && finite(point.sigma) &&
+        point.sigma > 0 && finite(point.z)) {
+      const recomputedZ = (Math.log1p(actual) - point.expected_log1p) / point.sigma;
+      const tolerance = 1e-8 * Math.max(1, Math.abs(point.z), Math.abs(recomputedZ));
+      zRecomputeChecked += 1;
+      if (Math.abs(recomputedZ - point.z) > tolerance) zRecomputeMismatches += 1;
+    }
+    // When the lower bound is positive, log1p is strictly monotonic and
+    // |Z| <= m80 must be exactly equivalent to the raw 80% interval check.
+    // Skip lower-bound-clamped-at-zero cases to avoid a false discrepancy.
+    if (finite(point.z) && finite(point.m80) &&
+        finite(point.lower_80) && finite(point.upper_80) && point.lower_80 > 0) {
+      const rawWithin80 = actual >= point.lower_80 && actual <= point.upper_80;
+      const zWithin80 = Math.abs(point.z) <= point.m80 + 1e-10;
+      zBand80ParityChecked += 1;
+      if (rawWithin80 !== zWithin80) zBand80ParityMismatches += 1;
+    }
   }
   const coverage50 = samples50 ? hits50 / samples50 * 100 : null;
   const coverage80 = samples80 ? hits80 / samples80 * 100 : null;
@@ -879,6 +903,12 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const benchmarkImprovement = benchmarkWape !== null && benchmarkWape > 1e-12 && formulaBenchmarkWape !== null
     ? (benchmarkWape - formulaBenchmarkWape) / benchmarkWape * 100
     : null;
+  const zRecomputeLabel = zRecomputeChecked
+    ? `${zRecomputeChecked - zRecomputeMismatches}/${zRecomputeChecked} MATCH`
+    : "—";
+  const zBand80ParityLabel = zBand80ParityChecked
+    ? `${zBand80ParityChecked - zBand80ParityMismatches}/${zBand80ParityChecked} MATCH`
+    : "—";
   const zMedian = median(chartRows.map((row) => row.point.z).filter(finite));
   const absZ95 = quantile(absZValues, 0.95);
   const segments = buildSegmentStats(drawable, liveByTime);
@@ -1131,6 +1161,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
               <div><span>BIAS · EXPECTED − ACTUAL</span><strong>{formatPercent(bias)}</strong></div>
               <div><span>INSIDE 50% BAND</span><strong>{formatPercent(coverage50)}</strong><small>{samples50.toLocaleString("en-US")} valid intervals · target 50%</small></div>
               <div><span>INSIDE 80% BAND</span><strong>{formatPercent(coverage80)}</strong><small>{samples80.toLocaleString("en-US")} valid intervals · target 80%</small></div>
+              <div><span>Z RECOMPUTE CONSISTENCY</span><strong>{zRecomputeLabel}</strong><small>{zRecomputeMismatches.toLocaleString("en-US")} mismatch(es) · from Actual, Expected log1p and Sigma</small></div>
+              <div><span>RAW ↔ Z 80% BAND PARITY</span><strong>{zBand80ParityLabel}</strong><small>{zBand80ParityMismatches.toLocaleString("en-US")} mismatch(es) · raw interval versus |Z| ≤ m80</small></div>
               <div><span>MEDIAN Z</span><strong>{formatNumber(zMedian)}σ</strong></div>
               <div><span>P95 ABSOLUTE Z</span><strong>{formatNumber(absZ95)}σ</strong></div>
               <div><span>OUTSIDE 80% · ABOVE / BELOW</span><strong>{outsideAbove} / {outsideBelow}</strong></div>
@@ -1192,7 +1224,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <span>4 · Z = (log1p(Actual) − Expected in log1p space) ÷ Sigma. m50/m80 use only strictly prior 14-day |Z| samples.</span>
         <span>5 · READY requires at least 95% of expected calibration samples. Missing or gapped source points are not filled.</span>
       </div>
-      <small className="formula-v3-analysis-foot">Prediction bands are rendered from their actual calculated limits. On the Z chart, ±m50 and ±m80 are the exact standardized equivalents of the 50% and 80% calibrated bands above; ±3σ remains a separate outlier guardrail, not the 80% band. The chart does not widen, rescale, or alter model values.</small>
+      <small className="formula-v3-analysis-foot">Prediction bands are rendered from their actual calculated limits. On the Z chart, ±m50 and ±m80 are the standardized equivalents of the 50% and 80% calibrated bands above; ±3σ remains a separate outlier guardrail, not the 80% band. Z recompute and raw↔Z parity diagnostics independently verify point alignment. The chart does not widen, rescale, or alter model values.</small>
     </div>
   );
 }
