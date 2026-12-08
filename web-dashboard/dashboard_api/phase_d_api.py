@@ -136,6 +136,12 @@ def _positive_epoch_ms(value: Any) -> int | None:
 
 def _collector_series() -> list[dict[str, Any]]:
     cfg = _load_json(ROOT / "config" / "collector.json")
+    v4_registry = _load_json(ROOT / "collector_v4" / "registry.json")
+    v4_by_series = {
+        str(graph.get("series_id") or "").strip(): graph
+        for graph in (v4_registry.get("graphs") or [])
+        if isinstance(graph, dict) and str(graph.get("series_id") or "").strip()
+    }
     out = []
     for item in cfg.get("series") or []:
         if not isinstance(item, dict):
@@ -153,6 +159,7 @@ def _collector_series() -> list[dict[str, Any]]:
             if axis_name and axis_key and axis_key not in panel_key
             else panel_title
         )
+        v4_graph = v4_by_series.get(sid, {})
         schedule = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
         poll_cfg = cfg.get("poll") if isinstance(cfg.get("poll"), dict) else {}
         source_interval = (
@@ -180,6 +187,8 @@ def _collector_series() -> list[dict[str, Any]]:
             "source_interval_seconds": source_interval,
             "expected_lag_seconds": expected_lag,
             "source_axis_alias": str(item.get("source_axis_alias") or ""),
+            "semantic": str(v4_graph.get("semantic") or item.get("semantic") or ""),
+            "unit": str(v4_graph.get("unit") or item.get("unit") or ""),
             "itemid": str(item.get("itemid") or ""),
             "panel_id": item.get("panel_id"),
             "dashboard_source": str(item.get("dashboard_source") or ""),
@@ -1667,6 +1676,8 @@ def api_source_dashboard(
             "series_id": sid, "itemid": itemid, "label": label,
             "enabled": row.get("enabled") is True, "status": "no_data",
             "reason": None, "points": [], "source": "collector_bus",
+            "semantic": row.get("semantic") or None,
+            "unit": row.get("unit") or None,
         }
         if row.get("enabled") is not True:
             result.update(status="disabled", reason="series is disabled in Collector Registry")

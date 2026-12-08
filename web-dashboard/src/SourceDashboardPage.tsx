@@ -77,6 +77,8 @@ type DcnSeries = {
   source?: string;
   source_audit?: Record<string, any> | null;
   display_mode?: string;
+  unit?: string;
+  semantic?: string;
   points: DcnPoint[];
   baseline_points?: BaselinePoint[];
   baseline_status?: string;
@@ -128,6 +130,21 @@ const LINE_COLORS = [
 
 function numberLabel(value: number): string {
   return Number(value).toLocaleString("en-US", { maximumFractionDigits: 1 });
+}
+
+function metricLabel(value: number, unit?: string): string {
+  const magnitude = Math.abs(value);
+  if (unit === "bps") {
+    const divisor = magnitude >= 1e12 ? 1e12 : magnitude >= 1e9 ? 1e9 : magnitude >= 1e6 ? 1e6 : magnitude >= 1e3 ? 1e3 : 1;
+    const suffix = divisor === 1e12 ? "Tb/s" : divisor === 1e9 ? "Gb/s" : divisor === 1e6 ? "Mb/s" : divisor === 1e3 ? "kb/s" : "b/s";
+    return Number(value / divisor).toLocaleString("en-US", { maximumFractionDigits: 2 }) + " " + suffix;
+  }
+  if (unit === "count") {
+    const divisor = magnitude >= 1e6 ? 1e6 : magnitude >= 1e3 ? 1e3 : 1;
+    const suffix = divisor === 1e6 ? "M sessions" : divisor === 1e3 ? "K sessions" : "sessions";
+    return Number(value / divisor).toLocaleString("en-US", { maximumFractionDigits: 2 }) + " " + suffix;
+  }
+  return numberLabel(value);
 }
 
 function timeLabel(value: number): string {
@@ -191,6 +208,8 @@ function Chart({
     key: item.series_id || item.itemid || item.label,
     label: item.label,
     color: LINE_COLORS[index % LINE_COLORS.length],
+    unit: item.unit,
+    semantic: item.semantic,
     points: item.points
       .filter((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value))
       .map((point) => ({ timestamp_ms: point.timestamp_ms, value: point.value })),
@@ -617,9 +636,9 @@ function QueryAnalytics({ panels, search, historical = false, chartRangeKey = "d
                   <span className={`query-status query-status-${status}`}>{status === "ready" ? (historical ? "HISTORICAL DATA" : "LIVE DATA") : status === "waiting" ? "NO SAMPLES" : statusText(series).toUpperCase()}</span>
                 </div>
                 <div className="query-chart-metrics">
-                  <div><span>{historical ? "WINDOW END VALUE" : "LATEST VALUE"}</span><strong>{latest ? numberLabel(latest.value) : "—"}</strong></div>
+                  <div><span>{historical ? "WINDOW END VALUE" : "LATEST VALUE"}</span><strong>{latest ? metricLabel(latest.value, series.unit) : "—"}</strong></div>
                   <div><span>COLLECTED POINTS</span><strong>{ordered.length.toLocaleString("en-US")}</strong></div>
-                  <div><span>CHANGE IN WINDOW</span><strong className={delta === null ? "" : delta > 0 ? "query-positive" : delta < 0 ? "query-negative" : ""}>{delta === null ? "—" : (delta > 0 ? "+" : "") + numberLabel(delta)}</strong></div>
+                  <div><span>CHANGE IN WINDOW</span><strong className={delta === null ? "" : delta > 0 ? "query-positive" : delta < 0 ? "query-negative" : ""}>{delta === null ? "—" : (delta > 0 ? "+" : "") + metricLabel(delta, series.unit)}</strong></div>
                 </div>
                 <div className="query-band-controls query-band-controls-card" role="group" aria-label={"Baseline source and visibility controls for " + series.label}>
                   <span className="query-band-controls-label">Source</span>
@@ -744,6 +763,15 @@ function QueryAnalytics({ panels, search, historical = false, chartRangeKey = "d
                 {series.source_audit && (
                   <small className="query-source-audit">
                     V4 DATA AUDIT · {Number(series.source_audit.rows_included || 0).toLocaleString("en-US")} eligible raw rows · {Number(series.source_audit.observed_two_minute_slots || 0).toLocaleString("en-US")} unique 2-min slots / {Number(series.source_audit.expected_two_minute_slots || 0).toLocaleString("en-US")} expected · {Number(series.source_audit.dashboard_same_slot_rows_collapsed || 0).toLocaleString("en-US")} same-slot duplicates collapsed for chart/model parity · {typeof series.source_audit.slot_coverage_ratio === "number" ? (series.source_audit.slot_coverage_ratio * 100).toFixed(2) + "% slot coverage" : "coverage unavailable"} · offset P95 {typeof series.source_audit.timestamp_offset_ms?.p95 === "number" ? series.source_audit.timestamp_offset_ms.p95.toLocaleString("en-US") + " ms" : "—"}
+                    {Number.isSafeInteger(series.source_audit.source_timestamp_min_ms) && Number.isSafeInteger(series.source_audit.source_timestamp_max_ms) && (
+                      <> · eligible timestamp span {timeLabel(Number(series.source_audit.source_timestamp_min_ms))} — {timeLabel(Number(series.source_audit.source_timestamp_max_ms))} IRAN</>
+                    )}
+                    {series.source_audit.rows_excluded_by_reason && Object.entries(series.source_audit.rows_excluded_by_reason as Record<string, unknown>).some(([, count]) => Number(count) > 0) && (
+                      <> · excluded {Object.entries(series.source_audit.rows_excluded_by_reason as Record<string, unknown>)
+                        .filter(([, count]) => Number(count) > 0)
+                        .map(([reason, count]) => reason + " " + Number(count).toLocaleString("en-US"))
+                        .join(", ")}</>
+                    )}
                   </small>
                 )}
               </article>
@@ -969,6 +997,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
                 <option value="0.25">Last 15 minutes</option>
                 <option value="1">Last 1 hour</option>
                 <option value="6">Last 6 hours</option>
+                <option value="12">Last 12 hours</option>
                 <option value="24">Last 24 hours</option>
                 <option value="168">Last 7 days</option>
               </select>

@@ -48,6 +48,8 @@ type ModelPoint = {
 };
 type SeriesInput = {
   label: string;
+  unit?: string;
+  semantic?: string;
   points: ActualPoint[];
   formula_v3_points?: ModelPoint[];
   formula_v3_historical_points?: ModelPoint[];
@@ -97,6 +99,21 @@ const compactFormat = new Intl.NumberFormat("en-US", { notation: "compact", maxi
 
 function formatNumber(value: number | null | undefined): string {
   return typeof value === "number" && Number.isFinite(value) ? numberFormat.format(value) : "—";
+}
+function formatMetric(value: number | null | undefined, unit?: string): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+  const magnitude = Math.abs(value);
+  if (unit === "bps") {
+    const divisor = magnitude >= 1e12 ? 1e12 : magnitude >= 1e9 ? 1e9 : magnitude >= 1e6 ? 1e6 : magnitude >= 1e3 ? 1e3 : 1;
+    const suffix = divisor === 1e12 ? "Tb/s" : divisor === 1e9 ? "Gb/s" : divisor === 1e6 ? "Mb/s" : divisor === 1e3 ? "kb/s" : "b/s";
+    return numberFormat.format(value / divisor) + " " + suffix;
+  }
+  if (unit === "count") {
+    const divisor = magnitude >= 1e6 ? 1e6 : magnitude >= 1e3 ? 1e3 : 1;
+    const suffix = divisor === 1e6 ? "M sessions" : divisor === 1e3 ? "K sessions" : "sessions";
+    return numberFormat.format(value / divisor) + " " + suffix;
+  }
+  return compactFormat.format(value);
 }
 function formatPercent(value: number | null): string {
   return value === null || !Number.isFinite(value) ? "—" : value.toFixed(1) + "%";
@@ -546,7 +563,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       lastValueVisible: true,
       priceLineVisible: false,
       crosshairMarkerVisible: true,
-      priceFormat: { type: "custom", minMove: 1, formatter: (price: number) => compactFormat.format(price) },
+      priceFormat: { type: "custom", minMove: 0.000001, formatter: (price: number) => formatMetric(price, series.unit) },
       title: "Expected",
     });
     const observed = main.addSeries(LineSeries, {
@@ -555,7 +572,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       lastValueVisible: true,
       priceLineVisible: true,
       crosshairMarkerVisible: true,
-      priceFormat: { type: "custom", minMove: 1, formatter: (price: number) => compactFormat.format(price) },
+      priceFormat: { type: "custom", minMove: 0.000001, formatter: (price: number) => formatMetric(price, series.unit) },
       title: "Observed",
     });
     const z = zChart.addSeries(LineSeries, {
@@ -921,6 +938,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <button type="button" className={rangePreset === "900000" ? "is-active" : ""} onClick={() => applyDuration(15 * 60_000)}>15m</button>
         <button type="button" className={rangePreset === "3600000" ? "is-active" : ""} onClick={() => applyDuration(60 * 60_000)}>1h</button>
         <button type="button" className={rangePreset === "21600000" ? "is-active" : ""} onClick={() => applyDuration(6 * 60 * 60_000)}>6h</button>
+        <button type="button" className={rangePreset === "43200000" ? "is-active" : ""} onClick={() => applyDuration(12 * 60 * 60_000)}>12h</button>
         <button type="button" className={rangePreset === "86400000" ? "is-active" : ""} onClick={() => applyDuration(24 * 60 * 60_000)}>24h</button>
         <button type="button" className={rangePreset === "604800000" ? "is-active" : ""} onClick={() => applyDuration(7 * 24 * 60 * 60_000)}>7d</button>
         <button type="button" className={rangePreset === "fit" ? "is-active" : ""} onClick={() => applyDuration(null)}>Fit</button>
@@ -972,10 +990,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
           <strong>{selected ? formatTime(selected.timestamp_ms) + " IRAN" : "Move the crosshair over either chart"}</strong>
           <span>{selected?.status || "UNKNOWN"} · {latestDirection}</span>
         </div>
-        <div><span>OBSERVED</span><strong>{formatNumber(selectedActual)}</strong></div>
-        <div><span>EXPECTED</span><strong>{formatNumber(selected?.expected)}</strong></div>
-        <div><span>50% BAND</span><strong>{formatNumber(selected?.lower_50)} — {formatNumber(selected?.upper_50)}</strong></div>
-        <div><span>80% BAND</span><strong>{formatNumber(selected?.lower_80)} — {formatNumber(selected?.upper_80)}</strong></div>
+        <div><span>OBSERVED</span><strong>{formatMetric(selectedActual, series.unit)}</strong></div>
+        <div><span>EXPECTED</span><strong>{formatMetric(selected?.expected, series.unit)}</strong></div>
+        <div><span>50% BAND</span><strong>{formatMetric(selected?.lower_50, series.unit)} — {formatMetric(selected?.upper_50, series.unit)}</strong></div>
+        <div><span>80% BAND</span><strong>{formatMetric(selected?.lower_80, series.unit)} — {formatMetric(selected?.upper_80, series.unit)}</strong></div>
         <div><span>Z-SCORE</span><strong>{formatNumber(selected?.z)}σ</strong></div>
         <div><span>BASE · LOG1P</span><strong>{formatNumber(selected?.base)}</strong></div>
         <div><span>LEVEL · LOG1P</span><strong>{formatNumber(selected?.level)}</strong></div>
@@ -985,7 +1003,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <div><span>REFERENCES / WEEKS</span><strong>{selected?.reference_count ?? "—"}/42 · {selected?.reference_week_count ?? "—"}/6</strong></div>
         <div><span>LEVEL SAMPLES</span><strong>{selected?.level_sample_count ?? "—"}</strong></div>
         <div><span>CALIBRATION N</span><strong>{selected?.calibration_sample_count ?? "—"}</strong></div>
-        <div><span>LAST-WEEK ACTUAL</span><strong>{formatNumber(selected?.benchmark_last_week)}</strong></div>
+        <div><span>LAST-WEEK ACTUAL</span><strong>{formatMetric(selected?.benchmark_last_week, series.unit)}</strong></div>
       </section>
 
       {!useHistoricalArtifact && (
