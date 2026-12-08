@@ -28,7 +28,9 @@ TEHRAN = ZoneInfo("Asia/Tehran")
 
 
 def canonical_slot(ts: int) -> int:
-    return PHASE_MS + round((ts - PHASE_MS) / GRID_MS) * GRID_MS
+    remainder = (int(ts) - PHASE_MS) % GRID_MS
+    signed_offset = remainder if remainder <= GRID_MS // 2 else remainder - GRID_MS
+    return int(ts) - signed_offset
 
 
 @contextmanager
@@ -230,7 +232,7 @@ def make_methods(weeks, pooled, exact, floor):
     scales["POOL_MAD"] = pool_scale
     scales["EXACT_MAD"] = exact_scale
     scales["WEEK_MAD"] = max(
-        1.4826 * mad([med(w) for w in weeks if w]), floor
+        1.4826 * mad([med([v for _, v in w]) for w in weeks if w]), floor
     ) if any(weeks) else math.nan
     return centers, scales
 
