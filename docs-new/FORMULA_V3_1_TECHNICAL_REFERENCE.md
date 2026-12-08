@@ -1,10 +1,10 @@
-# Formula V3.1 — Technical Reference and Safe Level-Mask Correction
+# Formula V3.1.4 — Technical Reference, Safe Level Mask, and Traffic-Specific Adaptation
 
 Scope: branch `newbaseline-v3.1` only. This document describes the Collector V4 SQLite source as consumed by the V3.1 baseline and dashboard. It does not change or redefine the V4 collector, Formula V4, Core rules, active Baseline publication, or chart type.
 
 ## 1. Change policy
 
-Formula V3 retains the weekly Base, MAD scale, log1p/expm1 transform, causal 14-day calibration, 50%/80% quantiles, and strict READY gates. Level and calibration share one simple safety rule: only observations with abs(Z) < 3 may train the adaptive Level or calibration quantiles. The last qualified Level and last qualified calibration are held when new samples are rejected, so a sustained anomaly remains measurable and cannot widen its own bands.
+Formula V3 retains the six-week seasonal Base, MAD scale, log1p/expm1 transform, causal 14-day calibration, 50%/80% quantiles, and strict READY gates. Only observations admitted by the existing three-sigma rules may train the adaptive Level or calibration quantiles. The last qualified Level and last qualified calibration are held when new samples are rejected, so a sustained out-of-band anomaly cannot widen its own bands. Revision 3.1.4 adds a narrowly scoped, traffic-only faster Level profile; Sessions and all other series retain the previous 24-hour/2-hour Level settings.
 
 Old rule (problematic):
 
@@ -25,7 +25,7 @@ clean_residual_i = residual_i when accepted, otherwise missing
 Level_t = median(clean_residual_i) for i in [t-26h, t-2h]
 ```
 
-The prior Level for candidate i is calculated only from earlier, baseline-compatible observations (abs(residual / sigma) < 3); the existing 2-hour exclusion is retained. It uses a robust trailing median, not a future/centered window. A candidate must also be within 3 sigma of that prior Level to enter the production Level window. The last qualified Level and its readiness evidence are held when new points are rejected. Calibration quantiles use only finite abs(Z) < 3 observations; the last qualified quantiles and readiness are held if inlier coverage falls below the required minimum. Small in-band shifts remain adaptive; a sustained out-of-band shift does not retrain Level or widen the bands.
+The prior Level for candidate i is calculated only from earlier, baseline-compatible observations (abs(residual / sigma) < 3). The default 2-hour exclusion is retained for Sessions and other series; Shad/Rubika Traffic uses a 15-minute exclusion and a 1-hour trailing window so the center can follow a genuine intraday traffic regime change without waiting multiple hours. A robust trailing median is used, never a future/centered window. A candidate must also be within 3 sigma of that prior Level to enter the production Level window. The last qualified Level and its readiness evidence are held when new points are rejected. Calibration quantiles use only finite abs(Z) < 3 observations; the last qualified quantiles and readiness are held if inlier coverage falls below the required minimum. No sigma floor, band multiplier, calibration coverage threshold, or admission threshold is relaxed.
 
 This is a targeted correction, not a new forecasting model. No sigma floor reduction, band widening, calibration relaxation, synthetic filling, or forced READY was introduced.
 
@@ -51,7 +51,7 @@ A point needs at least 18 reference samples from at least 4 distinct prior weeks
 
 ### Adaptive Level
 
-The production Level uses accepted residuals in [t−26h, t−2h]:
+The default Level profile (including Shad/Rubika Sessions) uses accepted residuals in [t−26h, t−2h]:
 
 ```text
 residual_i = x_i - Base_i
@@ -61,7 +61,14 @@ Expected_t = expm1(ExpectedLog_t)
 Z_t = (x_t - ExpectedLog_t) / sigma_t
 ```
 
-At least 180 accepted Level samples are required to establish a qualified Level. Once established, the last qualified Level is held through out-of-band periods. This prevents a stable +30% shift from being learned as normal or from causing the Expected and Z-score series to disappear.
+The default profile requires at least 180 accepted Level samples. Shad/Rubika Traffic has an explicit per-series profile in config/baseline.json:
+
+```text
+Level_t = median(clean_residual_i in [t−75m, t−15m])
+minimum accepted Level samples = 20
+```
+
+At a two-minute cadence, the traffic window supplies up to 30 candidates while leaving a seven-to-eight-sample causal exclusion gap. The minimum of 20 allows a small number of missing/filtered observations without making Level unready. Both profiles use the same robust median and the same three-sigma admission/hold rules. The traffic override changes only the center's adaptation speed; it does not widen Sigma or prediction bands.
 
 ### Causal calibration and bands
 
@@ -79,7 +86,7 @@ upper80 = expm1(ExpectedLog + m80*sigma)
 
 There are 10,080 expected two-minute calibration samples in 14 days. The current 95% policy requires at least 9,576 valid past samples. Bands are quantile-calibrated empirical bands, not guarantees that exactly 50% or 80% of future points will fall inside.
 
-READY requires, in order: sufficient weekly references, at least 180 accepted Level samples, sufficient prior calibration samples, and finite ordered band limits. Warm-up points are not filled or fabricated.
+READY requires, in order: sufficient weekly references, the active series profile's accepted Level sample minimum (180 by default; 20 for Shad/Rubika Traffic), sufficient prior calibration samples, and finite ordered band limits. Warm-up points are not filled or fabricated.
 
 ## 3. Why a 90-day build reports about 53.3% READY
 
@@ -170,3 +177,38 @@ Added tests cover:
 - A one-point spike is not learned as a persistent Level change.
 
 The branch's GitHub Actions production validation must pass both Python tests/compile checks and the frontend production build before deployment. This change does not claim that real-world Shad Traffic/Session bands are now perfectly calibrated; that requires replay against the actual SQLite datasets and comparing error, coverage, bias, Level lag, and excursion duration on identical timestamps.
+
+## 7.4 Traffic-specific Level adaptation (revision 3.1.4)
+
+The supplied live traffic diagnostic showed a location error, not merely a scale error:
+
+- Formula WAPE was 12.4%, versus 4.9% for the previous-week benchmark.
+- 31 of 40 traffic points were below the calibrated 80% interval; all three time slices were biased low.
+- The latest tooltip reported Base = 27.65, Level = 0.14 and Residual = 0.03 in log1p units. The adaptive Level was therefore carrying an uplift that was no longer present in the current traffic regime, shifting Expected upward by roughly 11–15% relative to the Base.
+- The Sessions diagnostic had 100% in-band coverage and materially lower error, so applying the same faster profile to Sessions would be an unjustified change.
+
+Revision 3.1.4 therefore applies only to SHAD_RUBIKA_TRAFFIC:
+
+| Parameter | Default / Sessions | Traffic |
+|---|---:|---:|
+| Level lookback | 24 h | 1 h |
+| End exclusion | 2 h | 15 min |
+| Minimum accepted samples | 180 | 20 |
+| Sigma floor | 0.07 | 0.07 |
+| Level admission | 3σ | 3σ |
+| Calibration history | 14 d | 14 d |
+| Calibration minimum coverage | 95% | 95% |
+
+This keeps the seasonal Base and uncertainty model intact while allowing the center to track normal intraday variation faster. A single extreme value is still screened by the existing mask; the Level remains the median of accepted historical residuals. The 15-minute causal gap keeps the point being scored, and the immediately preceding samples, out of its own Level estimate.
+
+A deterministic window check with residuals shifting from 0.14 to 0.03 log units produced a traffic Level of 0.03 using the new [t−75m,t−15m] window, compared with 0.14 under the old [t−26h,t−2h] window. This demonstrates the intended direction of change; it is not a substitute for a full replay against the production Hot/Cold SQLite history. Existing Formula V3 remains preview/shadow-only.
+
+## 7.5 Evidence and research
+
+The design follows three relevant findings from time-series monitoring research:
+
+- Diurnal traffic anomalies should be modelled against seasonal traffic structure, rather than a single stationary level: Mata et al., *Anomaly detection in diurnal data*, Computer Networks (2014), [DOI 10.1016/j.bjp.2013.11.011](https://doi.org/10.1016/j.bjp.2013.11.011).
+- Real operator-network anomaly detection benefits from explicitly seasonal forecasting; a 2026 SARIMA study reports fewer false positives while maintaining recall: Fondo-Ferreiro et al., *Real-time SARIMA-based anomaly detection in operator networks*, Computer Networks (2026), [DOI 10.1016/j.comnet.2026.112070](https://doi.org/10.1016/j.comnet.2026.112070).
+- Under distribution shift, calibration based only on stale historical errors can lose coverage; adaptive weighting of past calibration scores is one current approach: Martinez Gil et al., *Adaptive Conformal Anomaly Detection with Time Series Foundation Models for Signal Monitoring*, ICLR (2026), [paper](https://proceedings.iclr.cc/paper_files/paper/2026/hash/f54c9fc57aa6e1c72400cc127917fcf8-Abstract-Conference.html).
+
+These studies motivate seasonal baselines and adaptation to changing regimes. This branch does not add a new detector, a second calibration engine, automatic band widening, or production alert behavior.

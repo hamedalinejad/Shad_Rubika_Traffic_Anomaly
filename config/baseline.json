@@ -102,6 +102,13 @@
       "minimum_reference_samples": 18,
       "minimum_reference_weeks": 4,
       "minimum_level_samples": 180,
+      "series_overrides": {
+        "SHAD_RUBIKA_TRAFFIC": {
+          "level_window_hours": 1,
+          "level_exclusion_hours": 0.25,
+          "minimum_level_samples": 20
+        }
+      },
       "sigma_floor": 0.07,
       "level_window_hours": 24,
       "level_exclusion_hours": 2,

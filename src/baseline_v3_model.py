@@ -37,7 +37,42 @@ def build_formula_v3_walk_forward(
     if missing:
         raise ValueError(f"Formula v3 input is missing columns: {missing}")
 
-    cfg = config if isinstance(config, dict) else {}
+    cfg = dict(config) if isinstance(config, dict) else {}
+    # Formula V3.1 supports narrowly scoped per-series Level profiles. The
+    # seasonal Base, robust Sigma, 3-sigma admission mask and calibration
+    # policy remain common and cannot be changed through this override.
+    series_id = None
+    if "series_id" in frame.columns:
+        series_ids = {
+            str(value).strip()
+            for value in frame["series_id"].dropna().unique()
+            if str(value).strip()
+        }
+        if len(series_ids) > 1:
+            raise ValueError("Formula v3 requires exactly one series_id per input frame.")
+        if series_ids:
+            series_id = next(iter(series_ids))
+    series_overrides = cfg.get("series_overrides", {})
+    if not isinstance(series_overrides, dict):
+        raise ValueError("Formula v3 series_overrides must be an object.")
+    selected_override = series_overrides.get(series_id, {}) if series_id else {}
+    if selected_override is None:
+        selected_override = {}
+    if not isinstance(selected_override, dict):
+        raise ValueError(f"Formula v3 override for {series_id!r} must be an object.")
+    allowed_level_overrides = {
+        "level_window_hours",
+        "level_exclusion_hours",
+        "minimum_level_samples",
+    }
+    unknown_overrides = sorted(set(selected_override) - allowed_level_overrides)
+    if unknown_overrides:
+        raise ValueError(
+            "Formula v3 per-series overrides may change only Level parameters; "
+            f"unsupported keys: {unknown_overrides}"
+        )
+    cfg.update(selected_override)
+    series_override_applied = bool(selected_override)
     weeks = int(cfg.get("history_weeks", 6))
     radius = int(cfg.get("window_radius_slots", 3))
     sigma_floor = float(cfg.get("sigma_floor", 0.07))
@@ -399,6 +434,13 @@ def build_formula_v3_walk_forward(
         "minimum_reference_samples": minimum_reference_samples,
         "minimum_reference_weeks": minimum_reference_weeks,
         "minimum_level_samples": minimum_level_samples,
+        "series_id": series_id,
+        "series_override_applied": series_override_applied,
+        "effective_level_parameters": {
+            "window_hours": level_window_hours,
+            "exclusion_hours": level_exclusion_hours,
+            "minimum_samples": minimum_level_samples,
+        },
         "level_sample_count_median": float(np.median(level_count[level_count > 0])) if np.any(level_count > 0) else 0.0,
         "calibration_sample_count_median": float(np.median(calibration_count[calibration_count > 0])) if np.any(calibration_count > 0) else 0.0,
         "minimum_calibration_samples": minimum_calibration_samples,
@@ -417,7 +459,7 @@ def build_formula_v3_walk_forward(
     metadata = {
         "algorithm": "causal_weekly_mad_adaptive_level_quantile_v3",
         "algorithm_version": 3,
-        "algorithm_revision": "3.1.3",
+        "algorithm_revision": "3.1.4",
         "level_mask_version": 2,
         "artifact_schema_version": 2,
         "expected_output_scale": "raw",
