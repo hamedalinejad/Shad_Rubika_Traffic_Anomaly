@@ -631,8 +631,13 @@ def build_live_formula_v3_shadow(
                 revision_token = read_graph_revision_token(item, project_root=project_root)
                 revision_fingerprint = None
                 if revision_token is not None:
+                    # A valid raw revision token identifies the complete Hot/Cold
+                    # snapshot for this graph. Request bounds are not part of cache
+                    # identity: dashboard windows slide, while the derived tail remains
+                    # valid for any requested slots it actually contains. _read_cached
+                    # still rejects requests outside that retained tail.
                     revision_fingerprint = (
-                        f"collector_v4_revision:{revision_token}:bounds:{lower_ms}:{upper_ms}:"
+                        f"collector_v4_revision:{revision_token}:"
                         f"model-v3-r{_CACHE_MODEL_REVISION}:{config_signature}"
                     )
                     # Most dashboard refreshes happen between Collector cycles.
@@ -648,6 +653,8 @@ def build_live_formula_v3_shadow(
                             "cache_hit": True,
                             "cache_preflight_hit": True,
                             "cache_source": "collector_v4_raw_revision",
+                            "history_context_start_ms": lower_ms,
+                            "history_context_end_ms": upper_ms,
                         })
                         source_audit = cached_diagnostics.get("collector_v4_source_audit") or {}
                         ready_count = sum(
