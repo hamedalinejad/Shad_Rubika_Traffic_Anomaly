@@ -593,12 +593,18 @@ def api_mci_wan_dashboard(limit: int = 180) -> dict[str, Any]:
                     alias_match = re.search(r"\bvalue\s+as\s+'([^']+)'", sql, re.IGNORECASE)
                     alias = alias_match.group(1).strip() if alias_match else ""
                     itemid = item_match.group(1) if item_match else ""
-                    panel_series.append(load_row(
-                    by_itemid.get(itemid),
-                    itemid or None,
-                    alias or itemid,
-                    panel_unit,
-                ))
+                    series_item = load_row(
+                        by_itemid.get(itemid),
+                        itemid or None,
+                        alias or itemid,
+                        panel_unit,
+                    )
+                    # Preserve the exported Grafana reduction semantics:
+                    # MAX stat panels use the highest sample in the selected
+                    # window, while Current/Gauge panels show the latest point.
+                    if re.search(r"\bORDER\s+BY\s+value\s+DESC\b", sql, re.IGNORECASE):
+                        series_item = {**series_item, "display_mode": "max"}
+                    panel_series.append(series_item)
             # WAF queries dynamically choose top policies in Grafana. The Registry's
             # explicitly configured policy series are the line identities in this UI.
             if panel_id in {35, 36}:
