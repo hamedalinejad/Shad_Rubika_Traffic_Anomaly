@@ -62,6 +62,17 @@ def _slot(timestamp_ms: int) -> int:
     return int(timestamp_ms) - signed
 
 
+def _shadow_readiness_status(ready_points: int, matched_points: int, requested_points: int) -> str:
+    """Distinguish a fully READY window from partial READY coverage."""
+    if requested_points <= 0 or matched_points <= 0:
+        return "shadow_no_overlap"
+    if ready_points <= 0:
+        return "shadow_warmup"
+    if ready_points >= requested_points and matched_points >= requested_points:
+        return "shadow_ready"
+    return "shadow_partial_ready"
+
+
 def _safe_point(row: Any) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key in (
@@ -661,7 +672,11 @@ def build_live_formula_v3_shadow(
                             1 for point in cached
                             if str(point.get("status") or "").upper() == "READY"
                         )
-                        requested_count = len(cached)
+                        requested_count = len(timestamps)
+                        matched_count = len(cached)
+                        readiness_status = _shadow_readiness_status(
+                            ready_count, matched_count, requested_count
+                        )
                         frozen_meta = {
                             "mode": "frozen_historical_v3_test_only",
                             "status": "unavailable",
@@ -669,8 +684,13 @@ def build_live_formula_v3_shadow(
                             "not_operational_ready": True,
                         }
                         results[series_id] = {
-                            "status": "shadow_ready" if ready_count else "shadow_warmup",
-                            "reason": None if ready_count else "Live Formula v3 points exist, but none are READY yet.",
+                            "status": readiness_status,
+                            "reason": (
+                                None if readiness_status == "shadow_ready"
+                                else f"Live Formula v3 is partially READY: {ready_count:,}/{requested_count:,} requested points are READY."
+                                if readiness_status == "shadow_partial_ready"
+                                else "Live Formula v3 has no READY samples in the requested timestamps."
+                            ),
                             "source": "collector_v4_revision_cache",
                             "historical_context_source": f"collector_v4_revision:{revision_token}",
                             "historical_context_artifact": None,
@@ -685,8 +705,11 @@ def build_live_formula_v3_shadow(
                                 "diagnostics": {
                                     **cached_diagnostics,
                                     "ready_points": ready_count,
+                                    "matched_points": matched_count,
                                     "requested_points": requested_count,
+                                    "matched_coverage_ratio": round(matched_count / requested_count, 6) if requested_count else 0.0,
                                     "ready_coverage_ratio": round(ready_count / requested_count, 6) if requested_count else 0.0,
+                                    "ready_coverage_of_matched_ratio": round(ready_count / matched_count, 6) if matched_count else 0.0,
                                 },
                             },
                             "matched_rows": requested_count,
@@ -749,13 +772,31 @@ def build_live_formula_v3_shadow(
                         "collector_v4_source_audit": source_audit,
                     })
                     cached_diagnostics.setdefault("minimum_calibration_samples", minimum_calibration_samples)
-                    cached_ready = any(
-                        isinstance(point, dict) and str(point.get("status") or "").upper() == "READY"
-                        for point in cached
+                    cached_ready_count = sum(
+                        1 for point in cached
+                        if isinstance(point, dict) and str(point.get("status") or "").upper() == "READY"
                     )
+                    cached_requested_count = len(timestamps)
+                    cached_matched_count = len(cached)
+                    cached_readiness_status = _shadow_readiness_status(
+                        cached_ready_count, cached_matched_count, cached_requested_count
+                    )
+                    cached_diagnostics.update({
+                        "ready_points": cached_ready_count,
+                        "matched_points": cached_matched_count,
+                        "requested_points": cached_requested_count,
+                        "matched_coverage_ratio": round(cached_matched_count / cached_requested_count, 6) if cached_requested_count else 0.0,
+                        "ready_coverage_ratio": round(cached_ready_count / cached_requested_count, 6) if cached_requested_count else 0.0,
+                        "ready_coverage_of_matched_ratio": round(cached_ready_count / cached_matched_count, 6) if cached_matched_count else 0.0,
+                    })
                     results[series_id] = {
-                        "status": "shadow_ready" if cached_ready else "shadow_warmup",
-                        "reason": None if cached_ready else "Live Formula v3 points exist, but none are READY yet.",
+                        "status": cached_readiness_status,
+                        "reason": (
+                            None if cached_readiness_status == "shadow_ready"
+                            else f"Live Formula v3 is partially READY: {cached_ready_count:,}/{cached_requested_count:,} requested points are READY."
+                            if cached_readiness_status == "shadow_partial_ready"
+                            else "Live Formula v3 has no READY samples in the requested timestamps."
+                        ),
                         "source": "collector_v4_sqlite",
                         "historical_context_source": artifact_fingerprint,
                         "historical_context_artifact": artifact_path,
@@ -835,23 +876,32 @@ def build_live_formula_v3_shadow(
                     1 for point in points
                     if str(point.get("status") or "").upper() == "READY"
                 )
+                requested_count = len(timestamps)
+                matched_count = len(points)
                 diagnostics.update({
                     "ready_points": ready_count,
-                    "requested_points": len(points),
-                    "ready_coverage_ratio": round(ready_count / len(points), 6) if points else 0.0,
+                    "matched_points": matched_count,
+                    "requested_points": requested_count,
+                    "matched_coverage_ratio": round(matched_count / requested_count, 6) if requested_count else 0.0,
+                    "ready_coverage_ratio": round(ready_count / requested_count, 6) if requested_count else 0.0,
+                    "ready_coverage_of_matched_ratio": round(ready_count / matched_count, 6) if matched_count else 0.0,
                 })
                 if points:
                     # Persist the most recent derived tail, not the full raw
                     # history. Collector V4 Hot/Cold SQLite remains authoritative.
                     tail = list(by_timestamp.values())[-_CACHE_TAIL_ROWS:]
                     _write_cached(cache_path, series_id, fingerprint, tail, diagnostics)
-                points_ready = ready_count > 0
+                readiness_status = _shadow_readiness_status(
+                    ready_count, matched_count, requested_count
+                )
                 results[series_id] = {
-                    "status": "shadow_ready" if points_ready else "shadow_warmup",
+                    "status": readiness_status,
                     "reason": (
-                        None if points_ready
+                        None if readiness_status == "shadow_ready"
+                        else f"Live Formula v3 is partially READY: {ready_count:,}/{requested_count:,} requested points are READY."
+                        if readiness_status == "shadow_partial_ready"
                         else "Matched live timestamps exist, but Formula v3 has no READY samples yet."
-                        if points else "No requested live timestamps have a valid canonical slot."
+                        if matched_count else "No requested live timestamps have a valid canonical slot."
                     ),
                     "source": "collector_v4_sqlite_recomputed",
                     "historical_context_source": artifact_fingerprint,

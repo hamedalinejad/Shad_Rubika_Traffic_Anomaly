@@ -476,6 +476,7 @@ function QueryAnalytics({ panels, search, historical = false, chartRangeKey = "d
     .filter(({ series }) => series.series_id && String(series.baseline_status || "").startsWith("active"))
     .map(({ series }) => series.series_id)).size;
   const formulaV3MatchedCount = queryCards.filter(({ series }) => series.formula_v3_status === "shadow_ready").length;
+  const formulaV3PartialCount = queryCards.filter(({ series }) => series.formula_v3_status === "shadow_partial_ready").length;
   const validationBySeries = queryCards.map(({ key, series }) => {
     const strictPoints = series.formula_v3_points || [];
     const frozenPoints = series.formula_v3_frozen_points || [];
@@ -557,7 +558,8 @@ function QueryAnalytics({ panels, search, historical = false, chartRangeKey = "d
         <div><i className="query-dot query-dot-empty" /><strong>{withNoData}</strong><span>Waiting for data</span></div>
         <div><i className="query-dot query-dot-muted" /><strong>{unavailable}</strong><span>Disabled / Needs attention</span></div>
         <div><i className="query-dot query-dot-baseline" /><strong>{activeBaselineCount}</strong><span>Series with active Baseline</span></div>
-        <div><i className="query-dot query-dot-ready" /><strong>{formulaV3MatchedCount}</strong><span>Formula v3 Shadow matched</span></div>
+        <div><i className="query-dot query-dot-ready" /><strong>{formulaV3MatchedCount}</strong><span>Formula V3 fully READY</span></div>
+        <div><i className="query-dot query-dot-empty" /><strong>{formulaV3PartialCount}</strong><span>Formula V3 partially READY</span></div>
         <small>Latest data auto-refreshes every 30 seconds; historical windows stay fixed · Formula V3 evaluates all selected timestamps (up to 10,000 per series)</small>
       </div>
       {queryCards.length ? (
@@ -718,9 +720,12 @@ function QueryAnalytics({ panels, search, historical = false, chartRangeKey = "d
                         ? "FROZEN TEST · NOT OPERATIONAL"
                         : series.formula_v3_source === "collector_v4_sqlite_recomputed" || series.formula_v3_source === "collector_v4_sqlite" || series.formula_v3_source === "saved_artifact_warm_started" || series.formula_v3_source === "saved_artifact_live_continuation"
                         ? series.formula_v3_status === "shadow_ready"
-                          ? historical ? "HISTORICAL READY" : (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "LIVE READY · SAVED BUILD AVAILABLE" : "LIVE READY"
-                          : historical ? "HISTORICAL WARMUP" : (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "LIVE WARMUP · SAVED BUILD READY" : "LIVE WARMUP"
-                        : series.formula_v3_status === "shadow_ready" ? "ARTIFACT READY"
+                          ? historical ? "HISTORICAL · FULLY READY" : (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "LIVE FULLY READY · SAVED BUILD AVAILABLE" : "LIVE FULLY READY"
+                          : series.formula_v3_status === "shadow_partial_ready"
+                            ? historical ? "HISTORICAL · PARTIAL READY" : "LIVE · PARTIAL READY"
+                            : historical ? "HISTORICAL WARMUP" : (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "LIVE WARMUP · SAVED BUILD READY" : "LIVE WARMUP"
+                        : series.formula_v3_status === "shadow_ready" ? "ARTIFACT · FULLY READY"
+                          : series.formula_v3_status === "shadow_partial_ready" ? "ARTIFACT · PARTIAL READY"
                           : series.formula_v3_status === "shadow_warmup"
                             ? (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "ARTIFACT READY · OUTSIDE LIVE WINDOW" : "ARTIFACT WARMUP"
                             : series.formula_v3_status === "shadow_no_overlap"

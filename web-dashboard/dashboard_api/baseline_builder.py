@@ -1591,9 +1591,29 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             point_copy["timestamp_ms"] = timestamp
             points.append(point_copy)
 
-        has_ready_point = any(
-            isinstance(point, dict) and str(point.get("status") or "").upper() == "READY"
-            for point in points
+        ready_point_count = sum(
+            1 for point in points
+            if isinstance(point, dict) and str(point.get("status") or "").upper() == "READY"
+        )
+        has_ready_point = ready_point_count > 0
+        requested_point_count = len(timestamps)
+        matched_point_count = len(points)
+        ready_coverage_ratio = (
+            ready_point_count / requested_point_count if requested_point_count else 0.0
+        )
+        matched_coverage_ratio = (
+            matched_point_count / requested_point_count if requested_point_count else 0.0
+        )
+        fully_ready = (
+            requested_point_count > 0
+            and ready_point_count >= requested_point_count
+            and matched_point_count >= requested_point_count
+        )
+        window_status = (
+            "shadow_ready" if fully_ready
+            else "shadow_partial_ready" if has_ready_point
+            else "shadow_warmup" if points
+            else "shadow_no_overlap"
         )
         needs_historical_context = (
             not has_ready_point and int(panel.get("baseline_ready_slots") or 0) > 0
@@ -1603,14 +1623,12 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             if needs_historical_context else []
         )
         items[series_id] = {
-            "status": (
-                "shadow_ready" if has_ready_point
-                else "shadow_warmup" if points
-                else "shadow_no_overlap"
-            ),
+            "status": window_status,
             "reason": (
-                None if has_ready_point
+                None if fully_ready
                 else (
+                    f"The selected Formula v3 window is partially READY: {ready_point_count:,}/{requested_point_count:,} requested timestamps are READY ({matched_point_count:,} matched)."
+                    if has_ready_point else
                     "The saved Formula v3 build contains "
                     + f"{int(panel.get('baseline_ready_slots') or 0):,} READY rows overall, "
                     + f"but none of the {len(points):,} timestamps matched in the current live window are READY. "
@@ -1660,6 +1678,11 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 "ready_slots": int(panel.get("baseline_ready_slots") or 0),
                 "observed_slots": int(panel.get("baseline_observed_slots") or 0),
                 "ready_coverage_ratio": panel.get("baseline_ready_coverage_ratio"),
+                "window_requested_points": requested_point_count,
+                "window_matched_points": matched_point_count,
+                "window_ready_points": ready_point_count,
+                "window_matched_coverage_ratio": round(matched_coverage_ratio, 6),
+                "window_ready_coverage_ratio": round(ready_coverage_ratio, 6),
                 "artifact_ready_outside_live_window": bool(
                     int(panel.get("baseline_ready_slots") or 0) > 0 and not has_ready_point
                 ),
