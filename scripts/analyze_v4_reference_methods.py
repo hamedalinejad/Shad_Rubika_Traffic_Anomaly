@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import sqlite3
+import time
 import statistics
 import sys
 from collections import defaultdict
@@ -24,12 +26,54 @@ EXCLUDED = {"stale", "future_timestamp", "conflict", "interpolated", "invalid"}
 TEHRAN = ZoneInfo("Asia/Tehran")
 
 
-def slot_of(ts: int) -> int:
-    return ts - ((ts - PHASE_MS + GRID_MS // 2) // GRID_MS * GRID_MS - (ts - PHASE_MS))
-
-
 def canonical_slot(ts: int) -> int:
     return PHASE_MS + round((ts - PHASE_MS) / GRID_MS) * GRID_MS
+
+
+def snapshot_lock(lock_path: Path, timeout: float = 60.0):
+    """Use the Collector V4 per-graph snapshot lock while reading Hot + Cold."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(lock_path, "a+b")
+    locked = False
+    deadline = time.monotonic() + timeout
+    try:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            if handle.read(1) == b"":
+                handle.seek(0)
+                handle.write(b"0")
+                handle.flush()
+            while not locked:
+                handle.seek(0)
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    locked = True
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"Collector snapshot lock busy: {lock_path}")
+                    time.sleep(0.1)
+        else:
+            import fcntl
+            while not locked:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"Collector snapshot lock busy: {lock_path}")
+                    time.sleep(0.1)
+        yield
+    finally:
+        if locked:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
 
 
 def read_store(path: Path) -> list[tuple[int, float, str]]:
@@ -68,15 +112,16 @@ def load_series(root: Path, graph_id: str) -> tuple[dict[int, float], dict]:
     merged: dict[int, tuple[float, str]] = {}
     conflicts = set()
     counts = {"hot": 0, "cold": 0, "excluded_conflicts": 0}
-    for label, path in (("hot", hot), ("cold", cold)):
-        rows = read_store(path)
-        counts[label] = len(rows)
-        for ts, value, quality in rows:
-            old = merged.get(ts)
-            if old is None:
-                merged[ts] = (value, quality)
-            elif not math.isclose(old[0], value, rel_tol=1e-12, abs_tol=0.0):
-                conflicts.add(ts)
+    with snapshot_lock(base / ".snapshot.lock"):
+        for label, path in (("hot", hot), ("cold", cold)):
+            rows = read_store(path)
+            counts[label] = len(rows)
+            for ts, value, quality in rows:
+                old = merged.get(ts)
+                if old is None:
+                    merged[ts] = (value, quality)
+                elif not math.isclose(old[0], value, rel_tol=1e-12, abs_tol=0.0):
+                    conflicts.add(ts)
     if conflicts:
         counts["excluded_conflicts"] = len(conflicts)
         for ts in conflicts:
@@ -134,9 +179,9 @@ def references(slots, target):
         for offset in range(-3, 4):
             value = slots.get(target - week * WEEK_MS + offset * GRID_MS)
             if value is not None:
-                vals.append(math.log1p(value))
+                vals.append((offset, math.log1p(value)))
         weeks.append(vals)
-    pooled = [v for group in weeks for v in group]
+    pooled = [v for group in weeks for _, v in group]
     exact = [
         math.log1p(slots[target - week * WEEK_MS])
         for week in range(1, 7)
@@ -150,20 +195,12 @@ def make_methods(weeks, pooled, exact, floor):
     centers = {}
     centers["POOL3"] = med(pooled)
     centers["EXACT"] = med(exact)
-    centers["WEEK_MED"] = med([med(w) for w in weeks if w])
-    centers["WEIGHTED"] = weighted_median(
-        (v, 1.0 / (1.0 + abs(offset)))
-        for week in weeks
-        for offset, v in enumerate(week)  # replaced below by equal-position proxy
-    ) if False else math.nan
-    # Weighted median with exact slot weight 1, +/-1 weight 0.5, +/-2 0.25, +/-3 0.125.
-    weighted = []
-    for w in weeks:
-        for j, v in enumerate(w):
-            weighted.append((v, 1.0 / (2 ** abs(j - 3))))
+    centers["WEEK_MED"] = med([med([v for _, v in w]) for w in weeks if w])
+    # Exact slot weight 1, +/-1 weight 1/2, +/-2 weight 1/4, +/-3 weight 1/8.
+    weighted = [(v, 1.0 / (2 ** abs(offset))) for w in weeks for offset, v in w]
     centers["WEIGHTED"] = weighted_median(weighted)
-    centers["LOCAL1"] = med([v for w in weeks for j, v in enumerate(w) if 2 <= j <= 4])
-    centers["LOCAL2"] = med([v for w in weeks for j, v in enumerate(w) if 1 <= j <= 5])
+    centers["LOCAL1"] = med([v for w in weeks for offset, v in w if abs(offset) <= 1])
+    centers["LOCAL2"] = med([v for w in weeks for offset, v in w if abs(offset) <= 2])
     centers["TRIM10"] = trim_mean(pooled)
 
     scales = {}
@@ -225,7 +262,7 @@ def run_series(series_name, graph_id, root, floor, min_refs):
         return
     groups = choose_samples(slots)
     print(f"\n[{series_name}] slots={len(slots):,} | range={datetime.fromtimestamp(min(slots)/1000, TEHRAN):%Y-%m-%d}..{datetime.fromtimestamp(max(slots)/1000, TEHRAN):%Y-%m-%d} | hot/cold rows={dbinfo['hot']:,}/{dbinfo['cold']:,} | conflicts={dbinfo['excluded_conflicts']}")
-    print("  METHOD       N   |Z|50   |Z|90   OUT3%  BIAS%  SIGFLOOR%")
+    print("  METHOD             N   |Z|50   |Z|90   OUT3%  MED_Z  SIGFLOOR%")
     all_methods = ["POOL3", "EXACT", "WEEK_MED", "WEIGHTED", "LOCAL1", "LOCAL2", "TRIM10",
                    "POOL3+EXACT_MAD", "EXACT+POOL_MAD", "WEEK_MED+WEEK_MAD"]
     for group_name, targets in groups.items():
@@ -262,18 +299,14 @@ def run_series(series_name, graph_id, root, floor, min_refs):
         for name in all_methods:
             rows = records[name]
             if not rows:
-                print(f"  {name:<12} 0")
+                print(f"  {name:<16} 0")
                 continue
             absz = [r[0] for r in rows]
-            bias = statistics.fmean((r[2] - slots[t]) / max(slots[t], 1.0) * 100
-                                    for r, t in zip(rows, [t for t in targets if t in slots][:len(rows)])) if False else math.nan
-            # Signed log-center error is stable across Tb/s and session-count scales.
+            # Signed median Z shows whether the method systematically under/over-centers.
             signed = [r[1] for r in rows]
             out3 = sum(v > 3 for v in absz) * 100 / len(rows)
             floor_pct = sum(r[4] for r in rows) * 100 / len(rows)
-            # Median signed center error expressed as percent in raw units.
-            center_pct = statistics.median([(math.exp(r[1] * r[3] + math.log1p(1)) - 1) for r in []]) if False else math.nan
-            print(f"  {name:<12} {len(rows):>3} {fmt(med(absz),2):>7} {fmt(pct(absz,90),2):>7} {out3:>7.1f} {fmt(med(signed),2):>6} {floor_pct:>9.1f}")
+            print(f"  {name:<16} {len(rows):>3} {fmt(med(absz),2):>7} {fmt(pct(absz,90),2):>7} {out3:>7.1f} {fmt(med(signed),2):>6} {floor_pct:>9.1f}")
     # Show a compact set of timestamps where pooled and exact-slot centers disagree most.
     disagreements = []
     for target in groups["SPREAD30D"] + groups["VOLATILE30D"]:
@@ -298,7 +331,7 @@ def main():
     root = args.root.resolve()
     print("FORMULA V3 REFERENCE WINDOW LAB | READ ONLY")
     print(f"root={root} | sigma_floor={args.sigma_floor} | min_refs={args.min_references}")
-    print("Z uses each method's own robust scale; OUT3 is diagnostic, not an alert decision.")
+    print("Z uses each method's own robust scale; MED_Z is signed; OUT3 is diagnostic, not an alert decision.")
     run_series("TRAFFIC", "shad_rubika_traffic", root, args.sigma_floor, args.min_references)
     run_series("SESSIONS", "shad_rubika_sessions", root, args.sigma_floor, args.min_references)
     print("\nDONE. No SQLite writes performed.")
