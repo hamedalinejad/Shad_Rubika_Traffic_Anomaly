@@ -593,7 +593,12 @@ def api_mci_wan_dashboard(limit: int = 180) -> dict[str, Any]:
                     alias_match = re.search(r"\bvalue\s+as\s+'([^']+)'", sql, re.IGNORECASE)
                     alias = alias_match.group(1).strip() if alias_match else ""
                     itemid = item_match.group(1) if item_match else ""
-                    panel_series.append(load_row(by_itemid.get(itemid), itemid or None, alias or itemid))
+                    panel_series.append(load_row(
+                    by_itemid.get(itemid),
+                    itemid or None,
+                    alias or itemid,
+                    panel_unit,
+                ))
             # WAF queries dynamically choose top policies in Grafana. The Registry's
             # explicitly configured policy series are the line identities in this UI.
             if panel_id in {35, 36}:
@@ -1659,7 +1664,12 @@ def api_source_dashboard(
             bus_error = f"{type(exc).__name__}: {exc}"
     cache: dict[str, dict[str, Any]] = {}
 
-    def load_row(itemid: str, query_alias: str, panel_title: str) -> dict[str, Any]:
+    def load_row(
+        itemid: str,
+        query_alias: str,
+        panel_title: str,
+        source_unit: str | None = None,
+    ) -> dict[str, Any]:
         row = by_itemid.get(itemid)
         if row is None:
             return {
@@ -1671,13 +1681,17 @@ def api_source_dashboard(
         sid = str(row.get("series_id") or "").strip()
         label = query_alias or str(row.get("axis_name") or panel_title or sid)
         if sid in cache:
-            return {**cache[sid], "label": label}
+            return {
+                **cache[sid],
+                "label": label,
+                "unit": cache[sid].get("unit") or source_unit or None,
+            }
         result: dict[str, Any] = {
             "series_id": sid, "itemid": itemid, "label": label,
             "enabled": row.get("enabled") is True, "status": "no_data",
             "reason": None, "points": [], "source": "collector_bus",
-            "semantic": row.get("semantic") or None,
-            "unit": row.get("unit") or None,
+            "semantic": row.get("semantic") or ("traffic_rate" if source_unit == "bps" else None),
+            "unit": row.get("unit") or source_unit or None,
         }
         if row.get("enabled") is not True:
             result.update(status="disabled", reason="series is disabled in Collector Registry")
@@ -1935,6 +1949,12 @@ def api_source_dashboard(
                 if not match:
                     continue
                 panel_id = int(match.group(1))
+            viz_config = panel_spec.get("vizConfig") if isinstance(panel_spec.get("vizConfig"), dict) else {}
+            viz_spec = viz_config.get("spec") if isinstance(viz_config.get("spec"), dict) else {}
+            field_config = viz_spec.get("fieldConfig") if isinstance(viz_spec.get("fieldConfig"), dict) else {}
+            field_defaults = field_config.get("defaults") if isinstance(field_config.get("defaults"), dict) else {}
+            panel_unit_value = str(field_defaults.get("unit") or "").strip()
+            panel_unit = panel_unit_value or None
             panel_series = []
             for query_wrapper in query_wrappers:
                 query_spec = (query_wrapper or {}).get("spec") or {}
