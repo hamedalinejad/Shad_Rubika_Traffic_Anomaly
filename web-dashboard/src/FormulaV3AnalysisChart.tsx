@@ -138,6 +138,10 @@ function toChartTime(timestampMs: number): UTCTimestamp {
 function finite(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
+function formatDurationHours(value: number): string {
+  const minutes = Math.round(value * 60);
+  return minutes >= 60 && minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
+}
 function median(values: number[]): number | null {
   const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
   if (!sorted.length) return null;
@@ -444,7 +448,14 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     ? series.formula_v3_frozen_meta || {}
     : useHistoricalArtifact
       ? (series.formula_v3_meta?.diagnostics as Record<string, unknown> | undefined) || {}
-      : (series.formula_v3_live_meta?.diagnostics as Record<string, unknown> | undefined) || {};
+      : (series.formula_v3_live_meta?.diagnostics as Record<string, unknown> | undefined) || {};  const levelParameters = diagnostics.effective_level_parameters as Record<string, unknown> | undefined;
+  const levelProfileText = levelParameters &&
+    finite(levelParameters.window_hours) &&
+    finite(levelParameters.exclusion_hours) &&
+    finite(levelParameters.minimum_samples)
+    ? `${formatDurationHours(levelParameters.window_hours)} lookback / ${formatDurationHours(levelParameters.exclusion_hours)} excluded / ${Math.round(levelParameters.minimum_samples)} accepted samples minimum`
+    : "series profile metadata unavailable in this artifact";
+
 
   const liveByTime = useMemo(() => new Map(
     (series.points || []).filter((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value))
@@ -1220,7 +1231,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <strong>HOW FORMULA V3 BUILDS EACH POINT</strong>
         <span>1 · Weekly Base = median of up to 42 exact historical references (six prior weeks × seven nearby 2-minute slots).</span>
         <span>2 · Sigma = max(1.4826 × MAD of those references, 0.07), in log1p space.</span>
-        <span>3 · Adaptive Level = median of clean past residuals in [t−26h, t−2h]; Expected = Base + Level.</span>
+        <span>3 · Adaptive Level = median of accepted causal residuals. Active series profile: {levelProfileText}. Expected = Base + Level.</span>
         <span>4 · Z = (log1p(Actual) − Expected in log1p space) ÷ Sigma. m50/m80 use only strictly prior 14-day |Z| samples.</span>
         <span>5 · READY requires at least 95% of expected calibration samples. Missing or gapped source points are not filled.</span>
       </div>

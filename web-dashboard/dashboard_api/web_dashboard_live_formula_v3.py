@@ -829,6 +829,12 @@ def build_live_formula_v3_shadow(
                 model, metadata = build_formula_v3_walk_forward(frame, config=formula_cfg)
                 diagnostics = dict(metadata.get("diagnostics") or {})
                 diagnostics.update({
+                    "series_id": metadata.get("series_id") or series_id,
+                    "algorithm_revision": metadata.get("algorithm_revision"),
+                    "series_override_applied": metadata.get("series_override_applied") is True,
+                    "effective_level_parameters": metadata.get("effective_level_parameters") or {},
+                })
+                diagnostics.update({
                     "cache_hit": False,
                     "history_context_days": int(round(_HISTORY_MS / _DAY_MS)),
                     "history_context_start_ms": lower_ms,
