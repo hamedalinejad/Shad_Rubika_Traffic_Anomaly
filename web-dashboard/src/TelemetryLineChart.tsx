@@ -15,6 +15,9 @@ const fmt = (value?: number, unit?: string) => {
     const suffix = divisor === 1e6 ? "M sessions" : divisor === 1e3 ? "K sessions" : "sessions";
     return numberFormat.format(value / divisor) + " " + suffix;
   }
+  if (unit === "short") {
+    return new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 2 }).format(value);
+  }
   return numberFormat.format(value);
 };
 const timeText = (s:number) => new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Tehran",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).format(new Date(s*1000));
