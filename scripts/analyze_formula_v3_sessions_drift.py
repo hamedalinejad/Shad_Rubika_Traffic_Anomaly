@@ -171,7 +171,8 @@ def main():
                 "end_utc": datetime.fromtimestamp(end / 1000, timezone.utc).isoformat(),
                 "metrics": metrics_on_rows(piece),
             })
-        recent.insert(0, "profile", profile_name)
+        # The model frame already contains the profile column (assigned above).
+        # Inserting it again raises ValueError on current pandas versions.
         all_outputs.append(recent)
 
     import pandas as pd
