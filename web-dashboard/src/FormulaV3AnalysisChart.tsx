@@ -983,7 +983,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       && finite(point.s95)
     ) {
       const logError = Math.log1p(actual) - point.expected_log1p;
-      const width = logError >= 0 ? point.calibration_q975 : Math.abs(point.calibration_q025);
+      const width = logError >= 0 ? Math.abs(point.calibration_q975) : Math.abs(point.calibration_q025);
       if (Math.abs(width) > 1e-9) {
         const recomputedScore = logError / width;
         const tolerance = 1e-8 * Math.max(1, Math.abs(point.s95), Math.abs(recomputedScore));
@@ -1261,7 +1261,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <div><span>NORMALIZED 95% SCORE</span><strong>{formatNumber(selected?.s95)}</strong></div>
         <div><span>95% BAND DECISION</span><strong>{selectedBandStatus}</strong></div>
         <div><span>EXCURSION DIRECTION / DURATION</span><strong>{selected?.anomaly_direction || "NONE"} · {selectedExcursionDuration}</strong></div>
-        <div><span>CONFIDENCE</span><strong>{selectedConfidence} · {finite(selected?.confidence_score) ? (selected.confidence_score * 100).toFixed(0) + "%" : "—"}</strong></div>
+        <div><span>CONFIDENCE</span><strong>{selectedConfidence} · {finite(selected?.confidence_score) ? ((selected?.confidence_score as number) * 100).toFixed(0) + "%" : "—"}</strong></div>
         <div><span>SEASONAL BASE · LOG1P</span><strong>{formatNumber(selected?.base)}</strong></div>
         <div><span>ADAPTIVE LEVEL · LOG1P</span><strong>{formatNumber(selected?.level)} · {selected?.level_winsorized ? "WINSORIZED INPUT" : "UNCLIPPED INPUT"}</strong></div>
         <div><span>REFERENCE SIGMA · LOG1P</span><strong>{formatNumber(selected?.reference_sigma ?? selected?.sigma)}</strong></div>
