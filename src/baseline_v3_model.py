@@ -31,7 +31,7 @@ def build_formula_v3_walk_forward(
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Build causal seasonal Base, adaptive Expected, empirical bands and anomaly evidence."""
     if frame is None or frame.empty:
-        raise RuntimeError("Formula v3 requires non-empty prepared historical data.")
+        raise RuntimeError("Formula V4 requires non-empty prepared historical data.")
     required = {"baseline_slot_timestamp_ms", "value"}
     missing = sorted(required - set(frame.columns))
     if missing:
@@ -81,6 +81,8 @@ def build_formula_v3_walk_forward(
     level_profile_source = str(selected_profile.get("selection_status") or "global_default")
     weeks = int(cfg.get("history_weeks", 6))
     radius = int(cfg.get("window_radius_slots", 3))
+    minimum_reference_samples = int(cfg.get("minimum_reference_samples", 18))
+    minimum_reference_weeks = int(cfg.get("minimum_reference_weeks", 4))
     level_window_hours = float(cfg.get("level_window_hours", 2.0))
     level_exclusion_hours = float(cfg.get("level_exclusion_hours", 0.25))
     minimum_level_samples = int(cfg.get(
@@ -108,6 +110,10 @@ def build_formula_v3_walk_forward(
 
     if weeks != 6 or radius != 3:
         raise ValueError("Formula V4 retains six history weeks and a +/-3-slot reference window.")
+    if not 1 <= minimum_reference_samples <= weeks * (2 * radius + 1):
+        raise ValueError("Formula V4 minimum_reference_samples must be between 1 and 42.")
+    if not 1 <= minimum_reference_weeks <= weeks:
+        raise ValueError("Formula V4 minimum_reference_weeks must be between 1 and 6.")
     if not np.isfinite(level_window_hours) or level_window_hours <= 0:
         raise ValueError("Formula V4 level_window_hours must be finite and positive.")
     if not np.isfinite(level_exclusion_hours) or level_exclusion_hours < 0:
@@ -137,18 +143,6 @@ def build_formula_v3_walk_forward(
         raise ValueError("Formula V4 alert score thresholds must be positive and critical score must exceed one.")
     if seasonal_reference_min_log_deviation < 0:
         raise ValueError("Formula V4 seasonal reference minimum deviation cannot be negative.")
-    if weeks != 6 or radius != 3:
-        raise ValueError("Formula v3 requires six history weeks and a +/-3-slot reference window.")
-    if not np.isfinite(level_window_hours) or level_window_hours <= 0:
-        raise ValueError("Formula v3 level_window_hours must be finite and positive.")
-    if not np.isfinite(level_exclusion_hours) or level_exclusion_hours < 0:
-        raise ValueError("Formula v3 level_exclusion_hours must be finite and non-negative.")
-    if not 1 <= minimum_reference_samples <= weeks * (2 * radius + 1):
-        raise ValueError("Formula v3 minimum_reference_samples must be between 1 and 42.")
-    if not 1 <= minimum_reference_weeks <= weeks:
-        raise ValueError("Formula v3 minimum_reference_weeks must be between 1 and 6.")
-    if minimum_level_samples < 1:
-        raise ValueError("Formula v3 minimum_level_samples must be positive.")
 
     ordered = frame.sort_values("baseline_slot_timestamp_ms").reset_index(drop=True)
     ts_raw = pd.to_numeric(ordered["baseline_slot_timestamp_ms"], errors="coerce").to_numpy(dtype=np.float64)
