@@ -97,3 +97,5 @@
 .formula-v3-z-legend i.z-m80{color:#3b82f6;border-top-style:dashed;}
 .formula-v3-z-legend i.z-guardrail{color:#d97706;border-top-style:dashed;}
 .formula-v3-z-legend i.z-center{color:#64748b;border-top-style:solid;}
+
+.formula-v3-chart-legend i.band95{height:9px;width:13px;border:1px solid #64748b;background:#64748b22;border-radius:2px;}
