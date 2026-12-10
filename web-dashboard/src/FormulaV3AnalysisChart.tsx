@@ -688,7 +688,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       title: "Normalized 95% Band Score",
       autoscaleInfoProvider: (original: () => AutoscaleInfo | null): AutoscaleInfo | null => {
         const info = original();
-        if (!info) return { priceRange: { minValue: -1.6, maxValue: 1.6 } };
+        if (!info?.priceRange) return { priceRange: { minValue: -1.6, maxValue: 1.6 } };
         return {
           ...info,
           priceRange: {
