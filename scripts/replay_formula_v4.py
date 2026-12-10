@@ -12,6 +12,7 @@ import json
 import math
 import shutil
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -24,7 +25,10 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "web-dashboard"))
 
 from collector_v4.baseline_source import load_v4_registry, read_graph_points
-from dashboard_api.web_dashboard_live_formula_v3 import _normalise_observations
+from dashboard_api.web_dashboard_live_formula_v3 import (
+    _apply_feed_freshness,
+    _normalise_observations,
+)
 from src.baseline_v3_model import build_formula_v3_walk_forward
 
 GRID_MS = 120_000
@@ -79,8 +83,88 @@ def _consecutive_duration(timestamps: np.ndarray, mask: np.ndarray) -> dict[str,
     return {"max_duration_ms": int(longest_ms), "max_consecutive_points": int(longest_count)}
 
 
+def _alert_time_metrics(frame: pd.DataFrame) -> dict[str, float | None]:
+    """Measure alert occupancy over observed elapsed time, excluding data gaps."""
+    if frame.empty or len(frame) < 2:
+        return {
+            "warning_time_pct": None,
+            "critical_time_pct": None,
+            "observed_time_ms": 0.0,
+        }
+    ordered = frame.sort_values("timestamp_ms")
+    timestamps = ordered["timestamp_ms"].to_numpy(dtype=np.int64)
+    statuses = ordered["anomaly_status"].astype(str).to_numpy()
+    elapsed = np.diff(timestamps)
+    valid = (elapsed > 0) & (elapsed <= GRID_MS * 1.5)
+    observed = float(elapsed[valid].sum())
+    if observed <= 0:
+        return {
+            "warning_time_pct": None,
+            "critical_time_pct": None,
+            "observed_time_ms": 0.0,
+        }
+    left_status = statuses[:-1]
+    warning = np.isin(left_status, ["WARNING", "CRITICAL"])
+    critical = left_status == "CRITICAL"
+    return {
+        "warning_time_pct": round(float(elapsed[valid & warning].sum() / observed * 100), 4),
+        "critical_time_pct": round(float(elapsed[valid & critical].sum() / observed * 100), 4),
+        "observed_time_ms": observed,
+    }
+
+
+def _fixed_two_hour_coverage(selected: pd.DataFrame) -> dict[str, Any]:
+    """Return per-2-hour-window empirical coverage summaries for 50/80/95 bands."""
+    result: dict[str, Any] = {}
+    if selected.empty:
+        for level in (50, 80, 95):
+            result[f"coverage_{level}_2h_windows"] = 0
+            result[f"coverage_{level}_2h_median_pct"] = None
+            result[f"coverage_{level}_2h_p10_pct"] = None
+            result[f"coverage_{level}_2h_p90_pct"] = None
+        return result
+
+    work = selected.copy()
+    work["_two_hour_window"] = (
+        work["timestamp_ms"].to_numpy(dtype=np.int64) // (2 * 60 * 60 * 1000)
+    )
+    for level in (50, 80, 95):
+        lower = f"lower_{level}"
+        upper = f"upper_{level}"
+        window_coverages: list[float] = []
+        for _, group in work.groupby("_two_hour_window", sort=True):
+            actual = group["value_raw"].to_numpy(dtype=np.float64)
+            lows = group[lower].to_numpy(dtype=np.float64)
+            highs = group[upper].to_numpy(dtype=np.float64)
+            valid = (
+                np.isfinite(actual) & np.isfinite(lows) & np.isfinite(highs)
+                & (lows <= highs)
+            )
+            # Ignore fragments too small to provide a useful 2-hour estimate.
+            if int(valid.sum()) < 15:
+                continue
+            window_coverages.append(float(
+                ((actual[valid] >= lows[valid]) & (actual[valid] <= highs[valid])).mean() * 100
+            ))
+        result[f"coverage_{level}_2h_windows"] = len(window_coverages)
+        result[f"coverage_{level}_2h_median_pct"] = (
+            round(float(np.median(window_coverages)), 3) if window_coverages else None
+        )
+        result[f"coverage_{level}_2h_p10_pct"] = (
+            round(float(np.quantile(window_coverages, 0.10)), 3) if window_coverages else None
+        )
+        result[f"coverage_{level}_2h_p90_pct"] = (
+            round(float(np.quantile(window_coverages, 0.90)), 3) if window_coverages else None
+        )
+    return result
+
+
 def calculate_metrics(frame: pd.DataFrame) -> dict[str, Any]:
-    selected = frame.loc[frame["status"].eq("READY")].copy()
+    alert_metrics = _alert_time_metrics(frame)
+    if frame.empty:
+        selected = frame.copy()
+    else:
+        selected = frame.loc[frame["status"].eq("READY")].copy()
     if selected.empty:
         return {
             "ready_points": 0,
@@ -95,6 +179,10 @@ def calculate_metrics(frame: pd.DataFrame) -> dict[str, Any]:
             "max_outside_95_points": 0,
             "level_absorption_ratio": None,
             "score": None,
+            "normal_history_false_alert_time_pct": alert_metrics["warning_time_pct"],
+            "normal_history_critical_time_pct": alert_metrics["critical_time_pct"],
+            "observed_time_ms": alert_metrics["observed_time_ms"],
+            **_fixed_two_hour_coverage(selected),
         }
 
     actual = selected["value_raw"].to_numpy(dtype=np.float64)
@@ -147,8 +235,6 @@ def calculate_metrics(frame: pd.DataFrame) -> dict[str, Any]:
         if absorption is not None else 0.0
     )
 
-    # Multi-objective selection score. Lower is better. Coverage penalties are
-    # deviations from nominal empirical targets, not claims of exact guarantees.
     if wape is None or bias is None or coverage50 is None or coverage80 is None or coverage95 is None:
         score = None
     else:
@@ -176,6 +262,10 @@ def calculate_metrics(frame: pd.DataFrame) -> dict[str, Any]:
         "max_outside_95_points": duration["max_consecutive_points"],
         "level_absorption_ratio": round(absorption, 4) if absorption is not None else None,
         "level_absorption_penalty": round(absorption_penalty, 4),
+        "normal_history_false_alert_time_pct": alert_metrics["warning_time_pct"],
+        "normal_history_critical_time_pct": alert_metrics["critical_time_pct"],
+        "observed_time_ms": alert_metrics["observed_time_ms"],
+        **_fixed_two_hour_coverage(selected),
         "score": round(float(score), 5) if score is not None else None,
     }
 
@@ -260,29 +350,68 @@ def evaluate_anomaly_scenario(
     series_id: str,
     profile: dict[str, Any],
     event: str,
+    baseline_model: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
+    """Measure only the effect introduced by the synthetic event.
+
+    The clean and injected runs use identical timestamps and profile settings.
+    Natural evidence/alerts already present in the clean run are subtracted from
+    the injected run before detection delay is measured.
+    """
     changed, event_start, event_end = synthetic_event(prepared, event)
-    model, metadata = build_formula_v3_walk_forward(
-        changed,
-        config=profile_config(
-            formula_config,
-            series_id,
-            profile["level_window_hours"],
-            profile["level_exclusion_hours"],
-            profile["minimum_level_samples"],
-        ),
+    cfg = profile_config(
+        formula_config,
+        series_id,
+        profile["level_window_hours"],
+        profile["level_exclusion_hours"],
+        profile["minimum_level_samples"],
     )
-    after = model.loc[model["timestamp_ms"] >= event_start].copy()
-    evidence = (
-        (after["s95"].abs() > 1.0)
-        | after["seasonal_reference_break"].fillna(False)
+    if baseline_model is None:
+        baseline_model, _ = build_formula_v3_walk_forward(prepared, config=cfg)
+    model, metadata = build_formula_v3_walk_forward(changed, config=cfg)
+
+    baseline = baseline_model.set_index("timestamp_ms").reindex(model["timestamp_ms"])
+    baseline_evidence = (
+        (baseline["s95"].abs().to_numpy(dtype=np.float64) > 1.0)
+        | baseline["seasonal_reference_break"].fillna(False).to_numpy(dtype=bool)
     )
-    detected = after.loc[evidence]
-    warning = after.loc[after["anomaly_status"].isin(["WARNING", "CRITICAL"])]
-    critical = after.loc[after["anomaly_status"].eq("CRITICAL")]
-    last = model.iloc[-1]
-    event_end_row = model.loc[model["timestamp_ms"].eq(event_end)]
-    event_end_point = event_end_row.iloc[-1] if not event_end_row.empty else last
+    injected_evidence = (
+        (model["s95"].abs().to_numpy(dtype=np.float64) > 1.0)
+        | model["seasonal_reference_break"].fillna(False).to_numpy(dtype=bool)
+    )
+    induced_evidence = injected_evidence & ~baseline_evidence
+    baseline_alert = baseline["anomaly_status"].astype(str).isin(
+        ["WARNING", "CRITICAL"]
+    ).to_numpy(dtype=bool)
+    injected_alert = model["anomaly_status"].astype(str).isin(
+        ["WARNING", "CRITICAL"]
+    ).to_numpy(dtype=bool)
+    induced_warning = injected_alert & ~baseline_alert
+    baseline_critical = baseline["anomaly_status"].astype(str).eq("CRITICAL").to_numpy(dtype=bool)
+    injected_critical = model["anomaly_status"].astype(str).eq("CRITICAL").to_numpy(dtype=bool)
+    induced_critical = injected_critical & ~baseline_critical
+
+    timestamps = model["timestamp_ms"].to_numpy(dtype=np.int64)
+    event_mask = (timestamps >= event_start) & (timestamps <= event_end)
+    event_indices = np.flatnonzero(event_mask)
+    if not event_indices.size:
+        raise RuntimeError(f"Synthetic event window is absent from replay output: {event}")
+
+    def first_timestamp(mask: np.ndarray) -> int | None:
+        positions = np.flatnonzero(mask & event_mask)
+        return int(timestamps[positions[0]]) if positions.size else None
+
+    first = first_timestamp(induced_evidence)
+    first_warning = first_timestamp(induced_warning)
+    first_critical = first_timestamp(induced_critical)
+
+    event_frame = model.iloc[event_indices]
+    baseline_event = baseline.iloc[event_indices]
+    seasonal_preservation_ratio = float(
+        event_frame["seasonal_reference_break"].fillna(False).mean()
+    )
+    event_end_position = int(event_indices[-1])
+    event_start_position = int(event_indices[0])
 
     def absorption_ratio(point: pd.Series) -> float | None:
         level_value = finite(point.get("level"))
@@ -291,64 +420,69 @@ def evaluate_anomaly_scenario(
             return None
         return abs(level_value) / max(abs(residual_value), 1e-9)
 
-    absorption = absorption_ratio(last)
+    last = model.iloc[-1]
+    event_end_point = model.iloc[event_end_position]
+    baseline_event_end = baseline_event.iloc[-1]
     absorption_at_event_end = absorption_ratio(event_end_point)
+    level_change_start = finite(
+        abs(
+            float(model.iloc[event_start_position]["level"])
+            - float(baseline_event.iloc[0]["level"])
+        )
+    )
+    level_change_end = finite(
+        abs(
+            float(event_end_point["level"])
+            - float(baseline_event_end["level"])
+        )
+    )
 
     recovery_ms = None
-    if event_end < int(model["timestamp_ms"].iloc[-1]):
-        post_event = model.loc[model["timestamp_ms"] > event_end].reset_index(drop=True)
-        for start in range(0, max(0, len(post_event) - 2)):
-            window = post_event.iloc[start:start + 3]
-            if len(window) < 3:
-                break
-            inside = (
-                (window["s95"].abs() <= 1.0)
-                & ~window["seasonal_reference_break"].fillna(False)
-            )
-            if bool(inside.all()):
-                recovery_ms = int(window.iloc[-1]["timestamp_ms"]) - event_end
-                break
+    post_event_positions = np.flatnonzero(timestamps > event_end)
+    for offset in range(0, max(0, len(post_event_positions) - 2)):
+        positions = post_event_positions[offset:offset + 3]
+        if len(positions) < 3:
+            break
+        if np.any(np.diff(timestamps[positions]) > GRID_MS * 1.5):
+            continue
+        if not bool(induced_evidence[positions].any()):
+            recovery_ms = int(timestamps[positions[-1]]) - event_end
+            break
 
-    event_rows = model.loc[
-        (model["timestamp_ms"] >= event_start)
-        & (model["timestamp_ms"] <= event_end)
-    ]
-    seasonal_preservation_ratio = (
-        float(event_rows["seasonal_reference_break"].fillna(False).mean())
-        if not event_rows.empty else 0.0
-    )
-    outside = (
-        (after["s95"].abs() > 1.0)
-        | after["seasonal_reference_break"].fillna(False)
-    ).to_numpy(dtype=bool)
-    excursion = _consecutive_duration(
-        after["timestamp_ms"].to_numpy(dtype=np.int64), outside
-    )
+    induced_after = induced_evidence & (timestamps >= event_start)
+    excursion = _consecutive_duration(timestamps[timestamps >= event_start], induced_after[timestamps >= event_start])
+    base_alert_metrics = _alert_time_metrics(baseline_model)
+    baseline_event_evidence_pct = float(baseline_evidence[event_mask].mean() * 100)
+    baseline_event_warning_pct = float(baseline_alert[event_mask].mean() * 100)
 
-    first = int(detected["timestamp_ms"].iloc[0]) if not detected.empty else None
-    first_warning = int(warning["timestamp_ms"].iloc[0]) if not warning.empty else None
-    first_critical = int(critical["timestamp_ms"].iloc[0]) if not critical.empty else None
     return {
         "scenario": event,
         "detected": first is not None,
         "first_evidence_delay_ms": first - event_start if first is not None else None,
         "first_warning_delay_ms": first_warning - event_start if first_warning is not None else None,
         "first_critical_delay_ms": first_critical - event_start if first_critical is not None else None,
-        "level_absorption_ratio_at_end": round(absorption, 4) if absorption is not None else None,
+        "level_change_log_at_event_start": round(level_change_start, 6) if level_change_start is not None else None,
+        "level_change_log_at_event_end": round(level_change_end, 6) if level_change_end is not None else None,
         "level_absorption_ratio_at_event_end": (
-            round(absorption_at_event_end, 4)
-            if absorption_at_event_end is not None else None
+            round(absorption_at_event_end, 4) if absorption_at_event_end is not None else None
         ),
         "seasonal_reference_preserved": seasonal_preservation_ratio >= 0.80,
         "seasonal_reference_preserved_ratio_during_event": round(seasonal_preservation_ratio, 4),
-        "max_outside_or_seasonal_duration_ms": excursion["max_duration_ms"],
+        "baseline_natural_evidence_pct_during_event": round(baseline_event_evidence_pct, 4),
+        "baseline_natural_warning_pct_during_event": round(baseline_event_warning_pct, 4),
+        "baseline_normal_history_warning_time_pct": base_alert_metrics["warning_time_pct"],
+        "baseline_normal_history_critical_time_pct": base_alert_metrics["critical_time_pct"],
+        "induced_max_outside_duration_ms": excursion["max_duration_ms"],
         "recovery_delay_ms": recovery_ms,
         "final_level_log1p": round(float(last["level"]), 6) if finite(last["level"]) is not None else None,
         "final_seasonal_reference_score": round(float(last["seasonal_reference_score"]), 4)
         if finite(last["seasonal_reference_score"]) is not None else None,
         "final_alert": str(last["anomaly_status"]),
         "rows_ready": int(metadata.get("diagnostics", {}).get("rows_ready", 0)),
+        "counterfactual_replay": True,
     }
+
+
 
 
 def evaluate_data_quality_scenarios(
@@ -358,11 +492,10 @@ def evaluate_data_quality_scenarios(
     profile: dict[str, Any],
     now_ms: int,
     expected_lag_seconds: float,
+    reference_model: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
     values = prepared["value"].to_numpy(dtype=np.float64)
     timestamps = prepared["baseline_slot_timestamp_ms"].to_numpy(dtype=np.int64)
-    latest = int(timestamps[-1])
-    stale_age = max(0.0, (now_ms - latest) / 1000.0)
 
     flatline = prepared.copy()
     flatline.loc[flatline.index[-31:], "value"] = float(values[-31])
@@ -374,15 +507,66 @@ def evaluate_data_quality_scenarios(
     flatline_detected = bool(flat_model["data_quality_status"].eq("FLATLINE").any())
 
     gap = prepared.copy()
-    # Remove exactly 30 canonical slots (60 minutes), preserving post-gap points.
+    # Five-hour source gap: the resumed point must not inherit the old
+    # six-hour Sessions Level sample count or stale READY status.
     gap_start = max(1, len(gap) - 600)
-    gap = gap.drop(gap.index[gap_start:gap_start + 30]).reset_index(drop=True)
+    gap_slots = min(150, max(0, len(gap) - gap_start - 1))
+    if gap_slots <= 0:
+        raise ValueError("Replay needs enough trailing data to inject a five-hour gap.")
+    resume_index = gap_start + gap_slots
+    resume_timestamp = int(timestamps[resume_index])
+    gap = gap.drop(gap.index[gap_start:resume_index]).reset_index(drop=True)
     gap_model, _ = build_profile(
         gap, formula_config, series_id,
         profile["level_window_hours"], profile["level_exclusion_hours"],
         profile["minimum_level_samples"],
     )
     gap_detected = bool(gap_model["data_quality_status"].eq("DATA_GAP").any())
+    gap_resume_rows = gap_model.loc[gap_model["timestamp_ms"].eq(resume_timestamp)]
+    gap_resume_point = gap_resume_rows.iloc[0] if not gap_resume_rows.empty else None
+
+    if reference_model is None:
+        reference_model, _ = build_profile(
+            prepared, formula_config, series_id,
+            profile["level_window_hours"], profile["level_exclusion_hours"],
+            profile["minimum_level_samples"],
+        )
+    reference_resume_rows = reference_model.loc[
+        reference_model["timestamp_ms"].eq(resume_timestamp)
+    ]
+    reference_resume_point = (
+        reference_resume_rows.iloc[0] if not reference_resume_rows.empty else None
+    )
+
+    gap_level_samples = (
+        int(gap_resume_point["level_sample_count"])
+        if gap_resume_point is not None else None
+    )
+    gap_level_staleness_ms = (
+        finite(gap_resume_point.get("level_staleness_ms"))
+        if gap_resume_point is not None else None
+    )
+    gap_level_freshness_passed = bool(
+        gap_resume_point is not None
+        and gap_level_samples is not None
+        and gap_level_samples < int(profile["minimum_level_samples"])
+        and str(gap_resume_point.get("status")) != "READY"
+        and gap_level_staleness_ms is not None
+        and gap_level_staleness_ms > 0
+    )
+    normal_confidence_score = (
+        finite(reference_resume_point.get("confidence_score"))
+        if reference_resume_point is not None else None
+    )
+    gap_confidence_score = (
+        finite(gap_resume_point.get("confidence_score"))
+        if gap_resume_point is not None else None
+    )
+    gap_confidence_reduced = bool(
+        normal_confidence_score is not None
+        and gap_confidence_score is not None
+        and gap_confidence_score < normal_confidence_score
+    )
 
     raw_rows = [
         {"source_ts": int(ts), "raw_value": float(value), "grid_status": "unknown"}
@@ -403,20 +587,56 @@ def evaluate_data_quality_scenarios(
         )
     )
 
+    # Exercise the exact production feed freshness function with a synthetic
+    # old source timestamp. This is an integration check, not a boolean age demo.
+    synthetic_age_seconds = float(expected_lag_seconds) + 120.0
+    synthetic_latest_ms = int(time.time() * 1000 - synthetic_age_seconds * 1000)
+    freshness_points = [{
+        "timestamp_ms": synthetic_latest_ms,
+        "data_quality_status": "OK",
+        "confidence": "HIGH",
+        "confidence_score": 0.99,
+    }]
+    freshness_diagnostics: dict[str, Any] = {}
+    _apply_feed_freshness(
+        freshness_points,
+        freshness_diagnostics,
+        ROOT,
+        series_id,
+        synthetic_latest_ms,
+    )
+    actual_stale_detected = bool(
+        freshness_diagnostics.get("source_feed_status") == "STALE"
+        and freshness_points[0].get("data_quality_status") == "STALE_FEED"
+        and freshness_points[0].get("confidence") == "LOW"
+    )
+
     return {
         "flatline_1h": {
             "detected": flatline_detected,
             "rows_marked": int(flat_model["data_quality_status"].eq("FLATLINE").sum()),
         },
-        "data_gap_1h": {
+        "data_gap_5h": {
             "detected": gap_detected,
-            "rows_marked": int(gap_model["data_quality_status"].eq("DATA_GAP").sum()),
-            "source_rows_removed": 30,
+            "source_rows_removed": int(gap_slots),
+            "first_resumed_timestamp_ms": resume_timestamp,
+            "first_resumed_level_samples": gap_level_samples,
+            "first_resumed_level_staleness_ms": gap_level_staleness_ms,
+            "first_resumed_status": (
+                str(gap_resume_point.get("status")) if gap_resume_point is not None else None
+            ),
+            "first_resumed_confidence": (
+                str(gap_resume_point.get("confidence")) if gap_resume_point is not None else None
+            ),
+            "normal_confidence_score": normal_confidence_score,
+            "gap_confidence_score": gap_confidence_score,
+            "level_freshness_guard_passed": gap_level_freshness_passed,
+            "confidence_reduced": gap_confidence_reduced,
         },
         "stale_feed": {
-            "age_seconds": round(stale_age, 1),
-            "expected_lag_limit_seconds": round(float(expected_lag_seconds), 1),
-            "status": "STALE" if stale_age > expected_lag_seconds else "FRESH",
+            "age_seconds": freshness_diagnostics.get("source_feed_age_seconds"),
+            "expected_lag_limit_seconds": freshness_diagnostics.get("source_feed_limit_seconds"),
+            "status": freshness_diagnostics.get("source_feed_status", "UNKNOWN"),
         },
         "duplicate_timestamp": {
             "detected_and_deduplicated": duplicate_removed == 1,
@@ -429,11 +649,15 @@ def evaluate_data_quality_scenarios(
             "shifted_source_timestamps": 30,
         },
         "stale_feed_injection": {
-            "synthetic_age_seconds": round(float(expected_lag_seconds) + 120.0, 1),
-            "limit_seconds": round(float(expected_lag_seconds), 1),
-            "detected": float(expected_lag_seconds) + 120.0 > float(expected_lag_seconds),
+            "synthetic_age_seconds": round(synthetic_age_seconds, 1),
+            "limit_seconds": freshness_diagnostics.get("source_feed_limit_seconds"),
+            "detected": actual_stale_detected,
+            "source_feed_status": freshness_diagnostics.get("source_feed_status"),
+            "point_data_quality_status": freshness_points[0].get("data_quality_status"),
         },
     }
+
+
 
 
 def evaluate_replay_guardrails(
@@ -441,7 +665,7 @@ def evaluate_replay_guardrails(
     data_quality_report: dict[str, Any],
     selected_window_hours: float,
 ) -> dict[str, Any]:
-    """Fail closed when a selected Level profile fails a structural or feed scenario."""
+    """Fail closed on causal event detection, correct alert persistence and feed integrity."""
     profile_key = f"{selected_window_hours:g}h"
     checks: dict[str, bool] = {}
 
@@ -451,7 +675,8 @@ def evaluate_replay_guardrails(
         warning_delay = finite(result.get("first_warning_delay_ms"))
         critical_delay = finite(result.get("first_critical_delay_ms"))
         checks[scenario] = bool(
-            result.get("detected") is True
+            result.get("counterfactual_replay") is True
+            and result.get("detected") is True
             and result.get("seasonal_reference_preserved") is True
             and absorption is not None
             and absorption >= 0.25
@@ -462,30 +687,44 @@ def evaluate_replay_guardrails(
             and result.get("recovery_delay_ms") is not None
         )
 
-    for scenario, maximum_delay_ms in (
-        ("spike_up_30", 4 * 60_000),
-        ("spike_down_30", 4 * 60_000),
-        ("ramp_up_30", 90 * 60_000),
-        ("ramp_down_30", 90 * 60_000),
-    ):
+    for scenario in ("spike_up_30", "spike_down_30"):
+        result = stress_report.get(scenario) or {}
+        delay = finite(result.get("first_evidence_delay_ms"))
+        level_delta = finite(result.get("level_change_log_at_event_start"))
+        checks[scenario] = bool(
+            result.get("counterfactual_replay") is True
+            and result.get("detected") is True
+            and delay is not None
+            and delay <= 4 * 60_000
+            # A one-point spike is evidence, not a persistence alert.
+            and result.get("first_warning_delay_ms") is None
+            and result.get("first_critical_delay_ms") is None
+            and level_delta is not None
+            and level_delta <= 0.0031
+            and result.get("recovery_delay_ms") is not None
+        )
+
+    for scenario in ("ramp_up_30", "ramp_down_30"):
         result = stress_report.get(scenario) or {}
         delay = finite(result.get("first_evidence_delay_ms"))
         warning_delay = finite(result.get("first_warning_delay_ms"))
         checks[scenario] = bool(
-            result.get("detected") is True
+            result.get("counterfactual_replay") is True
+            and result.get("detected") is True
             and delay is not None
-            and delay <= maximum_delay_ms
+            and delay <= 90 * 60_000
             and warning_delay is not None
-            and warning_delay <= maximum_delay_ms + 4 * 60_000
+            and warning_delay <= 94 * 60_000
             and result.get("recovery_delay_ms") is not None
         )
 
     checks["flatline_1h"] = bool(
         (data_quality_report.get("flatline_1h") or {}).get("detected") is True
     )
-    checks["data_gap_1h"] = bool(
-        (data_quality_report.get("data_gap_1h") or {}).get("detected") is True
-    )
+    gap = data_quality_report.get("data_gap_5h") or {}
+    checks["data_gap_5h"] = bool(gap.get("detected") is True)
+    checks["gap_level_freshness"] = bool(gap.get("level_freshness_guard_passed") is True)
+    checks["gap_confidence_reduced"] = bool(gap.get("confidence_reduced") is True)
     checks["duplicate_timestamp"] = bool(
         (data_quality_report.get("duplicate_timestamp") or {}).get("detected_and_deduplicated") is True
     )
@@ -494,6 +733,7 @@ def evaluate_replay_guardrails(
     )
     checks["stale_feed_policy"] = bool(
         (data_quality_report.get("stale_feed_injection") or {}).get("detected") is True
+        and (data_quality_report.get("stale_feed_injection") or {}).get("source_feed_status") == "STALE"
     )
     failures = sorted(name for name, passed in checks.items() if not passed)
     return {
@@ -501,7 +741,11 @@ def evaluate_replay_guardrails(
         "checks": checks,
         "failures": failures,
         "selected_window_hours": selected_window_hours,
+        "event_detection_policy": "counterfactual_injected_minus_clean",
+        "isolated_spike_policy": "evidence_required_warning_and_critical_forbidden",
     }
+
+
 
 
 def analyze_tehran_time_of_day_residuals(
@@ -643,7 +887,8 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
 
     report: dict[str, Any] = {
-        "algorithm_revision": "4.0.1",
+        "algorithm_revision": "4.0.2",
+        "calibration_quantile_method": "weighted_pooled_empirical_ecdf_global_temporal_sample_cap_512",
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "history_days": HISTORY_DAYS,
         "selection_days": selection_days,
@@ -819,13 +1064,15 @@ def main() -> None:
                     }
                     key = f"{candidate['window_hours']:g}h"
                     scenario_results[key] = evaluate_anomaly_scenario(
-                        prepared, formula_cfg, series_id, p, scenario
+                        prepared, formula_cfg, series_id, p, scenario,
+                        baseline_model=candidate_frames[candidate["window_hours"]],
                     )
                 stress_report[scenario] = scenario_results
 
             for scenario in ("spike_up_30", "spike_down_30", "ramp_up_30", "ramp_down_30"):
                 stress_report[scenario] = evaluate_anomaly_scenario(
-                    prepared, formula_cfg, series_id, chosen_profile, scenario
+                    prepared, formula_cfg, series_id, chosen_profile, scenario,
+                    baseline_model=candidate_frames[float(chosen["window_hours"])],
                 )
             schedule = collector_series.get(series_id, {}).get("schedule") or {}
             expected_lag = float(schedule.get("expected_lag_seconds", 300))
@@ -837,6 +1084,7 @@ def main() -> None:
                 chosen_profile,
                 now_ms,
                 expected_lag + retry_tolerance,
+                reference_model=candidate_frames.get(float(chosen["window_hours"])),
             )
             replay_acceptance = evaluate_replay_guardrails(
                 stress_report, data_quality_report, float(chosen["window_hours"])
