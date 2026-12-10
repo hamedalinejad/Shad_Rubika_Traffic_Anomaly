@@ -420,7 +420,7 @@ def build_formula_v3_walk_forward(
         + tehran_index.minute.to_numpy(dtype=np.int16)
     )
     half_hour_bin = (minute_of_day // 30).astype(np.int16)
-    weekday = tehran_index.dayofweek.to_numpy(dtype=np.int8)
+    weekday = tehran_index.day_of_week.to_numpy(dtype=np.int8)
     primary_bucket = weekday * 48 + half_hour_bin
     secondary_bucket = half_hour_bin
     calibration_started = perf_counter()
@@ -851,6 +851,7 @@ def build_formula_v3_walk_forward(
         "status": status,
     })
 
+    finite_reference_sigma = reference_sigma[np.isfinite(reference_sigma)]
     diagnostics = {
         "rows_input": int(n),
         "rows_with_reference": int(has_reference.sum()),
@@ -871,7 +872,10 @@ def build_formula_v3_walk_forward(
         "level_absolute_cap_p99_log": float(np.nanquantile(level_absolute_cap, 0.99)),
         "prior_level_available": int(np.isfinite(prior_level).sum()),
         "adaptation_scale_median": float(np.nanmedian(adaptation_scale)),
-        "reference_sigma_median": float(np.nanmedian(reference_sigma)),
+        "reference_sigma_median": (
+            float(np.median(finite_reference_sigma))
+            if finite_reference_sigma.size else None
+        ),
         "reference_count_min": int(reference_count[reference_count > 0].min()) if np.any(reference_count > 0) else 0,
         "reference_count_median": float(np.median(reference_count[reference_count > 0])) if np.any(reference_count > 0) else 0.0,
         "reference_count_max": int(reference_count.max()) if n else 0,
