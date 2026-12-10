@@ -555,13 +555,13 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       time,
       value: Math.max(-8, Math.min(8, point.s95 as number)),
     })),
-    zM50Upper: chartRows.filter((row) => finite(row.point.s95))
+    scoreBandUpperData: chartRows.filter((row) => finite(row.point.s95))
       .map(({ time }) => ({ time, value: 1 })),
-    zM50Lower: chartRows.filter((row) => finite(row.point.s95))
+    scoreBandLowerData: chartRows.filter((row) => finite(row.point.s95))
       .map(({ time }) => ({ time, value: -1 })),
-    zM80Upper: chartRows.filter((row) => finite(row.point.s95))
+    scoreCriticalUpperData: chartRows.filter((row) => finite(row.point.s95))
       .map(({ time }) => ({ time, value: 1.5 })),
-    zM80Lower: chartRows.filter((row) => finite(row.point.s95))
+    scoreCriticalLowerData: chartRows.filter((row) => finite(row.point.s95))
       .map(({ time }) => ({ time, value: -1.5 })),
     firstTime: chartRows[0]?.time ?? null,
     lastTime: chartRows[chartRows.length - 1]?.time ?? null,
@@ -584,10 +584,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const zUpperGuideRef = useRef<ISeriesApi<"Line"> | null>(null);
   const zLowerGuideRef = useRef<ISeriesApi<"Line"> | null>(null);
   const zZeroGuideRef = useRef<ISeriesApi<"Line"> | null>(null);
-  const zM50UpperRef = useRef<ISeriesApi<"Line"> | null>(null);
-  const zM50LowerRef = useRef<ISeriesApi<"Line"> | null>(null);
-  const zM80UpperRef = useRef<ISeriesApi<"Line"> | null>(null);
-  const zM80LowerRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const scoreBandUpperRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const scoreBandLowerRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const scoreCriticalUpperRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const scoreCriticalLowerRef = useRef<ISeriesApi<"Line"> | null>(null);
   const bandPrimitiveRef = useRef<PredictionBandPrimitive | null>(null);
   const dataByTimeRef = useRef<Map<number, ModelPoint>>(new Map());
   const latestPointRef = useRef<ModelPoint | null>(latest ?? null);
@@ -721,7 +721,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       priceLineVisible: false,
       crosshairMarkerVisible: false,
     });
-    const m50Upper = zChart.addSeries(LineSeries, {
+    const scoreBandUpper = zChart.addSeries(LineSeries, {
       color: "#0d9488",
       lineWidth: 1,
       lineStyle: LineStyle.Dotted,
@@ -729,7 +729,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       priceLineVisible: false,
       crosshairMarkerVisible: false,
     });
-    const m50Lower = zChart.addSeries(LineSeries, {
+    const scoreBandLower = zChart.addSeries(LineSeries, {
       color: "#0d9488",
       lineWidth: 1,
       lineStyle: LineStyle.Dotted,
@@ -737,7 +737,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       priceLineVisible: false,
       crosshairMarkerVisible: false,
     });
-    const m80Upper = zChart.addSeries(LineSeries, {
+    const scoreCriticalUpper = zChart.addSeries(LineSeries, {
       color: "#3b82f6",
       lineWidth: 1,
       lineStyle: LineStyle.Dashed,
@@ -745,7 +745,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       priceLineVisible: false,
       crosshairMarkerVisible: false,
     });
-    const m80Lower = zChart.addSeries(LineSeries, {
+    const scoreCriticalLower = zChart.addSeries(LineSeries, {
       color: "#3b82f6",
       lineWidth: 1,
       lineStyle: LineStyle.Dashed,
@@ -762,10 +762,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     zUpperGuideRef.current = upperGuide;
     zLowerGuideRef.current = lowerGuide;
     zZeroGuideRef.current = zeroGuide;
-    zM50UpperRef.current = m50Upper;
-    zM50LowerRef.current = m50Lower;
-    zM80UpperRef.current = m80Upper;
-    zM80LowerRef.current = m80Lower;
+    scoreBandUpperRef.current = scoreBandUpper;
+    scoreBandLowerRef.current = scoreBandLower;
+    scoreCriticalUpperRef.current = scoreCriticalUpper;
+    scoreCriticalLowerRef.current = scoreCriticalLower;
     mainChartRef.current = main;
     zChartRef.current = zChart;
     bandPrimitiveRef.current = bandPrimitive;
@@ -838,10 +838,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       zUpperGuideRef.current = null;
       zLowerGuideRef.current = null;
       zZeroGuideRef.current = null;
-      zM50UpperRef.current = null;
-      zM50LowerRef.current = null;
-      zM80UpperRef.current = null;
-      zM80LowerRef.current = null;
+      scoreBandUpperRef.current = null;
+      scoreBandLowerRef.current = null;
+      scoreCriticalUpperRef.current = null;
+      scoreCriticalLowerRef.current = null;
       bandPrimitiveRef.current = null;
     };
   }, []);
@@ -855,13 +855,13 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     const zUpper = zUpperGuideRef.current;
     const zLower = zLowerGuideRef.current;
     const zZero = zZeroGuideRef.current;
-    const zM50Upper = zM50UpperRef.current;
-    const zM50Lower = zM50LowerRef.current;
-    const zM80Upper = zM80UpperRef.current;
-    const zM80Lower = zM80LowerRef.current;
+    const scoreBandUpperData = scoreBandUpperRef.current;
+    const scoreBandLowerData = scoreBandLowerRef.current;
+    const scoreCriticalUpperData = scoreCriticalUpperRef.current;
+    const scoreCriticalLowerData = scoreCriticalLowerRef.current;
     const band = bandPrimitiveRef.current;
     if (!main || !zChart || !expected || !observed || !z || !zUpper || !zLower || !zZero ||
-        !zM50Upper || !zM50Lower || !zM80Upper || !zM80Lower || !band) return;
+        !scoreBandUpperData || !scoreBandLowerData || !scoreCriticalUpperData || !scoreCriticalLowerData || !band) return;
 
     const previousRange = main.timeScale().getVisibleRange();
     expected.setData(chartInput.expected);
@@ -880,10 +880,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     zUpper.setData(guideData);
     zLower.setData(guideData.map((item) => ({ time: item.time, value: -1.5 })));
     zZero.setData(guideData.map((item) => ({ time: item.time, value: 0 })));
-    zM50Upper.setData(chartInput.zM50Upper);
-    zM50Lower.setData(chartInput.zM50Lower);
-    zM80Upper.setData(chartInput.zM80Upper);
-    zM80Lower.setData(chartInput.zM80Lower);
+    scoreBandUpperData.setData(chartInput.scoreBandUpperData);
+    scoreBandLowerData.setData(chartInput.scoreBandLowerData);
+    scoreCriticalUpperData.setData(chartInput.scoreCriticalUpperData);
+    scoreCriticalLowerData.setData(chartInput.scoreCriticalLowerData);
 
     if (fitModeRef.current || !previousRange) {
       main.timeScale().fitContent();
@@ -1244,8 +1244,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
             <span>Signed forecast error divided by its matching one-sided empirical 95% width · zero is Expected</span>
           </div>
           <div className="formula-v3-z-legend" aria-label="Normalized 95 percent band score limits">
-            <span><i className="z-m50" /> ±1 · empirical 95% band edge</span>
-            <span><i className="z-m80" /> ±1.5 · Critical review threshold</span>
+            <span><i className="score-band-edge" /> ±1 · empirical 95% band edge</span>
+            <span><i className="score-critical-edge" /> ±1.5 · Critical review threshold</span>
             <span><i className="z-center" /> 0 · Expected level</span>
           </div>
         </>
