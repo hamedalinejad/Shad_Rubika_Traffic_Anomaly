@@ -33,7 +33,7 @@ _DAY_MS = 86_400_000
 _WEEK_MS = 7 * _DAY_MS
 _HISTORY_MS = 100 * _DAY_MS
 _CACHE_TAIL_ROWS = 6_000
-_CACHE_MODEL_REVISION = 14
+_CACHE_MODEL_REVISION = 15
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LOCK = threading.RLock()
 _ARTIFACT_CACHE: dict[str, tuple[int, int, str, list[dict[str, Any]]]] = {}
@@ -150,7 +150,8 @@ def _safe_point(row: Any) -> dict[str, Any]:
     boolean_keys = {"level_winsorized", "level_rate_limited", "seasonal_reference_break"}
     integer_keys = {
         "timestamp_ms", "reference_count", "reference_week_count",
-        "level_sample_count", "calibration_sample_count",
+        "level_sample_count", "last_level_update_timestamp_ms", "level_staleness_ms",
+        "calibration_sample_count",
         "calibration_primary_count", "calibration_secondary_count",
         "calibration_coverage_sample_count_14d",
         "excursion_count", "excursion_duration_ms", "warning_start_ms",
@@ -165,6 +166,7 @@ def _safe_point(row: Any) -> dict[str, Any]:
         "calibration_q25", "calibration_q75", "calibration_q90",
         "calibration_q975", "calibration_effective_n",
         "reference_count", "reference_week_count", "level_sample_count",
+        "last_level_update_timestamp_ms", "level_staleness_ms",
         "calibration_sample_count", "calibration_primary_count",
         "calibration_secondary_count", "excursion_count",
         "excursion_duration_ms", "warning_start_ms", "confidence_score",
