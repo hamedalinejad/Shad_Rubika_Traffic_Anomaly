@@ -119,8 +119,16 @@ def _apply_feed_freshness(
     diagnostics["source_feed_status"] = "STALE" if stale else "FRESH"
     diagnostics["source_feed_age_seconds"] = round(age_seconds, 1)
     diagnostics["source_feed_limit_seconds"] = round(limit_seconds, 1)
-    if stale:
+    if stale and points:
+        # Source freshness applies to the current edge of the requested view,
+        # not to every historical point in the chart.
+        latest_requested = max(
+            (int(point.get("timestamp_ms") or 0) for point in points),
+            default=0,
+        )
         for point in points:
+            if int(point.get("timestamp_ms") or 0) != latest_requested:
+                continue
             point["data_quality_status"] = "STALE_FEED"
             point["confidence"] = "LOW"
             score = _finite(point.get("confidence_score"))
