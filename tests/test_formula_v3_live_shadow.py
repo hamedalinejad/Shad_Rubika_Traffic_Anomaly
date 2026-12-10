@@ -163,19 +163,30 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
 
             with artifact.open("w", encoding="utf-8", newline="") as handle:
                 writer = csv.DictWriter(handle, fieldnames=[
-                    "timestamp_ms", "value_raw", "level", "m50", "m80",
+                    "timestamp_ms", "value_raw", "level",
+                    "calibration_q025", "calibration_q10", "calibration_q25",
+                    "calibration_q75", "calibration_q90", "calibration_q975",
+                    "calibration_effective_n", "calibration_source",
                     "level_sample_count", "calibration_sample_count", "status",
                 ])
                 writer.writeheader()
                 writer.writerow({
                     "timestamp_ms": 60_000, "value_raw": 100,
-                    "level": 0.02, "m50": 0.4, "m80": 0.9,
+                    "level": 0.02,
+                    "calibration_q025": -0.10, "calibration_q10": -0.05,
+                    "calibration_q25": -0.02, "calibration_q75": 0.02,
+                    "calibration_q90": 0.05, "calibration_q975": 0.10,
+                    "calibration_effective_n": 62, "calibration_source": "weekday_time_56d",
                     "level_sample_count": 700, "calibration_sample_count": 9800,
                     "status": "CALIBRATION_WARMUP",
                 })
                 writer.writerow({
                     "timestamp_ms": 180_000, "value_raw": 110,
-                    "level": 0.08, "m50": 0.5, "m80": 1.1,
+                    "level": 0.08,
+                    "calibration_q025": -0.12, "calibration_q10": -0.06,
+                    "calibration_q25": -0.025, "calibration_q75": 0.025,
+                    "calibration_q90": 0.06, "calibration_q975": 0.12,
+                    "calibration_effective_n": 64, "calibration_source": "hierarchical_blend",
                     "level_sample_count": 720, "calibration_sample_count": 9800,
                     "status": "READY",
                 })
@@ -200,14 +211,15 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
             )
 
             self.assertEqual(len(rows), 2)
-            self.assertEqual(source, "saved_formula_v3_artifact:" + digest)
+            self.assertEqual(source, "saved_formula_v4_artifact:" + digest)
             self.assertEqual(relative_path, str(artifact.relative_to(project_root)))
             anchor = _latest_ready_artifact_anchor(rows)
             self.assertIsNotNone(anchor)
             self.assertEqual(anchor["timestamp_ms"], 180_000)
             self.assertEqual(anchor["level"], 0.08)
-            self.assertEqual(anchor["m50"], 0.5)
-            self.assertEqual(anchor["m80"], 1.1)
+            self.assertEqual(anchor["q025"], -0.12)
+            self.assertEqual(anchor["q975"], 0.12)
+            self.assertEqual(anchor["calibration_effective_n"], 64)
 
     def test_live_shadow_reads_only_collector_v4_hot_cold_stores(self):
         from collector_v4.storage import GraphStore
@@ -245,11 +257,16 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
                     "enabled": True,
                     "history_weeks": 6,
                     "window_radius_slots": 3,
-                    "sigma_floor": 0.07,
-                    "level_window_hours": 24,
-                    "level_exclusion_hours": 2,
-                    "calibration_days": 14,
-                    "minimum_calibration_coverage_ratio": 0.95,
+                    "level_window_hours": 2,
+                    "level_exclusion_hours": 0.25,
+                    "minimum_level_samples": 60,
+                    "calibration_primary_days": 56,
+                    "calibration_fallback_days": 14,
+                    "calibration_min_primary_samples": 4,
+                    "calibration_min_secondary_samples": 7,
+                    "calibration_min_global_samples": 500,
+                    "calibration_min_effective_samples": 5,
+                    "calibration_width_floor_log": 0.01,
                     "preview_only": True,
                     "reference_workers": 1,
                     "reference_chunk_rows": 1000,
@@ -298,7 +315,7 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
                     self.assertNotEqual(point["status"], "READY")
 
             # A second refresh with unchanged Collector revisions must not scan
-            # the 84-day source history again; the revision token is the cache gate.
+            # the 100-day causal history again; the revision token is the cache gate.
             with patch(
                 "dashboard_api.web_dashboard_live_formula_v3.read_graph_points",
                 side_effect=AssertionError("cache preflight should bypass full history read"),
