@@ -686,7 +686,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       priceLineVisible: false,
       crosshairMarkerVisible: true,
       title: "Normalized 95% Band Score",
-      autoscaleInfoProvider: (original) => {
+      autoscaleInfoProvider: (original: () => AutoscaleInfo | null): AutoscaleInfo | null => {
         const info = original();
         if (!info) return { priceRange: { minValue: -1.6, maxValue: 1.6 } };
         return {
@@ -1338,6 +1338,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       )}
       <div className="formula-v3-history-meta">
         <span>History source: <b>Collector V4 Hot/Cold SQLite</b></span>
+        <span>Level profile: <b>{levelProfileText}</b></span>
         <span>Live causal context: <b>{historyDays} days</b></span>
         <span>Live history rows: <b>{historyRows === null ? "—" : historyRows.toLocaleString("en-US")}</b></span>
         <span>Cache: <b>{cacheHit ? "HIT · diagnostics restored" : "RECOMPUTED"}</b></span>
