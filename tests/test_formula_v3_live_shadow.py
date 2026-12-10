@@ -1,4 +1,4 @@
-"""Focused contract tests for the Formula v3 live Shadow helpers."""
+"""Focused contract tests for the Formula V4 live Shadow helpers."""
 import csv
 import hashlib
 import json
@@ -47,7 +47,7 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
         self.assertEqual(frame["baseline_slot_timestamp_ms"].tolist(), [60_000, 180_000, 300_000])
         self.assertEqual(frame["value"].tolist(), [10.0, 13.0, 14.0])
 
-    def test_frozen_historical_reference_projects_saved_v3_parameters_onto_live_data(self):
+    def test_frozen_historical_reference_projects_saved_v4_error_quantiles_onto_live_data(self):
         grid_ms = 120_000
         day_ms = 86_400_000
         week_ms = 7 * day_ms
@@ -64,8 +64,12 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
                     "grid_status": "unknown",
                     "artifact_status": "",
                     "level": None,
-                    "m50": None,
-                    "m80": None,
+                    "calibration_q025": None,
+                    "calibration_q10": None,
+                    "calibration_q25": None,
+                    "calibration_q75": None,
+                    "calibration_q90": None,
+                    "calibration_q975": None,
                 })
 
         # The latest READY historical row supplies the fixed Level and quantiles.
@@ -76,8 +80,14 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
             "grid_status": "unknown",
             "artifact_status": "READY",
             "level": 0.08,
-            "m50": 0.50,
-            "m80": 1.10,
+            "calibration_q025": -0.10,
+            "calibration_q10": -0.05,
+            "calibration_q25": -0.02,
+            "calibration_q75": 0.02,
+            "calibration_q90": 0.05,
+            "calibration_q975": 0.10,
+            "calibration_effective_n": 64,
+            "calibration_source": "weekday_time_56d",
             "level_sample_count": 700,
             "calibration_sample_count": 9_800,
         })
@@ -89,8 +99,8 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
         self.assertIsNotNone(anchor)
         self.assertEqual(anchor["timestamp_ms"], anchor_timestamp)
         self.assertEqual(anchor["level"], 0.08)
-        self.assertEqual(anchor["m50"], 0.50)
-        self.assertEqual(anchor["m80"], 1.10)
+        self.assertEqual(anchor["q025"], -0.10)
+        self.assertEqual(anchor["q975"], 0.10)
 
         live_rows = [{
             "source_ts": live_timestamp,
@@ -101,11 +111,11 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
             [live_timestamp],
             artifact_rows,
             live_rows,
-            {"sigma_floor": 0.07},
+            {},
             anchor,
         )
 
-        self.assertEqual(metadata["mode"], "frozen_historical_v3_test_only")
+        self.assertEqual(metadata["mode"], "frozen_historical_v4_test_only")
         self.assertEqual(metadata["status"], "available")
         self.assertTrue(metadata["not_operational_ready"])
         self.assertEqual(metadata["anchor_timestamp_ms"], anchor_timestamp)
@@ -121,8 +131,9 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
         self.assertIsNotNone(point["upper_80"])
         self.assertEqual(point["reference_count"], 41)
         self.assertEqual(point["level"], 0.08)
-        self.assertEqual(point["m50"], 0.50)
-        self.assertEqual(point["m80"], 1.10)
+        self.assertEqual(point["calibration_q025"], -0.10)
+        self.assertEqual(point["calibration_q975"], 0.10)
+        self.assertEqual(point["calibration_effective_n"], 64)
         self.assertEqual(point["anchor_timestamp_ms"], anchor_timestamp)
         self.assertNotEqual(point["status"], "READY")
 
@@ -131,7 +142,7 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
             [60_000],
             [{"source_ts": 1, "raw_value": 10.0, "grid_status": "unknown"}],
             [],
-            {"sigma_floor": 0.07},
+            {},
         )
 
         self.assertEqual(points, [])
