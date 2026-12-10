@@ -917,7 +917,7 @@ def build_formula_v3_walk_forward(
         "rows_flatline": int(np.count_nonzero(data_quality_status == "FLATLINE")),
         "series_override_applied": False,
         "level_profile_auto_selected": level_profile_source == "auto_replay",
-        "minimum_calibration_samples": calibration_min_global_samples,
+        "minimum_global_calibration_samples": calibration_min_global_samples,
         "latest_input_timestamp_ms": int(timestamps[-1]),
         "future_samples_used": 0,
         "reference_max_samples": weeks * (2 * radius + 1),
