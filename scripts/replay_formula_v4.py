@@ -398,6 +398,86 @@ def evaluate_data_quality_scenarios(
     }
 
 
+def analyze_tehran_time_of_day_residuals(
+    model: pd.DataFrame,
+    start_ms: int,
+    end_ms: int,
+) -> dict[str, Any]:
+    """Measure repeatability of signed forecast errors by Tehran hour/weekday.
+
+    This is an evidence report only. It does not add a time-of-day Level term;
+    that correction remains deferred until a real-data replay shows recurrence.
+    """
+    frame = model.loc[
+        (model["timestamp_ms"] >= start_ms)
+        & (model["timestamp_ms"] < end_ms)
+        & model["status"].eq("READY")
+    ].copy()
+    if frame.empty:
+        return {"status": "INSUFFICIENT_READY_ROWS", "strong_hourly_patterns": [], "strong_weekday_hour_patterns": []}
+
+    local = pd.to_datetime(frame["timestamp_ms"], unit="ms", utc=True).dt.tz_convert("Asia/Tehran")
+    frame["tehran_hour"] = local.dt.hour.to_numpy()
+    frame["tehran_weekday"] = local.dt.dayofweek.to_numpy()
+    frame["tehran_date"] = local.dt.strftime("%Y-%m-%d").to_numpy()
+    daily = (
+        frame.groupby(["tehran_date", "tehran_weekday", "tehran_hour"], as_index=False)
+        ["forecast_error"].median()
+    )
+
+    hourly = []
+    for hour, group in daily.groupby("tehran_hour"):
+        values = group["forecast_error"].to_numpy(dtype=np.float64)
+        sign_consistency = max(float((values > 0).mean()), float((values < 0).mean()))
+        median_error = float(np.median(values))
+        row = {
+            "tehran_hour": int(hour),
+            "days": int(len(values)),
+            "median_daily_error_log1p": round(median_error, 6),
+            "sign_consistency": round(sign_consistency, 4),
+        }
+        hourly.append(row)
+
+    weekday_hour = []
+    for (weekday, hour), group in daily.groupby(["tehran_weekday", "tehran_hour"]):
+        values = group["forecast_error"].to_numpy(dtype=np.float64)
+        sign_consistency = max(float((values > 0).mean()), float((values < 0).mean()))
+        median_error = float(np.median(values))
+        row = {
+            "weekday": int(weekday),
+            "tehran_hour": int(hour),
+            "days": int(len(values)),
+            "median_daily_error_log1p": round(median_error, 6),
+            "sign_consistency": round(sign_consistency, 4),
+        }
+        weekday_hour.append(row)
+
+    strong_hourly = [
+        row for row in hourly
+        if row["days"] >= 14
+        and abs(row["median_daily_error_log1p"]) >= 0.02
+        and row["sign_consistency"] >= 0.75
+    ]
+    strong_weekday_hour = [
+        row for row in weekday_hour
+        if row["days"] >= 3
+        and abs(row["median_daily_error_log1p"]) >= 0.02
+        and row["sign_consistency"] >= 0.75
+    ]
+    return {
+        "status": "ANALYZED",
+        "rows": int(len(frame)),
+        "days": int(daily["tehran_date"].nunique()),
+        "hourly_summary": sorted(hourly, key=lambda row: abs(row["median_daily_error_log1p"]), reverse=True),
+        "weekday_hour_summary": sorted(
+            weekday_hour, key=lambda row: abs(row["median_daily_error_log1p"]), reverse=True
+        )[:24],
+        "strong_hourly_patterns": strong_hourly,
+        "strong_weekday_hour_patterns": strong_weekday_hour,
+        "correction_policy": "DEFERRED_UNTIL_REPLAY_EVIDENCE",
+    }
+
+
 def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(
@@ -420,6 +500,20 @@ def main() -> None:
     if formula_cfg.get("enabled") is not True:
         raise SystemExit("Formula V4 is disabled in config/baseline.json")
     current_profiles = dict(formula_cfg.get("level_profiles") or {})
+    level_policy = formula_cfg.get("level_profile_policy") or {}
+    candidate_windows = tuple(
+        float(value) for value in level_policy.get(
+            "candidate_windows_hours", CANDIDATE_WINDOWS_HOURS
+        )
+    )
+    selection_days = int(level_policy.get("minimum_evaluation_days", SELECTION_DAYS))
+    holdout_days = int(level_policy.get("holdout_days", HOLDOUT_DAYS))
+    hysteresis = float(level_policy.get("hysteresis_min_relative_improvement", HYSTERESIS))
+    minimum_change_days = int(level_policy.get(
+        "minimum_days_between_profile_changes", MIN_DAYS_BETWEEN_CHANGES
+    ))
+    if not candidate_windows or selection_days < 28 or holdout_days < 7:
+        raise SystemExit("Formula V4 replay policy requires candidates, >=28 selection days and >=7 holdout days.")
     registry = load_v4_registry(ROOT)
     requested = args.series_id or sorted(registry.keys())
     unknown = sorted(set(requested) - set(registry))
@@ -436,8 +530,8 @@ def main() -> None:
 
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     history_start_ms = now_ms - HISTORY_DAYS * DAY_MS
-    selection_start_ms = now_ms - (SELECTION_DAYS + HOLDOUT_DAYS) * DAY_MS
-    holdout_start_ms = now_ms - HOLDOUT_DAYS * DAY_MS
+    selection_start_ms = now_ms - (selection_days + holdout_days) * DAY_MS
+    holdout_start_ms = now_ms - holdout_days * DAY_MS
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     output_dir = ROOT / args.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -446,10 +540,10 @@ def main() -> None:
         "algorithm_revision": "4.0.0",
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "history_days": HISTORY_DAYS,
-        "selection_days": SELECTION_DAYS,
-        "holdout_days": HOLDOUT_DAYS,
-        "hysteresis_relative_improvement": HYSTERESIS,
-        "minimum_days_between_profile_changes": MIN_DAYS_BETWEEN_CHANGES,
+        "selection_days": selection_days,
+        "holdout_days": holdout_days,
+        "hysteresis_relative_improvement": hysteresis,
+        "minimum_days_between_profile_changes": minimum_change_days,
         "source": "collector_v4_hot_cold_sqlite_read_only",
         "adaptive_conformal": "deferred_pending_v4_empirical_band_acceptance",
         "series": {},
@@ -501,11 +595,11 @@ def main() -> None:
         current_window = float(current.get("level_window_hours", formula_cfg.get("level_window_hours", 2)))
         current_exclusion = float(current.get("level_exclusion_hours", formula_cfg.get("level_exclusion_hours", 0.25)))
         current_minimum = int(current.get("minimum_level_samples", formula_cfg.get("minimum_level_samples", 60)))
-        candidate_windows = sorted(set(CANDIDATE_WINDOWS_HOURS + (current_window,)))
+        series_candidate_windows = sorted(set(candidate_windows + (current_window,)))
         candidates: list[dict[str, Any]] = []
         candidate_frames: dict[float, pd.DataFrame] = {}
 
-        for window_hours in candidate_windows:
+        for window_hours in series_candidate_windows:
             exclusion = min(current_exclusion, window_hours / 2.0)
             available_slots = max(1.0, (window_hours - exclusion) * 30.0)
             minimum = (
@@ -579,7 +673,7 @@ def main() -> None:
                 )
                 if abs(best["window_hours"] - current_window) < 1e-9:
                     decision = "KEEP_CURRENT_PROFILE"
-                elif improvement is not None and improvement >= HYSTERESIS and holdout_guardrail:
+                elif improvement is not None and improvement >= hysteresis and holdout_guardrail:
                     selected = best
                     decision = "SELECT_NEW_PROFILE"
                 else:
@@ -591,7 +685,7 @@ def main() -> None:
             try:
                 previous_change = datetime.fromisoformat(selected_at.replace("Z", "+00:00"))
                 age_days = (datetime.now(timezone.utc) - previous_change).total_seconds() / 86_400
-                change_blocked = age_days < MIN_DAYS_BETWEEN_CHANGES
+                change_blocked = age_days < minimum_change_days
             except ValueError:
                 change_blocked = True
         if change_blocked:
@@ -673,7 +767,11 @@ def main() -> None:
 
             selected_model = candidate_frames.get(float(chosen["window_hours"]))
             if selected_model is not None:
-                output_start = latest_ms - (SELECTION_DAYS + HOLDOUT_DAYS) * DAY_MS
+                time_of_day_report = analyze_tehran_time_of_day_residuals(
+                    selected_model, selection_start_ms, holdout_start_ms
+                )
+                report["series"][series_id]["time_of_day_residual_analysis"] = time_of_day_report
+                output_start = latest_ms - (selection_days + holdout_days) * DAY_MS
                 recent = selected_model.loc[selected_model["timestamp_ms"] >= output_start].copy()
                 recent["profile_window_hours"] = chosen["window_hours"]
                 csv_frames.append(recent)
@@ -697,7 +795,7 @@ def main() -> None:
     write_json_atomic(json_path, report)
 
     print("READ-ONLY TELEMETRY SOURCE: Collector V4 Hot/Cold SQLite")
-    print(f"History context: {HISTORY_DAYS} days · Selection: {SELECTION_DAYS} days · Holdout: {HOLDOUT_DAYS} days")
+    print(f"History context: {HISTORY_DAYS} days · Selection: {selection_days} days · Holdout: {holdout_days} days")
     print(f"Series replayed: {len(report['series'])}")
     print(f"CSV: {csv_path}")
     print(f"JSON: {json_path}")
