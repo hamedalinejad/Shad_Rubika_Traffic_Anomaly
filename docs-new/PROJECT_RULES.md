@@ -160,6 +160,18 @@ Evaluation منبع حقیقت تصمیم Rule است. کلید idempotency:
 - CI جدید، test framework، mock، fixture یا harness جدید
 - abstraction، framework، لایه یا فایل جدید بدون نیاز و caller مشخص
 
+
+### مجوز محدود و صریح Formula V4 — شاخه \`newbaseline-v3.2\` (2026-12-10)
+
+درخواست صریح مالک محصول برای ساخت Formula V4 در شاخه \`newbaseline-v3.2\` مجوز محدود زیر را اضافه می‌کند:
+
+- تغییر هسته Formula V3 به مدل V4، به‌روزرسانی مصرف‌کننده‌های موجود API/UI و اصلاح تست‌های رگرسیون موجود فقط برای همین شاخه مجاز است.
+- یک فرمان Replay تخصصی و read-only برای انتخاب پروفایل و سناریوهای پذیرش همین مدل مجاز است؛ ساخت یک Test Framework عمومی، mock/fake Collector یا موتور موازی مجاز نیست.
+- اجرای عادی Replay فقط گزارش می‌سازد. تغییر \`level_profiles\` نیازمند اجرای صریح \`--apply\` است و فقط پس از عبور از معیارهای انتخاب و Holdout انجام می‌شود.
+- هرگونه انتشار Active Baseline، تغییر Active Pointer، تغییر Core Rules/Evaluation یا اثرگذاری بر تصمیم عملیاتی همچنان خارج از این مجوز است.
+- Adaptive Conformal و correction ساعت‌محور Level تا زمان اثبات نیاز از طریق Replay اضافه نمی‌شوند.
+- مجوز فوق فقط به \`newbaseline-v3.2\` و توسعه Formula V4 محدود است؛ به \`main\` یا سایر شاخه‌ها تعمیم ندارد.
+
 ### استثنای محدود و مجاز مالک محصول — شاخه new-baseline-3
 
 درخواست صریح مالک محصول در 2026-11-27 برای توسعه موتور فرمول‌محور جدید، مجوز محدود تغییرات در شاخه `new-baseline-3` است. این شاخه مسیر مستقل الگوریتمی دارد و اسناد اجرایی آن در `docs-new/ANOMALY_ENGINE_IMPLEMENTATION_TARGET.md` و `docs-new/BASELINE_V3_STEPWISE_ROADMAP.md` تعریف شده‌اند.
