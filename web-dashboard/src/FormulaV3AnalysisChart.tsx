@@ -538,7 +538,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     expected: chartRows.map(({ point, time }) => ({ time, value: point.expected as number })),
     observed: chartRows.filter((row) => finite(row.actual))
       .map((row) => ({ time: row.time, value: row.actual as number })),
-    z: chartRows.filter((row) => finite(row.point.s95)).map(({ point, time }) => ({
+    score: chartRows.filter((row) => finite(row.point.s95)).map(({ point, time }) => ({
       time,
       value: Math.max(-8, Math.min(8, point.s95 as number)),
     })),
@@ -672,7 +672,18 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       lastValueVisible: true,
       priceLineVisible: false,
       crosshairMarkerVisible: true,
-      title: "Z-Score",
+      title: "Normalized 95% Band Score",
+      autoscaleInfoProvider: (original) => {
+        const info = original();
+        if (!info) return { priceRange: { minValue: -1.6, maxValue: 1.6 } };
+        return {
+          ...info,
+          priceRange: {
+            minValue: Math.min(info.priceRange.minValue, -1.6),
+            maxValue: Math.max(info.priceRange.maxValue, 1.6),
+          },
+        };
+      },
     });
     const upperGuide = zChart.addSeries(LineSeries, {
       color: "#d97706",
@@ -769,9 +780,9 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       const point = dataByTimeRef.current.get(Number(param.time));
       if (!point) return;
       setSelectedPoint(point);
-      if (finite(point.z)) {
+      if (finite(point.s95)) {
         crosshairSync = true;
-        zChart.setCrosshairPosition(Math.max(-8, Math.min(8, point.z)), param.time as UTCTimestamp, z);
+        zChart.setCrosshairPosition(Math.max(-8, Math.min(8, point.s95)), param.time as UTCTimestamp, z);
         crosshairSync = false;
       } else {
         zChart.clearCrosshairPosition();
@@ -843,18 +854,18 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     expected.setData(chartInput.expected);
     observed.setData(chartInput.observed);
     band.setData(chartInput.bands);
-    z.setData(chartInput.z);
+    z.setData(chartInput.score);
 
     const guideData = chartInput.firstTime !== null && chartInput.lastTime !== null
       ? chartInput.firstTime === chartInput.lastTime
-        ? [{ time: chartInput.firstTime, value: 3 }]
+        ? [{ time: chartInput.firstTime, value: 1.5 }]
         : [
-            { time: chartInput.firstTime, value: 3 },
-            { time: chartInput.lastTime, value: 3 },
+            { time: chartInput.firstTime, value: 1.5 },
+            { time: chartInput.lastTime, value: 1.5 },
           ]
       : [];
     zUpper.setData(guideData);
-    zLower.setData(guideData.map((item) => ({ time: item.time, value: -3 })));
+    zLower.setData(guideData.map((item) => ({ time: item.time, value: -1.5 })));
     zZero.setData(guideData.map((item) => ({ time: item.time, value: 0 })));
     zM50Upper.setData(chartInput.zM50Upper);
     zM50Lower.setData(chartInput.zM50Lower);
@@ -1102,7 +1113,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   };
 
   const modelRows = points.length;
-  const historyDays = typeof diagnostics.history_context_days === "number" ? Number(diagnostics.history_context_days) : 84;
+  const historyDays = typeof diagnostics.history_context_days === "number" ? Number(diagnostics.history_context_days) : 100;
   const historyRows = typeof diagnostics.historical_context_rows === "number"
     ? Number(diagnostics.historical_context_rows)
     : typeof diagnostics.rows_input === "number" ? Number(diagnostics.rows_input) : null;
