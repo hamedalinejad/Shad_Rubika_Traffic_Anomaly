@@ -587,7 +587,7 @@ def main() -> None:
 
         selected_at = str(current.get("selected_at_utc") or "").strip()
         change_blocked = False
-        if selected_at and selected is not None and decision == "SELECT_NEW_PROFILE":
+        if selected_at and selected is not None and decision in {"SELECT_NEW_PROFILE", "SELECT_PROFILE_NO_READY_CURRENT_CONTROL"}:
             try:
                 previous_change = datetime.fromisoformat(selected_at.replace("Z", "+00:00"))
                 age_days = (datetime.now(timezone.utc) - previous_change).total_seconds() / 86_400
@@ -638,10 +638,10 @@ def main() -> None:
 
             profile_to_store = {
                 **chosen_profile,
-                "selection_status": "auto_replay" if decision == "SELECT_NEW_PROFILE" else str(current.get("selection_status") or "replay_evaluated_current"),
+                "selection_status": "auto_replay" if decision in {"SELECT_NEW_PROFILE", "SELECT_PROFILE_NO_READY_CURRENT_CONTROL"} else str(current.get("selection_status") or "replay_evaluated_current"),
                 "selected_at_utc": (
                     datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-                    if decision == "SELECT_NEW_PROFILE" else selected_at or None
+                    if decision in {"SELECT_NEW_PROFILE", "SELECT_PROFILE_NO_READY_CURRENT_CONTROL"} else selected_at or None
                 ),
                 "validation_score": {
                     "selection_score_28d": chosen["selection_28d"]["score"],
@@ -650,7 +650,7 @@ def main() -> None:
                     "holdout_guardrail_passed": holdout_guardrail,
                 },
             }
-            if args.apply and decision == "SELECT_NEW_PROFILE":
+            if args.apply and decision in {"SELECT_NEW_PROFILE", "SELECT_PROFILE_NO_READY_CURRENT_CONTROL"}:
                 profiles_to_apply[series_id] = profile_to_store
 
             report["series"][series_id] = {
