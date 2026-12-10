@@ -91,7 +91,22 @@ raw_collector/
 `collection_manifest.json` records the requested interval, exact run timestamps, timezone, source/configuration details, every selected query and its hash, per-panel status, row count, actual first/last data timestamps, output paths, SHA-256 checksums, durations, and errors. It is updated atomically throughout the run. `progress.json` is a compact live status snapshot. For remote access, authentication is handled centrally by the Dashboard server; the History Collector page does not expose or store a separate API-token field. The server still validates the configured token and HTTPS Origin.
 
 
-## Baseline Studio — Formula v3
+## Baseline Studio — Formula V4 (branch \`newbaseline-v3.2\`)
+
+نسخه V4 در شاخه مستقل \`newbaseline-v3.2\` پیاده‌سازی شده و بخش تاریخی Formula V3 در ادامه این README فقط برای ثبت رفتار نسخه قبلی باقی می‌ماند. مرجع معتبر این نسخه:
+
+- [مرجع فنی Formula V4](docs-new/FORMULA_V4_TECHNICAL_REFERENCE.md)
+- [اسکریپت Replay و انتخاب پروفایل Level](scripts/replay_formula_v4.py)
+
+معماری V4 سه مرجع مستقل دارد: Seasonal Reference شش‌هفته‌ای، Adaptive Expected با Level مقاوم و کنترل‌شده، و Seasonal Calibration سلسله‌مراتبی. ReferenceSigma دیگر کف ۰٫۰۷ ندارد و در تعیین باندها مصرف نمی‌شود. باندهای نامتقارن ۵۰/۸۰/۹۵ از خطاهای واقعی پیش‌بینی در فضای log1p ساخته می‌شوند و پایین نمودار Normalized 95% Band Score (S95) است، نه Z-Score.
+
+پروفایل‌های فعلی Traffic و Sessions فقط مقادیر انتقال‌یافته از کنترل‌های V3 هستند و عمداً \`pending_replay\` محسوب می‌شوند. پیش از تغییر آن‌ها باید Replay واقعی ۲۸روزه و Holdout هفت‌روزه روی SQLite Collector V4 اجرا شود. اجرای عادی Replay فقط گزارش می‌سازد؛ ذخیره پروفایل تنها با \`--apply\` و پس از بررسی گزارش انجام می‌شود.
+
+Formula V4 همچنان Preview/Shadow-only است و هیچ Active Baseline، Active Pointer، Core Rule یا داده خام Collector را تغییر نمی‌دهد. پذیرش نهایی نیازمند اجرای Replay روی داده واقعی، تأیید CI/Production Build و بررسی UI در محیط Preview است.
+
+### Formula V3 — تاریخچه نسخه قبلی
+
+
 
 در شاخه `new-baseline-3`، Baseline Studio از موتور causal فرمولی جدید استفاده می‌کند. روش‌های قبلی و Baseline v2 در مسیر محاسباتی این شاخه استفاده نمی‌شوند و توسعه مستقل آن‌ها در شاخه `new-baseline` انجام می‌شود.
 
@@ -132,7 +147,8 @@ Baseline Studio از Prepared History موجود استفاده می‌کند و
 - [قوانین و اهداف قطعی پروژه](docs-new/PROJECT_RULES.md)
 - [هدف معماری موتور نسل بعد](docs-new/ANOMALY_ENGINE_IMPLEMENTATION_TARGET.md)
 - [نقشه راه مرحله‌ای Baseline v3 و پروتکل Deploy سرور](docs-new/BASELINE_V3_STEPWISE_ROADMAP.md)
-- [مرجع فنی Formula V3.1، اصلاح Level و مسیر Collector V4 تا داشبورد](docs-new/FORMULA_V3_1_TECHNICAL_REFERENCE.md)
+- [مرجع فنی تاریخی Formula V3.1](docs-new/FORMULA_V3_1_TECHNICAL_REFERENCE.md)
+- [مرجع فنی Formula V4 و قرارداد پذیرش](docs-new/FORMULA_V4_TECHNICAL_REFERENCE.md)
 
 ## پیکربندی
 
