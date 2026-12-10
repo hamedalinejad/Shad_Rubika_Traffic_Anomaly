@@ -122,6 +122,7 @@ The independent Seasonal Reference break is also retained as anomaly evidence. T
 Initial persistence policy:
 - Warning: three consecutive samples with anomaly evidence.
 - Critical: ten consecutive samples with anomaly evidence, or more than 1.5 one-sided 95% widths for three consecutive samples.
+- Replay acceptance checks that persistent ±30% shifts reach Warning within four minutes and Critical within eighteen minutes; ramp scenarios must reach Warning within their evidence-delay allowance.
 - Direction and elapsed duration are derived from actual timestamps. At a two-minute cadence, three consecutive samples span four minutes from first to third, and ten span eighteen minutes.
 - A timestamp gap resets persistence. A direction reversal starts a new excursion.
 
@@ -194,7 +195,7 @@ After reviewing the JSON report, a passing profile can be persisted with an expl
 python scripts/replay_formula_v4.py --apply
 \`\`\`
 
-The apply path is fail-closed: in addition to the 28-day selection and seven-day holdout, the chosen profile must pass both persistent-shift directions (including independent Seasonal Reference preservation, Level absorption and recovery), both sudden spikes, both ramps, flatline, data-gap, duplicate, timestamp-shift and stale-feed-policy checks. A failed scenario changes the decision to BLOCKED_STRESS_GUARDRAIL and prevents profile persistence. The apply path creates a backup of \`config/baseline.json\` before atomically updating only the selected \`level_profiles\`. It does not edit raw telemetry, artifacts, the live Shadow cache, the active Baseline pointer, or Core.
+The apply path is fail-closed: in addition to the 28-day selection and seven-day holdout, the chosen profile must pass both persistent-shift directions (including independent Seasonal Reference preservation, Level absorption and recovery), both sudden spikes, both ramps, flatline, data-gap, duplicate, timestamp-shift and stale-feed-policy checks. A failed scenario changes the decision to BLOCKED_STRESS_GUARDRAIL and prevents profile persistence. Persistent shifts must also meet the Warning/Critical timestamp limits defined above; isolated single-point spikes are expected to be visible in S95 without creating a persistence alert. The apply path creates a backup of \`config/baseline.json\` before atomically updating only the selected \`level_profiles\`. It does not edit raw telemetry, artifacts, the live Shadow cache, the active Baseline pointer, or Core.
 
 The previous Sessions drift script is retained as a small compatibility entry point to the shared V4 Replay command.
 

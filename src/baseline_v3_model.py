@@ -673,7 +673,12 @@ def build_formula_v3_walk_forward(
             current_start_ms = 0
             current_direction = "NONE"
             continue
-        point_direction = "UP" if residual[index] >= 0 else "DOWN"
+        direction_signal = (
+            forecast_error[index]
+            if outside_95[index] and np.isfinite(forecast_error[index])
+            else residual[index]
+        )
+        point_direction = "UP" if direction_signal >= 0 else "DOWN"
         if current_streak > 0 and point_direction != current_direction:
             # A direction reversal is a new excursion, not a continuation of
             # the previous warning/critical persistence streak.

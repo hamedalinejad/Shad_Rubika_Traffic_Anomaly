@@ -448,11 +448,17 @@ def evaluate_replay_guardrails(
     for scenario in ("persistent_up_30", "persistent_down_30"):
         result = (stress_report.get(scenario) or {}).get(profile_key) or {}
         absorption = finite(result.get("level_absorption_ratio_at_event_end"))
+        warning_delay = finite(result.get("first_warning_delay_ms"))
+        critical_delay = finite(result.get("first_critical_delay_ms"))
         checks[scenario] = bool(
             result.get("detected") is True
             and result.get("seasonal_reference_preserved") is True
             and absorption is not None
             and absorption >= 0.25
+            and warning_delay is not None
+            and warning_delay <= 4 * 60_000
+            and critical_delay is not None
+            and critical_delay <= 18 * 60_000
             and result.get("recovery_delay_ms") is not None
         )
 
@@ -464,10 +470,13 @@ def evaluate_replay_guardrails(
     ):
         result = stress_report.get(scenario) or {}
         delay = finite(result.get("first_evidence_delay_ms"))
+        warning_delay = finite(result.get("first_warning_delay_ms"))
         checks[scenario] = bool(
             result.get("detected") is True
             and delay is not None
             and delay <= maximum_delay_ms
+            and warning_delay is not None
+            and warning_delay <= maximum_delay_ms + 4 * 60_000
             and result.get("recovery_delay_ms") is not None
         )
 
