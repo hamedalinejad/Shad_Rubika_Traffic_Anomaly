@@ -93,9 +93,12 @@
 .formula-v3-z-legend{display:flex;align-items:center;gap:7px 14px;flex-wrap:wrap;padding:0 2px 3px;color:var(--muted);font-size:8px;}
 .formula-v3-z-legend span{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;}
 .formula-v3-z-legend i{display:inline-block;width:17px;height:0;border-top:2px solid currentColor;}
-.formula-v3-z-legend i.z-m50{color:#0d9488;border-top-style:dotted;}
-.formula-v3-z-legend i.z-m80{color:#3b82f6;border-top-style:dashed;}
+.formula-v3-z-legend i.score-band-edge{color:#0d9488;border-top-style:dotted;}
+.formula-v3-z-legend i.score-critical-edge{color:#3b82f6;border-top-style:dashed;}
 .formula-v3-z-legend i.z-guardrail{color:#d97706;border-top-style:dashed;}
 .formula-v3-z-legend i.z-center{color:#64748b;border-top-style:solid;}
 
 .formula-v3-chart-legend i.band95{height:9px;width:13px;border:1px solid #64748b;background:#64748b22;border-radius:2px;}
+
+.formula-v3-z-legend i.score-band-edge{color:#0d9488;border-top-style:dotted;}
+.formula-v3-z-legend i.score-critical-edge{color:#d97706;border-top-style:dashed;}
