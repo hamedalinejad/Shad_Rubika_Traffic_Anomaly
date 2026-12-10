@@ -550,29 +550,40 @@ def main() -> None:
         improvement = None
         holdout_guardrail = False
 
-        if best is not None and current_result is not None:
-            current_score = current_result["selection_28d"]["score"]
-            best_score = best["selection_28d"]["score"]
-            improvement = (
-                (current_score - best_score) / max(abs(current_score), 1e-9)
-            )
-            current_holdout = current_result["holdout_7d"]
+        if best is not None:
             best_holdout = best["holdout_7d"]
-            holdout_guardrail = (
-                best_holdout["wape_pct"] is not None
-                and current_holdout["wape_pct"] is not None
-                and best_holdout["wape_pct"] <= current_holdout["wape_pct"] * 1.20 + 0.5
-                and best_holdout["coverage_95_pct"] is not None
-                and current_holdout["coverage_95_pct"] is not None
-                and best_holdout["coverage_95_pct"] >= current_holdout["coverage_95_pct"] - 5.0
-            )
-            if abs(best["window_hours"] - current_window) < 1e-9:
-                decision = "KEEP_CURRENT_PROFILE"
-            elif improvement is not None and improvement >= HYSTERESIS and holdout_guardrail:
-                selected = best
-                decision = "SELECT_NEW_PROFILE"
+            if current_result is None or current_result["selection_28d"]["score"] is None:
+                holdout_guardrail = (
+                    best_holdout["wape_pct"] is not None
+                    and best_holdout["coverage_95_pct"] is not None
+                    and best_holdout["ready_points"] >= 50
+                )
+                improvement = None
+                if holdout_guardrail:
+                    selected = best
+                    decision = "SELECT_PROFILE_NO_READY_CURRENT_CONTROL"
             else:
-                decision = "KEEP_CURRENT_PROFILE_HYSTERESIS_OR_HOLDOUT"
+                current_score = current_result["selection_28d"]["score"]
+                best_score = best["selection_28d"]["score"]
+                improvement = (
+                    (current_score - best_score) / max(abs(current_score), 1e-9)
+                )
+                current_holdout = current_result["holdout_7d"]
+                holdout_guardrail = (
+                    best_holdout["wape_pct"] is not None
+                    and current_holdout["wape_pct"] is not None
+                    and best_holdout["wape_pct"] <= current_holdout["wape_pct"] * 1.20 + 0.5
+                    and best_holdout["coverage_95_pct"] is not None
+                    and current_holdout["coverage_95_pct"] is not None
+                    and best_holdout["coverage_95_pct"] >= current_holdout["coverage_95_pct"] - 5.0
+                )
+                if abs(best["window_hours"] - current_window) < 1e-9:
+                    decision = "KEEP_CURRENT_PROFILE"
+                elif improvement is not None and improvement >= HYSTERESIS and holdout_guardrail:
+                    selected = best
+                    decision = "SELECT_NEW_PROFILE"
+                else:
+                    decision = "KEEP_CURRENT_PROFILE_HYSTERESIS_OR_HOLDOUT"
 
         selected_at = str(current.get("selected_at_utc") or "").strip()
         change_blocked = False
