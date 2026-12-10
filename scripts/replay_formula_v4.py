@@ -510,11 +510,13 @@ def evaluate_data_quality_scenarios(
     # Five-hour source gap: the resumed point must not inherit the old
     # six-hour Sessions Level sample count or stale READY status.
     gap_start = max(1, len(gap) - 600)
-    gap_slots = min(150, max(0, len(gap) - gap_start - 1))
-    if gap_slots <= 0:
+    gap_intervals = min(150, max(1, len(gap) - gap_start - 1))
+    if gap_intervals < 2:
         raise ValueError("Replay needs enough trailing data to inject a five-hour gap.")
-    resume_index = gap_start + gap_slots
+    resume_index = gap_start + gap_intervals
     resume_timestamp = int(timestamps[resume_index])
+    gap_duration_ms = resume_timestamp - int(timestamps[gap_start - 1])
+    removed_gap_rows = max(0, gap_intervals - 1)
     gap = gap.drop(gap.index[gap_start:resume_index]).reset_index(drop=True)
     gap_model, _ = build_profile(
         gap, formula_config, series_id,
@@ -618,7 +620,8 @@ def evaluate_data_quality_scenarios(
         },
         "data_gap_5h": {
             "detected": gap_detected,
-            "source_rows_removed": int(gap_slots),
+            "source_rows_removed": int(removed_gap_rows),
+            "gap_duration_ms": int(gap_duration_ms),
             "first_resumed_timestamp_ms": resume_timestamp,
             "first_resumed_level_samples": gap_level_samples,
             "first_resumed_level_staleness_ms": gap_level_staleness_ms,
