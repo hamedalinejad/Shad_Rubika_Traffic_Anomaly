@@ -673,6 +673,34 @@ def build_formula_v3_walk_forward(
         elif current_streak >= alert_warning_streak:
             anomaly_status[index] = "WARNING"
 
+    # Feed-integrity signals stay separate from value anomaly severity.
+    # A missing interval is not a zero; a one-hour exact flatline is explicitly
+    # visible and reduces confidence without being misreported as a traffic drop.
+    data_quality_status = np.full(n, "OK", dtype=object)
+    timestamp_gap_ms = np.zeros(n, dtype=np.int64)
+    flatline_duration_ms = np.zeros(n, dtype=np.int64)
+    flatline_start_ms = int(timestamps[0]) if n else 0
+    flatline_transitions = 0
+    for index in range(1, n):
+        elapsed = int(timestamps[index] - timestamps[index - 1])
+        if elapsed > int(GRID_INTERVAL_MS * 1.5):
+            data_quality_status[index] = "DATA_GAP"
+            timestamp_gap_ms[index] = elapsed - GRID_INTERVAL_MS
+            flatline_transitions = 0
+            flatline_start_ms = int(timestamps[index])
+            continue
+        if y_raw[index] == y_raw[index - 1]:
+            if flatline_transitions == 0:
+                flatline_start_ms = int(timestamps[index - 1])
+            flatline_transitions += 1
+            duration = int(timestamps[index]) - flatline_start_ms
+            flatline_duration_ms[index] = max(0, duration)
+            if duration >= 60 * 60 * 1000:
+                data_quality_status[index] = "FLATLINE"
+        else:
+            flatline_transitions = 0
+            flatline_start_ms = int(timestamps[index])
+
     observed_6h = pd.Series(
         np.ones(n, dtype=np.float64), index=utc_index
     ).rolling(
@@ -680,6 +708,10 @@ def build_formula_v3_walk_forward(
     ).sum().to_numpy(dtype=np.float64)
     data_quality_score = np.minimum(1.0, observed_6h / 180.0) * np.minimum(
         1.0, reference_count.astype(np.float64) / 42.0
+    )
+    data_quality_score *= np.where(
+        data_quality_status == "OK", 1.0,
+        np.where(data_quality_status == "DATA_GAP", 0.65, 0.40),
     )
     calibration_quality_score = np.minimum(
         1.0, calibration_effective_n / 60.0
@@ -773,6 +805,9 @@ def build_formula_v3_walk_forward(
         "upper_95": upper95,
         "anomaly_status": anomaly_status,
         "anomaly_direction": anomaly_direction,
+        "data_quality_status": data_quality_status,
+        "timestamp_gap_ms": timestamp_gap_ms,
+        "flatline_duration_ms": flatline_duration_ms,
         "excursion_count": excursion_count,
         "excursion_duration_ms": excursion_duration_ms,
         "warning_start_ms": warning_start_ms,
@@ -838,6 +873,8 @@ def build_formula_v3_walk_forward(
         "rows_confidence_high": int(np.count_nonzero(confidence == "HIGH")),
         "rows_confidence_medium": int(np.count_nonzero(confidence == "MEDIUM")),
         "rows_confidence_low": int(np.count_nonzero(confidence == "LOW")),
+        "rows_data_gap": int(np.count_nonzero(data_quality_status == "DATA_GAP")),
+        "rows_flatline": int(np.count_nonzero(data_quality_status == "FLATLINE")),
         "series_override_applied": False,
         "level_profile_auto_selected": level_profile_source == "auto_replay",
         "minimum_calibration_samples": calibration_min_global_samples,
@@ -894,6 +931,7 @@ def build_formula_v3_walk_forward(
             "components": ["data_quality", "calibration_quality", "band_efficiency", "model_stability"],
             "high_requires_effective_n": 60,
             "high_requires_data_quality": 0.95,
+            "feed_integrity_penalties": {"DATA_GAP": 0.65, "FLATLINE": 0.40},
         },
         "effective_level_parameters": diagnostics["effective_level_parameters"],
         "diagnostics": diagnostics,
