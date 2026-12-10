@@ -75,6 +75,8 @@ type ModelPoint = {
   reference_count?: number | null;
   reference_week_count?: number | null;
   level_sample_count?: number | null;
+  last_level_update_timestamp_ms?: number | null;
+  level_staleness_ms?: number | null;
   calibration_sample_count?: number | null;
   calibration_primary_count?: number | null;
   calibration_secondary_count?: number | null;
@@ -156,6 +158,20 @@ function formatMetric(value: number | null | undefined, unit?: string): string {
 }
 function formatPercent(value: number | null): string {
   return value === null || !Number.isFinite(value) ? "—" : value.toFixed(1) + "%";
+}
+function nonNegativeAutoscaleInfo(
+  original: () => AutoscaleInfo | null,
+): AutoscaleInfo | null {
+  const info = original();
+  if (!info?.priceRange) return info;
+  return {
+    ...info,
+    priceRange: {
+      ...info.priceRange,
+      minValue: 0,
+      maxValue: Math.max(0, info.priceRange.maxValue),
+    },
+  };
 }
 function formatTime(timestamp: number): string {
   if (!Number.isFinite(timestamp)) return "—";
@@ -635,7 +651,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       },
       rightPriceScale: {
         borderColor: "rgba(148, 163, 184, 0.25)",
-        scaleMargins: { top: 0.12, bottom: 0.12 },
+        scaleMargins: { top: 0.12, bottom: 0 },
       },
       timeScale: {
         borderColor: "rgba(148, 163, 184, 0.25)",
@@ -671,6 +687,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       priceLineVisible: false,
       crosshairMarkerVisible: true,
       priceFormat: { type: "custom", minMove: 0.000001, formatter: (price: number) => formatMetric(price, series.unit) },
+      autoscaleInfoProvider: nonNegativeAutoscaleInfo,
       title: "Expected",
     });
     const observed = main.addSeries(LineSeries, {
@@ -680,6 +697,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       priceLineVisible: true,
       crosshairMarkerVisible: true,
       priceFormat: { type: "custom", minMove: 0.000001, formatter: (price: number) => formatMetric(price, series.unit) },
+      autoscaleInfoProvider: nonNegativeAutoscaleInfo,
       title: "Observed",
     });
     const z = zChart.addSeries(LineSeries, {
@@ -1284,7 +1302,9 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <div><span>LEVEL RATE-LIMITED SHARE · 24H</span><strong>{finite(selected?.level_rate_limited_fraction_24h) ? (selected.level_rate_limited_fraction_24h * 100).toFixed(1) + "%" : "—"}</strong></div>
         <div><span>ERROR QUANTILES · LOG1P</span><strong>{formatNumber(selected?.calibration_q025)} / {formatNumber(selected?.calibration_q10)} / {formatNumber(selected?.calibration_q25)} · {formatNumber(selected?.calibration_q75)} / {formatNumber(selected?.calibration_q90)} / {formatNumber(selected?.calibration_q975)}</strong></div>
         <div><span>REFERENCES / WEEKS</span><strong>{selected?.reference_count ?? "—"}/42 · {selected?.reference_week_count ?? "—"}/6</strong></div>
-        <div><span>LEVEL SAMPLES</span><strong>{selected?.level_sample_count ?? "—"}</strong></div>
+        <div><span>LEVEL SAMPLES · CURRENT WINDOW</span><strong>{selected?.level_sample_count ?? "—"}</strong></div>
+        <div><span>LEVEL LAST UPDATE</span><strong>{finite(selected?.last_level_update_timestamp_ms) ? formatTime(selected.last_level_update_timestamp_ms) : "NO VALID UPDATE"}</strong></div>
+        <div><span>LEVEL STALENESS</span><strong>{finite(selected?.level_staleness_ms) ? formatDurationHours(selected.level_staleness_ms / 3_600_000) : "NO VALID LEVEL"}</strong></div>
         <div><span>LAST-WEEK ACTUAL</span><strong>{formatMetric(selected?.benchmark_last_week, series.unit)}</strong></div>
       </section>
 
@@ -1296,8 +1316,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
               <b>{matched.length.toLocaleString("en-US")} samples</b>
             </div>
             <div className="formula-v3-validation-grid">
-              <div><span>MAE · ACTUAL UNITS</span><strong>{formatNumber(mae)}</strong></div>
-              <div><span>RMSE · ACTUAL UNITS</span><strong>{formatNumber(rmse)}</strong></div>
+              <div><span>MAE · ACTUAL UNITS</span><strong>{formatMetric(mae, series.unit)}</strong></div>
+              <div><span>RMSE · ACTUAL UNITS</span><strong>{formatMetric(rmse, series.unit)}</strong></div>
               <div><span>WAPE · RELATIVE ERROR</span><strong>{formatPercent(wape)}</strong></div>
               <div><span>VS LAST WEEK · ERROR CHANGE</span><strong>{formatPercent(benchmarkImprovement)}</strong><small>{benchmarkSamples.toLocaleString("en-US")} paired samples · Formula WAPE {formatPercent(formulaBenchmarkWape)} vs prior-week WAPE {formatPercent(benchmarkWape)}</small></div>
               <div><span>BIAS · EXPECTED − ACTUAL</span><strong>{formatPercent(bias)}</strong></div>
@@ -1356,7 +1376,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
           <span>Offline READY: <b>{Number(offlineBuild.ready_slots || 0).toLocaleString("en-US")}/{offlineBuild.observed_slots.toLocaleString("en-US")}</b></span>
         )}
         {typeof diagnostics.reference_count_median === "number" && <span>Reference median: <b>{Number(diagnostics.reference_count_median).toFixed(1)}/42</b></span>}
-        {typeof diagnostics.level_sample_count_median === "number" && <span>Level median: <b>{Number(diagnostics.level_sample_count_median).toFixed(1)}</b></span>}
+        {typeof diagnostics.level_sample_count_current_median === "number" && <span>Current Level samples median: <b>{Number(diagnostics.level_sample_count_current_median).toFixed(1)}</b></span>}
+        {typeof diagnostics.level_staleness_ms_max === "number" && <span>Max Level staleness: <b>{formatDurationHours(Number(diagnostics.level_staleness_ms_max) / 3_600_000)}</b></span>}
         {typeof diagnostics.calibration_sample_count_median === "number" && <span>Calibration median: <b>{Number(diagnostics.calibration_sample_count_median).toFixed(1)}</b></span>}
         {typeof diagnostics.reference_compute_seconds === "number" && <span>Reference compute: <b>{Number(diagnostics.reference_compute_seconds).toFixed(2)}s</b></span>}
         {useHistoricalArtifact && series.formula_v3_historical_run_id && <span>Saved run: <b>{series.formula_v3_historical_run_id}</b></span>}
@@ -1368,7 +1389,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <span>2 · ReferenceSigma = 1.4826 × MAD of those references; it describes seasonal dispersion and does not size the prediction bands.</span>
         <span>3 · Adaptive Expected = Seasonal Base + causal winsorized Level. AdaptationScale comes from detrended residual variation; Level has absolute and per-sample rate limits.</span>
         <span>4 · Seasonal Calibration uses signed log1p forecast errors: same weekday/30-minute bin over 56 days, same time bin over 14 days, then global 14-day fallback. Quantiles are strictly past-only.</span>
-        <span>5 · READY requires sufficient reference evidence, qualified Level history, finite 50/80/95 empirical intervals, and block-adjusted calibration evidence. Missing samples are never filled.</span>
+        <span>5 · READY requires sufficient reference evidence, enough samples in the current Level window, a fresh Level update, finite 50/80/95 empirical intervals, and block-adjusted calibration evidence. Missing samples are never filled.</span>
       </div>
       <small className="formula-v3-analysis-foot">S95 is a normalized empirical 95% band score, not a Z-score. The score uses the matching upper or lower tail width. Warning/Critical persistence is measured from actual timestamps; thresholds remain replay-calibratable and are not mathematical coverage guarantees.</small>
 
