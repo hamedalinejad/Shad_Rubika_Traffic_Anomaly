@@ -404,13 +404,22 @@ def evaluate_anomaly_scenario(
     if not event_indices.size:
         raise RuntimeError(f"Synthetic event window is absent from replay output: {event}")
 
-    def first_timestamp(mask: np.ndarray) -> int | None:
-        positions = np.flatnonzero(mask & event_mask)
+    def first_timestamp(
+        mask: np.ndarray,
+        include_post_event: bool = False,
+    ) -> int | None:
+        eligible = (
+            timestamps >= event_start if include_post_event else event_mask
+        )
+        positions = np.flatnonzero(mask & eligible)
         return int(timestamps[positions[0]]) if positions.size else None
 
+    # Evidence is measured inside the injected event. Persistence alerts are
+    # tracked from injection onward because a single spike can cause a delayed
+    # warning even after its one-point event window has ended.
     first = first_timestamp(induced_evidence)
-    first_warning = first_timestamp(induced_warning)
-    first_critical = first_timestamp(induced_critical)
+    first_warning = first_timestamp(induced_warning, include_post_event=True)
+    first_critical = first_timestamp(induced_critical, include_post_event=True)
 
     event_frame = model.iloc[event_indices]
     baseline_event = baseline.iloc[event_indices]
@@ -452,7 +461,10 @@ def evaluate_anomaly_scenario(
             break
         if np.any(np.diff(timestamps[positions]) > GRID_MS * 1.5):
             continue
-        if not bool(induced_evidence[positions].any()):
+        if (
+            not bool(induced_evidence[positions].any())
+            and not bool(induced_alert[positions].any())
+        ):
             recovery_ms = int(timestamps[positions[-1]]) - event_end
             break
 
