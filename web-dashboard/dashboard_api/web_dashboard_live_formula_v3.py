@@ -77,7 +77,7 @@ def _safe_point(row: Any) -> dict[str, Any]:
     result: dict[str, Any] = {}
     string_keys = {
         "status", "anomaly_status", "anomaly_direction",
-        "calibration_source", "confidence",
+        "calibration_source", "confidence", "data_quality_status",
     }
     boolean_keys = {"level_winsorized", "seasonal_reference_break"}
     integer_keys = {
@@ -102,6 +102,7 @@ def _safe_point(row: Any) -> dict[str, Any]:
         "band_efficiency_score", "model_stability_score",
         "benchmark_last_week", "status", "anomaly_status",
         "anomaly_direction", "calibration_source", "confidence",
+        "data_quality_status", "timestamp_gap_ms", "flatline_duration_ms",
         "level_winsorized", "seasonal_reference_break",
     )
     for key in point_keys:
