@@ -148,6 +148,10 @@ class FormulaV4ReplayTests(unittest.TestCase):
         self.assertEqual(metrics["coverage_95_2h_median_pct"], 100.0)
         self.assertGreater(metrics["baseline_warning_time_pct"], 0.0)
         self.assertGreater(metrics["baseline_critical_time_pct"], 0.0)
+        self.assertEqual(metrics["minimum_points_per_2h_window"], 50)
+
+        sparse = replay.calculate_metrics(frame.iloc[:20].copy())
+        self.assertEqual(sparse["coverage_95_2h_windows"], 0)
 
     def test_counterfactual_does_not_attribute_natural_post_event_warning(self):
         start = 1_700_000_000_000
