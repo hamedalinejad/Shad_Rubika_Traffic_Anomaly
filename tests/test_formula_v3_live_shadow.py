@@ -349,13 +349,19 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
         anchor = {
             "timestamp_ms": live_timestamp - 60 * grid_ms,
             "level": 0.08,
-            "m50": 0.5,
-            "m80": 1.1,
+            "q025": -0.10,
+            "q10": -0.05,
+            "q25": -0.02,
+            "q75": 0.02,
+            "q90": 0.05,
+            "q975": 0.10,
+            "calibration_effective_n": 64,
+            "calibration_source": "weekday_time_56d",
             "level_sample_count": 700,
             "calibration_sample_count": 9800,
         }
         points, metadata = _build_frozen_reference_points(
-            [live_timestamp], artifact_rows, [], {"sigma_floor": 0.07}, anchor
+            [live_timestamp], artifact_rows, [], {}, anchor
         )
         self.assertEqual(metadata["status"], "live_value_missing")
         self.assertEqual(metadata["live_matched_points"], 0)
@@ -383,9 +389,20 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
             point = {
                 "timestamp_ms": timestamp,
                 "status": "READY",
-                "m50": 0.62,
-                "m80": 1.18,
-                "abs_z": 0.91,
+                "lower_95": 98.0,
+                "upper_95": 122.0,
+                "s95": 0.91,
+                "calibration_q025": -0.10,
+                "calibration_q10": -0.06,
+                "calibration_q25": -0.02,
+                "calibration_q75": 0.02,
+                "calibration_q90": 0.06,
+                "calibration_q975": 0.10,
+                "calibration_effective_n": 64,
+                "calibration_source": "weekday_time_56d",
+                "confidence": "MEDIUM",
+                "anomaly_status": "NONE",
+                "anomaly_direction": "NONE",
                 "reference_count": 42,
                 "reference_week_count": 6,
                 "level_sample_count": 700,
@@ -415,9 +432,10 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
 
             self.assertIsNotNone(cached)
             cached_points, cached_diagnostics = cached
-            self.assertEqual(cached_points[0]["m50"], 0.62)
-            self.assertEqual(cached_points[0]["m80"], 1.18)
-            self.assertEqual(cached_points[0]["abs_z"], 0.91)
+            self.assertEqual(cached_points[0]["s95"], 0.91)
+            self.assertEqual(cached_points[0]["calibration_q025"], -0.10)
+            self.assertEqual(cached_points[0]["calibration_q975"], 0.10)
+            self.assertEqual(cached_points[0]["confidence"], "MEDIUM")
             self.assertEqual(cached_diagnostics["rows_input"], 60_383)
             self.assertEqual(cached_diagnostics["reference_count_median"], 41.5)
 
@@ -436,17 +454,35 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
             "upper_50": 130.0,
             "lower_80": 100.0,
             "upper_80": 140.0,
-            "z": 0.75,
-            "abs_z": 0.75,
+            "lower_95": 95.0,
+            "upper_95": 150.0,
+            "s95": -1.2,
             "base": 4.0,
             "level": 0.1,
             "sigma": 0.07,
+            "reference_sigma": 0.07,
+            "adaptation_scale": 0.025,
             "residual": 0.12,
             "clean_residual": 0.1,
+            "forecast_error": -0.08,
             "expected_log1p": 4.1,
             "value_log1p": 4.15,
-            "m50": 0.55,
-            "m80": 1.12,
+            "calibration_q025": -0.10,
+            "calibration_q10": -0.06,
+            "calibration_q25": -0.02,
+            "calibration_q75": 0.02,
+            "calibration_q90": 0.06,
+            "calibration_q975": 0.10,
+            "calibration_effective_n": 64,
+            "calibration_source": "weekday_time_56d",
+            "confidence_score": 0.72,
+            "confidence": "MEDIUM",
+            "anomaly_status": "WARNING",
+            "anomaly_direction": "DOWN",
+            "excursion_count": 3,
+            "excursion_duration_ms": 240_000,
+            "warning_start_ms": 60_000,
+            "level_winsorized": True,
             "reference_count": 42,
             "reference_week_count": 6,
             "level_sample_count": 700,
@@ -455,8 +491,12 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
             "status": "READY",
         }
         point = _safe_point(source)
-        self.assertEqual(point["m50"], 0.55)
-        self.assertEqual(point["m80"], 1.12)
+        self.assertEqual(point["s95"], -1.2)
+        self.assertEqual(point["calibration_q025"], -0.10)
+        self.assertEqual(point["calibration_q975"], 0.10)
+        self.assertEqual(point["confidence"], "MEDIUM")
+        self.assertEqual(point["anomaly_status"], "WARNING")
+        self.assertTrue(point["level_winsorized"])
         self.assertEqual(point["reference_week_count"], 6)
         self.assertEqual(point["calibration_sample_count"], 10_000)
         self.assertEqual(point["benchmark_last_week"], 118.0)
