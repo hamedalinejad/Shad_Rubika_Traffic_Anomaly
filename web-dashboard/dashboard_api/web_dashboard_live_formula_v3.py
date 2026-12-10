@@ -140,6 +140,7 @@ def _safe_point(row: Any) -> dict[str, Any]:
         "level_sample_count", "calibration_sample_count",
         "calibration_primary_count", "calibration_secondary_count",
         "excursion_count", "excursion_duration_ms", "warning_start_ms",
+        "timestamp_gap_ms", "flatline_duration_ms",
     }
     point_keys = (
         "timestamp_ms", "expected", "lower_50", "upper_50", "lower_80",
@@ -735,7 +736,7 @@ def build_live_formula_v3_shadow(
             lower_ms = min(timestamps) - _HISTORY_MS
             frozen_points: list[dict[str, Any]] = []
             frozen_meta: dict[str, Any] = {
-                "mode": "frozen_historical_v3_test_only",
+                "mode": "frozen_historical_v4_test_only",
                 "status": "unavailable",
                 "reason": "Frozen reference calculation did not complete.",
                 "not_operational_ready": True,
@@ -798,7 +799,7 @@ def build_live_formula_v3_shadow(
                                 None if readiness_status == "shadow_ready"
                                 else f"Live Formula V4 is partially READY: {ready_count:,}/{requested_count:,} requested points are READY."
                                 if readiness_status == "shadow_partial_ready"
-                                else "Live Formula v3 has no READY samples in the requested timestamps."
+                                else "Live Formula V4 has no READY samples in the requested timestamps."
                             ),
                             "source": "collector_v4_revision_cache",
                             "historical_context_source": f"collector_v4_revision:{revision_token}",
@@ -1023,7 +1024,7 @@ def build_live_formula_v3_shadow(
                         None if readiness_status == "shadow_ready"
                         else f"Live Formula v3 is partially READY: {ready_count:,}/{requested_count:,} requested points are READY."
                         if readiness_status == "shadow_partial_ready"
-                        else "Matched live timestamps exist, but Formula v3 has no READY samples yet."
+                        else "Matched live timestamps exist, but Formula V4 has no READY samples yet."
                         if matched_count else "No requested live timestamps have a valid canonical slot."
                     ),
                     "source": "collector_v4_sqlite_recomputed",
