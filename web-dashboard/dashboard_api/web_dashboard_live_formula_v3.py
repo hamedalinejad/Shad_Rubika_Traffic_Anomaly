@@ -888,7 +888,7 @@ def build_live_formula_v3_shadow(
                         "history_source": "collector_v4_hot_cold_sqlite",
                         "collector_v4_source_audit": source_audit,
                     })
-                    cached_diagnostics.setdefault("minimum_calibration_samples", minimum_calibration_samples)
+                    cached_diagnostics.setdefault("minimum_global_calibration_samples", minimum_calibration_samples)
                     _apply_feed_freshness(
                         cached, cached_diagnostics, project_root, series_id,
                         _finite(cached_diagnostics.get("latest_input_timestamp_ms"))
