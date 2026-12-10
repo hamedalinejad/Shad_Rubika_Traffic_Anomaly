@@ -115,6 +115,52 @@ class FormulaV4ReplayTests(unittest.TestCase):
             self.assertEqual(points[0]["confidence"], "LOW")
             self.assertLessEqual(points[0]["confidence_score"], 0.40)
 
+    def test_counterfactual_captures_warning_delayed_after_single_point_spike(self):
+        start = 1_700_000_000_000
+        timestamps = start + np.arange(8, dtype=np.int64) * 120_000
+        baseline = pd.DataFrame({
+            "timestamp_ms": timestamps,
+            "s95": [0.0] * 8,
+            "seasonal_reference_break": [False] * 8,
+            "anomaly_status": ["NONE"] * 8,
+            "level": [0.0] * 8,
+            "residual": [0.0] * 8,
+            "seasonal_reference_score": [0.0] * 8,
+            "status": ["READY"] * 8,
+        })
+        injected = baseline.copy()
+        injected.loc[2:4, "s95"] = 2.0
+        injected.loc[4, "anomaly_status"] = "WARNING"
+
+        prepared = pd.DataFrame({
+            "baseline_slot_timestamp_ms": timestamps,
+            "value": np.full(8, 100.0),
+        })
+        profile = {
+            "level_window_hours": 1.0,
+            "level_exclusion_hours": 0.25,
+            "minimum_level_samples": 20,
+        }
+        event_start = int(timestamps[2])
+        event_end = event_start
+
+        with patch.object(
+            replay, "synthetic_event",
+            return_value=(prepared.copy(), event_start, event_end),
+        ), patch.object(
+            replay, "build_formula_v3_walk_forward",
+            return_value=(injected, {"diagnostics": {"rows_ready": 8}}),
+        ):
+            result = replay.evaluate_anomaly_scenario(
+                prepared, {}, "TEST_SERIES", profile, "spike_up_30",
+                baseline_model=baseline,
+            )
+
+        self.assertTrue(result["detected"])
+        self.assertEqual(result["first_evidence_delay_ms"], 0)
+        self.assertEqual(result["first_warning_delay_ms"], 4 * 60_000)
+        self.assertIsNone(result["first_critical_delay_ms"])
+
     def test_metrics_include_two_hour_coverage_and_alert_time_occupancy(self):
         grid = 120_000
         bucket_start = 1_700_000_000_000
