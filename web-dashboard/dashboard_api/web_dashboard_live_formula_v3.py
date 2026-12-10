@@ -119,13 +119,18 @@ def _apply_feed_freshness(
     diagnostics["source_feed_status"] = "STALE" if stale else "FRESH"
     diagnostics["source_feed_age_seconds"] = round(age_seconds, 1)
     diagnostics["source_feed_limit_seconds"] = round(limit_seconds, 1)
-    if stale and points:
-        # Source freshness applies to the current edge of the requested view,
-        # not to every historical point in the chart.
-        latest_requested = max(
-            (int(point.get("timestamp_ms") or 0) for point in points),
-            default=0,
-        )
+    latest_requested = max(
+        (int(point.get("timestamp_ms") or 0) for point in points),
+        default=0,
+    )
+    request_age_seconds = max(0.0, (time.time() * 1000 - latest_requested) / 1000) if latest_requested else None
+    recent_view_limit = max(15 * 60.0, limit_seconds * 2.0)
+    current_edge_view = request_age_seconds is not None and request_age_seconds <= recent_view_limit
+    diagnostics["requested_view_feed_scope"] = (
+        "CURRENT_EDGE" if current_edge_view else "HISTORICAL_WINDOW"
+    )
+    if stale and current_edge_view:
+        # Do not contaminate historical points with a current feed outage.
         for point in points:
             if int(point.get("timestamp_ms") or 0) != latest_requested:
                 continue
