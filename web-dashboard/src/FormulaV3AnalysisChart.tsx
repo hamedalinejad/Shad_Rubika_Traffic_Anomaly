@@ -29,24 +29,51 @@ type ModelPoint = {
   upper_50: number | null;
   lower_80: number | null;
   upper_80: number | null;
-  z: number | null;
-  abs_z?: number | null;
+  lower_95?: number | null;
+  upper_95?: number | null;
+  s95?: number | null;
   base?: number | null;
   level?: number | null;
   sigma?: number | null;
+  reference_sigma?: number | null;
+  adaptation_scale?: number | null;
   residual?: number | null;
+  forecast_error?: number | null;
   expected_log1p?: number | null;
   value_log1p?: number | null;
-  m50?: number | null;
-  m80?: number | null;
+  calibration_q025?: number | null;
+  calibration_q10?: number | null;
+  calibration_q25?: number | null;
+  calibration_q75?: number | null;
+  calibration_q90?: number | null;
+  calibration_q975?: number | null;
+  calibration_source?: string | null;
+  calibration_effective_n?: number | null;
+  confidence_score?: number | null;
+  confidence?: string | null;
+  data_quality_score?: number | null;
+  calibration_quality_score?: number | null;
+  band_efficiency_score?: number | null;
+  model_stability_score?: number | null;
+  anomaly_status?: string | null;
+  anomaly_direction?: string | null;
+  seasonal_reference_score?: number | null;
+  seasonal_reference_break?: boolean | null;
+  level_winsorized?: boolean | null;
+  excursion_count?: number | null;
+  excursion_duration_ms?: number | null;
+  warning_start_ms?: number | null;
   actual?: number | null;
   reference_count?: number | null;
   reference_week_count?: number | null;
   level_sample_count?: number | null;
   calibration_sample_count?: number | null;
+  calibration_primary_count?: number | null;
+  calibration_secondary_count?: number | null;
   benchmark_last_week?: number | null;
   status: string;
 };
+
 type SeriesInput = {
   label: string;
   unit?: string;
@@ -82,8 +109,10 @@ type BandPoint = {
   upper50: number | null;
   lower80: number | null;
   upper80: number | null;
+  lower95: number | null;
+  upper95: number | null;
 };
-type RenderPoint = { x: number; lower50: number; upper50: number; lower80: number; upper80: number };
+type RenderPoint = { x: number; lower50: number; upper50: number; lower80: number; upper80: number; lower95: number; upper95: number };
 type SegmentStats = {
   label: string;
   from: number;
@@ -174,11 +203,13 @@ class PredictionBandRenderer implements IPrimitivePaneRenderer {
   private readonly segments: RenderPoint[][];
   private readonly show50: boolean;
   private readonly show80: boolean;
+  private readonly show95: boolean;
 
-  constructor(segments: RenderPoint[][], show50: boolean, show80: boolean) {
+  constructor(segments: RenderPoint[][], show50: boolean, show80: boolean, show95: boolean) {
     this.segments = segments;
     this.show50 = show50;
     this.show80 = show80;
+    this.show95 = show95;
   }
 
   draw(): void {}
@@ -190,31 +221,44 @@ class PredictionBandRenderer implements IPrimitivePaneRenderer {
       context.scale(scope.horizontalPixelRatio, scope.verticalPixelRatio);
       for (const segment of this.segments) {
         if (segment.length < 2) continue;
-        if (this.show80) {
-          const outer = new Path2D();
-          outer.moveTo(segment[0].x, segment[0].upper80);
+        if (this.show95) {
+          const outer95 = new Path2D();
+          outer95.moveTo(segment[0].x, segment[0].upper95);
           for (let index = 1; index < segment.length; index += 1) {
-            outer.lineTo(segment[index].x, segment[index].upper80);
+            outer95.lineTo(segment[index].x, segment[index].upper95);
           }
           for (let index = segment.length - 1; index >= 0; index -= 1) {
-            outer.lineTo(segment[index].x, segment[index].lower80);
+            outer95.lineTo(segment[index].x, segment[index].lower95);
           }
-          outer.closePath();
-          context.fillStyle = "rgba(59, 130, 246, 0.13)";
-          context.fill(outer);
+          outer95.closePath();
+          context.fillStyle = "rgba(148, 163, 184, 0.12)";
+          context.fill(outer95);
+        }
+        if (this.show80) {
+          const outer80 = new Path2D();
+          outer80.moveTo(segment[0].x, segment[0].upper80);
+          for (let index = 1; index < segment.length; index += 1) {
+            outer80.lineTo(segment[index].x, segment[index].upper80);
+          }
+          for (let index = segment.length - 1; index >= 0; index -= 1) {
+            outer80.lineTo(segment[index].x, segment[index].lower80);
+          }
+          outer80.closePath();
+          context.fillStyle = "rgba(59, 130, 246, 0.11)";
+          context.fill(outer80);
         }
         if (this.show50) {
-          const inner = new Path2D();
-          inner.moveTo(segment[0].x, segment[0].upper50);
+          const inner50 = new Path2D();
+          inner50.moveTo(segment[0].x, segment[0].upper50);
           for (let index = 1; index < segment.length; index += 1) {
-            inner.lineTo(segment[index].x, segment[index].upper50);
+            inner50.lineTo(segment[index].x, segment[index].upper50);
           }
           for (let index = segment.length - 1; index >= 0; index -= 1) {
-            inner.lineTo(segment[index].x, segment[index].lower50);
+            inner50.lineTo(segment[index].x, segment[index].lower50);
           }
-          inner.closePath();
-          context.fillStyle = "rgba(13, 148, 136, 0.20)";
-          context.fill(inner);
+          inner50.closePath();
+          context.fillStyle = "rgba(13, 148, 136, 0.18)";
+          context.fill(inner50);
         }
       }
       context.restore();
@@ -228,6 +272,7 @@ class PredictionBandPaneView implements IPrimitivePaneView {
   private currentRenderer: PredictionBandRenderer | null = null;
   private show50 = true;
   private show80 = true;
+  private show95 = true;
 
   constructor(source: PredictionBandPrimitive) {
     this.source = source;
@@ -235,12 +280,14 @@ class PredictionBandPaneView implements IPrimitivePaneView {
 
   get isShowing50(): boolean { return this.show50; }
   get isShowing80(): boolean { return this.show80; }
+  get isShowing95(): boolean { return this.show95; }
 
-  setVisibility(show50: boolean, show80: boolean): void {
+  setVisibility(show50: boolean, show80: boolean, show95: boolean): void {
     this.show50 = show50;
     this.show80 = show80;
+    this.show95 = show95;
     this.currentRenderer = this.segments.length
-      ? new PredictionBandRenderer(this.segments, show50, show80)
+      ? new PredictionBandRenderer(this.segments, show50, show80, show95)
       : null;
   }
 
@@ -270,7 +317,9 @@ class PredictionBandPaneView implements IPrimitivePaneView {
     for (const point of points) {
       const valid50 = finite(point.lower50) && finite(point.upper50) && point.lower50 <= point.upper50;
       const valid80 = finite(point.lower80) && finite(point.upper80) && point.lower80 <= point.upper80;
-      const valid = (!this.show50 || valid50) && (!this.show80 || valid80) && (this.show50 || this.show80);
+      const valid95 = finite(point.lower95) && finite(point.upper95) && point.lower95 <= point.upper95;
+      const valid = (!this.show50 || valid50) && (!this.show80 || valid80) &&
+        (!this.show95 || valid95) && (this.show50 || this.show80 || this.show95);
       if (!valid) {
         flush();
         previousTimestamp = point.timestamp_ms;
@@ -282,9 +331,12 @@ class PredictionBandPaneView implements IPrimitivePaneView {
       const upper50 = finite(point.upper50) ? series.priceToCoordinate(point.upper50) : null;
       const lower80 = finite(point.lower80) ? series.priceToCoordinate(point.lower80) : null;
       const upper80 = finite(point.upper80) ? series.priceToCoordinate(point.upper80) : null;
+      const lower95 = finite(point.lower95) ? series.priceToCoordinate(point.lower95) : null;
+      const upper95 = finite(point.upper95) ? series.priceToCoordinate(point.upper95) : null;
       const coordinatesReady = x !== null &&
         (!this.show50 || (lower50 !== null && upper50 !== null)) &&
-        (!this.show80 || (lower80 !== null && upper80 !== null));
+        (!this.show80 || (lower80 !== null && upper80 !== null)) &&
+        (!this.show95 || (lower95 !== null && upper95 !== null));
       if (!coordinatesReady) {
         flush();
       } else {
@@ -294,6 +346,8 @@ class PredictionBandPaneView implements IPrimitivePaneView {
           upper50: upper50 ?? 0,
           lower80: lower80 ?? 0,
           upper80: upper80 ?? 0,
+          lower95: lower95 ?? 0,
+          upper95: upper95 ?? 0,
         });
       }
       previousTimestamp = point.timestamp_ms;
@@ -301,7 +355,7 @@ class PredictionBandPaneView implements IPrimitivePaneView {
     flush();
     this.segments = segments;
     this.currentRenderer = segments.length
-      ? new PredictionBandRenderer(segments, this.show50, this.show80)
+      ? new PredictionBandRenderer(segments, this.show50, this.show80, this.show95)
       : null;
   }
 
@@ -335,8 +389,8 @@ class PredictionBandPrimitive implements ISeriesPrimitive<Time> {
     this.updateAllViews();
   }
 
-  setVisibility(show50: boolean, show80: boolean): void {
-    this.paneView.setVisibility(show50, show80);
+  setVisibility(show50: boolean, show80: boolean, show95: boolean): void {
+    this.paneView.setVisibility(show50, show80, show95);
     this.paneView.update();
     this.requestUpdate?.();
   }
@@ -371,6 +425,8 @@ class PredictionBandPrimitive implements ISeriesPrimitive<Time> {
     let maxValue = Number.NEGATIVE_INFINITY;
     for (let index = start; index <= end; index += 1) {
       const point = this.sourceData[index];
+      if (this.paneView.isShowing95 && finite(point.lower95)) minValue = Math.min(minValue, point.lower95);
+      if (this.paneView.isShowing95 && finite(point.upper95)) maxValue = Math.max(maxValue, point.upper95);
       if (this.paneView.isShowing80 && finite(point.lower80)) minValue = Math.min(minValue, point.lower80);
       if (this.paneView.isShowing80 && finite(point.upper80)) maxValue = Math.max(maxValue, point.upper80);
       if (this.paneView.isShowing50 && finite(point.lower50)) minValue = Math.min(minValue, point.lower50);
