@@ -120,6 +120,7 @@ type SegmentStats = {
   count: number;
   coverage50: number | null;
   coverage80: number | null;
+  coverage95: number | null;
   bias: number | null;
   medianScore: number | null;
 };
@@ -456,6 +457,8 @@ function buildSegmentStats(points: ModelPoint[], actualByTime: Map<number, numbe
     let valid50 = 0;
     let hits80 = 0;
     let valid80 = 0;
+    let hits95 = 0;
+    let valid95 = 0;
     const scoreValues: number[] = [];
     for (const row of rows) {
       const point = row.point;
@@ -469,6 +472,10 @@ function buildSegmentStats(points: ModelPoint[], actualByTime: Map<number, numbe
         valid80 += 1;
         if (row.actual >= point.lower_80 && row.actual <= point.upper_80) hits80 += 1;
       }
+      if (finite(point.lower_95) && finite(point.upper_95) && point.lower_95 <= point.upper_95) {
+        valid95 += 1;
+        if (row.actual >= point.lower_95 && row.actual <= point.upper_95) hits95 += 1;
+      }
       if (finite(point.s95)) scoreValues.push(point.s95);
     }
     return {
@@ -478,6 +485,7 @@ function buildSegmentStats(points: ModelPoint[], actualByTime: Map<number, numbe
       count: rows.length,
       coverage50: valid50 ? hits50 / valid50 * 100 : null,
       coverage80: valid80 ? hits80 / valid80 * 100 : null,
+      coverage95: valid95 ? hits95 / valid95 * 100 : null,
       bias: absoluteActual > 1e-12 ? signedError / absoluteActual * 100 : null,
       medianScore: median(scoreValues),
     };
@@ -911,20 +919,24 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   let benchmarkFormulaErrorSum = 0;
   let benchmarkActualSum = 0;
   let benchmarkSamples = 0;
-  const absZValues: number[] = [];
-  const m50Values: number[] = [];
-  const m80Values: number[] = [];
-  const sigmaValues: number[] = [];
+  const scoreValues: number[] = [];
+  const referenceSigmaValues: number[] = [];
+  const adaptationScaleValues: number[] = [];
+  const calibrationEffectiveValues: number[] = [];
   let outsideAbove = 0;
   let outsideBelow = 0;
   let hits50 = 0;
   let samples50 = 0;
   let hits80 = 0;
   let samples80 = 0;
-  let zRecomputeChecked = 0;
-  let zRecomputeMismatches = 0;
-  let zBand80ParityChecked = 0;
-  let zBand80ParityMismatches = 0;
+  let hits95 = 0;
+  let samples95 = 0;
+  let scoreRecomputeChecked = 0;
+  let scoreRecomputeMismatches = 0;
+  let score95ParityChecked = 0;
+  let score95ParityMismatches = 0;
+  let warningPoints = 0;
+  let criticalPoints = 0;
   for (const row of matched) {
     const point = row.point;
     const actual = row.actual as number;
@@ -939,10 +951,13 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       benchmarkActualSum += Math.abs(actual);
       benchmarkSamples += 1;
     }
-    if (finite(point.z)) absZValues.push(Math.abs(point.z));
-    if (finite(point.m50)) m50Values.push(point.m50);
-    if (finite(point.m80)) m80Values.push(point.m80);
-    if (finite(point.sigma)) sigmaValues.push(point.sigma);
+    if (finite(point.s95)) scoreValues.push(point.s95);
+    if (finite(point.sigma)) referenceSigmaValues.push(point.sigma);
+    if (finite(point.adaptation_scale)) adaptationScaleValues.push(point.adaptation_scale);
+    if (finite(point.calibration_effective_n)) calibrationEffectiveValues.push(point.calibration_effective_n);
+    if (point.anomaly_status === "WARNING") warningPoints += 1;
+    if (point.anomaly_status === "CRITICAL") criticalPoints += 1;
+
     if (finite(point.lower_50) && finite(point.upper_50) && point.lower_50 <= point.upper_50) {
       samples50 += 1;
       if (actual >= point.lower_50 && actual <= point.upper_50) hits50 += 1;
@@ -950,32 +965,48 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     if (finite(point.lower_80) && finite(point.upper_80) && point.lower_80 <= point.upper_80) {
       samples80 += 1;
       if (actual >= point.lower_80 && actual <= point.upper_80) hits80 += 1;
-      else if (actual > point.upper_80) outsideAbove += 1;
+    }
+    if (finite(point.lower_95) && finite(point.upper_95) && point.lower_95 <= point.upper_95) {
+      samples95 += 1;
+      if (actual >= point.lower_95 && actual <= point.upper_95) hits95 += 1;
+      else if (actual > point.upper_95) outsideAbove += 1;
       else outsideBelow += 1;
     }
-    // Independently reconstruct Z from the same raw observation used by the
-    // top chart. A mismatch indicates a timestamp/join or payload consistency
-    // problem, not a model-quality issue.
-    if (actual >= 0 && finite(point.expected_log1p) && finite(point.sigma) &&
-        point.sigma > 0 && finite(point.z)) {
-      const recomputedZ = (Math.log1p(actual) - point.expected_log1p) / point.sigma;
-      const tolerance = 1e-8 * Math.max(1, Math.abs(point.z), Math.abs(recomputedZ));
-      zRecomputeChecked += 1;
-      if (Math.abs(recomputedZ - point.z) > tolerance) zRecomputeMismatches += 1;
+
+    // Recompute the signed score from the actual point and exact asymmetric
+    // calibration quantiles that were available when the prediction was made.
+    if (
+      actual >= 0
+      && finite(point.expected_log1p)
+      && finite(point.calibration_q025)
+      && finite(point.calibration_q975)
+      && finite(point.s95)
+    ) {
+      const logError = Math.log1p(actual) - point.expected_log1p;
+      const width = logError >= 0 ? point.calibration_q975 : Math.abs(point.calibration_q025);
+      if (Math.abs(width) > 1e-9) {
+        const recomputedScore = logError / width;
+        const tolerance = 1e-8 * Math.max(1, Math.abs(point.s95), Math.abs(recomputedScore));
+        scoreRecomputeChecked += 1;
+        if (Math.abs(recomputedScore - point.s95) > tolerance) scoreRecomputeMismatches += 1;
+      }
     }
-    // When the lower bound is positive, log1p is strictly monotonic and
-    // |Z| <= m80 must be exactly equivalent to the raw 80% interval check.
-    // Skip lower-bound-clamped-at-zero cases to avoid a false discrepancy.
-    if (finite(point.z) && finite(point.m80) &&
-        finite(point.lower_80) && finite(point.upper_80) && point.lower_80 > 0) {
-      const rawWithin80 = actual >= point.lower_80 && actual <= point.upper_80;
-      const zWithin80 = Math.abs(point.z) <= point.m80 + 1e-10;
-      zBand80ParityChecked += 1;
-      if (rawWithin80 !== zWithin80) zBand80ParityMismatches += 1;
+
+    if (
+      finite(point.s95)
+      && finite(point.lower_95)
+      && finite(point.upper_95)
+      && point.lower_95 > 0
+    ) {
+      const rawWithin95 = actual >= point.lower_95 && actual <= point.upper_95;
+      const scoreWithin95 = point.s95 >= -1 - 1e-10 && point.s95 <= 1 + 1e-10;
+      score95ParityChecked += 1;
+      if (rawWithin95 !== scoreWithin95) score95ParityMismatches += 1;
     }
   }
   const coverage50 = samples50 ? hits50 / samples50 * 100 : null;
   const coverage80 = samples80 ? hits80 / samples80 * 100 : null;
+  const coverage95 = samples95 ? hits95 / samples95 * 100 : null;
   const bias = actualSum > 1e-12 ? errorSum / actualSum * 100 : null;
   const mae = matched.length ? absoluteErrorSum / matched.length : null;
   const rmse = matched.length ? Math.sqrt(squaredErrorSum / matched.length) : null;
@@ -985,31 +1016,41 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const benchmarkImprovement = benchmarkWape !== null && benchmarkWape > 1e-12 && formulaBenchmarkWape !== null
     ? (benchmarkWape - formulaBenchmarkWape) / benchmarkWape * 100
     : null;
-  const zRecomputeLabel = zRecomputeChecked
-    ? `${zRecomputeChecked - zRecomputeMismatches}/${zRecomputeChecked} MATCH`
+  const scoreRecomputeLabel = scoreRecomputeChecked
+    ? (scoreRecomputeChecked - scoreRecomputeMismatches) + "/" + scoreRecomputeChecked + " MATCH"
     : "—";
-  const zBand80ParityLabel = zBand80ParityChecked
-    ? `${zBand80ParityChecked - zBand80ParityMismatches}/${zBand80ParityChecked} MATCH`
+  const score95ParityLabel = score95ParityChecked
+    ? (score95ParityChecked - score95ParityMismatches) + "/" + score95ParityChecked + " MATCH"
     : "—";
-  const zMedian = median(chartRows.map((row) => row.point.z).filter(finite));
-  const absZ95 = quantile(absZValues, 0.95);
+  const medianScore = median(chartRows.map((row) => row.point.s95).filter(finite));
+  const absScore95 = quantile(scoreValues.map(Math.abs), 0.95);
+  const medianCalibrationEffectiveN = median(calibrationEffectiveValues);
   const segments = buildSegmentStats(drawable, liveByTime);
   const latestDirection = selectedActual === null || !selected
     ? "NO LIVE MATCH"
-    : finite(selected.upper_80) && selectedActual > selected.upper_80
-      ? "ABOVE 80% BAND"
-      : finite(selected.lower_80) && selectedActual < selected.lower_80
-        ? "BELOW 80% BAND"
-        : "WITHIN 80% BAND";
-  const selectedZBandStatus = selected && finite(selected.z) && finite(selected.m50) && finite(selected.m80)
-    ? Math.abs(selected.z) <= selected.m50
-      ? "WITHIN 50% CALIBRATED BAND"
-      : Math.abs(selected.z) <= selected.m80
-        ? "WITHIN 80% · OUTSIDE 50%"
-        : Math.abs(selected.z) <= 3
-          ? "OUTSIDE 80% · INSIDE ±3σ GUARDRAIL"
-          : "OUTSIDE ±3σ GUARDRAIL"
+    : finite(selected.upper_95) && selectedActual > selected.upper_95
+      ? "ABOVE 95% BAND"
+      : finite(selected.lower_95) && selectedActual < selected.lower_95
+        ? "BELOW 95% BAND"
+        : selected.seasonal_reference_break
+          ? "SEASONAL REFERENCE BREAK"
+          : "WITHIN 95% BAND";
+  const selectedBandStatus = selected && finite(selected.s95)
+    ? selected.s95 > 1.5
+      ? "ABOVE CRITICAL THRESHOLD"
+      : selected.s95 < -1.5
+        ? "BELOW CRITICAL THRESHOLD"
+        : selected.s95 > 1 || selected.s95 < -1
+          ? "OUTSIDE EMPIRICAL 95% BAND"
+          : "WITHIN EMPIRICAL 95% BAND"
     : "CALIBRATION UNAVAILABLE";
+  const selectedDeviationPct = selected && selectedActual !== null && finite(selected.expected) && selected.expected > 0
+    ? (selectedActual - selected.expected) / selected.expected * 100
+    : null;
+  const selectedExcursionDuration = selected && finite(selected.excursion_duration_ms)
+    ? formatDurationHours(selected.excursion_duration_ms / 3_600_000)
+    : "—";
+  const selectedConfidence = selected?.confidence || "LOW";
 
   const beginRangeSelection = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -1190,7 +1231,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
           </div>
         )}
       </div>
-      {showZ && (
+      {showScore && (
         <>
           <div className="formula-v3-z-heading">
             <strong>WALK-FORWARD Z-SCORE</strong>
@@ -1204,7 +1245,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
           </div>
         </>
       )}
-      <div className="formula-v3-chart-z" ref={zContainerRef} style={{ display: showZ ? "block" : "none" }} aria-label="Formula V3 Z score chart" />
+      <div className="formula-v3-chart-z" ref={zContainerRef} style={{ display: showScore ? "block" : "none" }} aria-label="Formula V3 Z score chart" />
 
       <section className="formula-v3-crosshair-tooltip" aria-live="polite">
         <div className="formula-v3-crosshair-time">
