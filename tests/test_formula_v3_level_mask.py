@@ -4,7 +4,10 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from src.baseline_v3_model import build_formula_v3_walk_forward
+from src.baseline_v3_model import (
+    _weighted_empirical_quantiles,
+    build_formula_v3_walk_forward,
+)
 
 
 GRID_MS = 120_000
@@ -111,6 +114,63 @@ class FormulaV4LevelMaskTests(unittest.TestCase):
         # three consecutive samples and CRITICAL requires the longer persistence
         # or three consecutive samples beyond the 1.5 score threshold.
         self.assertEqual(result.iloc[-1]["anomaly_status"], "NONE")
+
+    def test_five_hour_gap_does_not_reuse_historical_level_sample_count(self):
+        total_days = 70
+        count = total_days * DAY_MS // GRID_MS
+        values = np.full(count, 1_000.0, dtype=np.float64)
+        complete = build_frame(values, "SHAD_RUBIKA_SESSIONS")
+
+        # Remove 149 samples, making the interval between the last pre-gap
+        # point and the first resumed point exactly five hours.
+        gap_start = count - 150
+        gap_end = count - 1
+        interrupted = complete.drop(complete.index[gap_start:gap_end]).reset_index(drop=True)
+
+        cfg = formula_config()
+        cfg.update({
+            "level_window_hours": 6,
+            "level_exclusion_hours": 0.5,
+            "minimum_level_samples": 90,
+        })
+        result, _ = build_formula_v3_walk_forward(interrupted, config=cfg)
+
+        before = result.iloc[-2]
+        resumed = result.iloc[-1]
+        self.assertEqual(
+            int(resumed["timestamp_ms"]) - int(before["timestamp_ms"]),
+            5 * 60 * 60 * 1000,
+        )
+        self.assertLess(int(resumed["level_sample_count"]), 90)
+        self.assertNotEqual(resumed["status"], "READY")
+        self.assertEqual(resumed["status"], "INSUFFICIENT_LEVEL")
+        self.assertTrue(np.isfinite(resumed["last_level_update_timestamp_ms"]))
+        self.assertLess(
+            int(resumed["last_level_update_timestamp_ms"]),
+            int(resumed["timestamp_ms"]),
+        )
+        self.assertGreater(float(resumed["level_staleness_ms"]), 0.0)
+        self.assertAlmostEqual(
+            float(resumed["level"]),
+            float(before["level"]),
+            places=12,
+        )
+
+    def test_weighted_empirical_quantile_preserves_opposing_tails(self):
+        values = np.asarray([-1.0, -0.9, 0.9, 1.0], dtype=np.float64)
+        weights = np.ones(4, dtype=np.float64)
+        result = _weighted_empirical_quantiles(
+            values,
+            weights,
+            {"q025": 0.025, "q10": 0.10, "q90": 0.90, "q975": 0.975},
+        )
+
+        self.assertEqual(result["q025"], -1.0)
+        self.assertEqual(result["q10"], -1.0)
+        self.assertEqual(result["q90"], 1.0)
+        self.assertEqual(result["q975"], 1.0)
+        self.assertLess(result["q025"], 0.0)
+        self.assertGreater(result["q975"], 0.0)
 
 
 if __name__ == "__main__":
