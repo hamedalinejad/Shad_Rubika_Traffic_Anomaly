@@ -73,6 +73,61 @@ def _shadow_readiness_status(ready_points: int, matched_points: int, requested_p
     return "shadow_partial_ready"
 
 
+def _apply_feed_freshness(
+    points: list[dict[str, Any]],
+    diagnostics: dict[str, Any],
+    project_root: Path,
+    series_id: str,
+    latest_timestamp_ms: int | None,
+) -> None:
+    """Apply Collector's configured source-age contract to the current response.
+
+    Feed freshness is a data-quality signal, not a value anomaly. A stale feed
+    lowers confidence and remains explicit; it does not rewrite Actual/Expected
+    or manufacture missing samples.
+    """
+    if latest_timestamp_ms is None or latest_timestamp_ms <= 0:
+        diagnostics["source_feed_status"] = "UNKNOWN"
+        diagnostics["source_feed_age_seconds"] = None
+        diagnostics["source_feed_limit_seconds"] = None
+        return
+    try:
+        collector_config = _read_json(project_root / "config" / "collector.json")
+        source_config = next(
+            (
+                item for item in collector_config.get("series", [])
+                if isinstance(item, dict) and str(item.get("series_id") or "") == series_id
+            ),
+            None,
+        )
+        schedule = (source_config or {}).get("schedule") or {}
+        expected_lag = _finite(schedule.get("expected_lag_seconds"))
+        retry_tolerance = _finite(schedule.get("retry_lag_tolerance_seconds"))
+        if expected_lag is None:
+            raise ValueError("expected_lag_seconds is not configured for this series")
+        limit_seconds = expected_lag + max(0.0, retry_tolerance or 0.0)
+    except (OSError, ValueError, json.JSONDecodeError):
+        diagnostics["source_feed_status"] = "UNKNOWN"
+        diagnostics["source_feed_age_seconds"] = round(
+            max(0.0, (time.time() * 1000 - latest_timestamp_ms) / 1000), 1
+        )
+        diagnostics["source_feed_limit_seconds"] = None
+        return
+
+    age_seconds = max(0.0, (time.time() * 1000 - latest_timestamp_ms) / 1000)
+    stale = age_seconds > limit_seconds
+    diagnostics["source_feed_status"] = "STALE" if stale else "FRESH"
+    diagnostics["source_feed_age_seconds"] = round(age_seconds, 1)
+    diagnostics["source_feed_limit_seconds"] = round(limit_seconds, 1)
+    if stale:
+        for point in points:
+            point["data_quality_status"] = "STALE_FEED"
+            point["confidence"] = "LOW"
+            score = _finite(point.get("confidence_score"))
+            point["confidence_score"] = min(score, 0.40) if score is not None else 0.0
+
+
+
 def _safe_point(row: Any) -> dict[str, Any]:
     result: dict[str, Any] = {}
     string_keys = {
@@ -717,6 +772,10 @@ def build_live_formula_v3_shadow(
                             "history_context_start_ms": lower_ms,
                             "history_context_end_ms": upper_ms,
                         })
+                        _apply_feed_freshness(
+                            cached, cached_diagnostics, project_root, series_id,
+                            _finite(cached_diagnostics.get("latest_input_timestamp_ms")),
+                        )
                         source_audit = cached_diagnostics.get("collector_v4_source_audit") or {}
                         ready_count = sum(
                             1 for point in cached
@@ -821,6 +880,11 @@ def build_live_formula_v3_shadow(
                         "collector_v4_source_audit": source_audit,
                     })
                     cached_diagnostics.setdefault("minimum_calibration_samples", minimum_calibration_samples)
+                    _apply_feed_freshness(
+                        cached, cached_diagnostics, project_root, series_id,
+                        _finite(cached_diagnostics.get("latest_input_timestamp_ms"))
+                        or max((int(row.get("source_ts") or 0) for row in v4_rows), default=0),
+                    )
                     cached_ready_count = sum(
                         1 for point in cached
                         if isinstance(point, dict) and str(point.get("status") or "").upper() == "READY"
@@ -941,6 +1005,10 @@ def build_live_formula_v3_shadow(
                     "ready_coverage_ratio": round(ready_count / requested_count, 6) if requested_count else 0.0,
                     "ready_coverage_of_matched_ratio": round(ready_count / matched_count, 6) if matched_count else 0.0,
                 })
+                _apply_feed_freshness(
+                    points, diagnostics, project_root, series_id,
+                    int(diagnostics.get("latest_input_timestamp_ms") or 0),
+                )
                 if points:
                     # Persist the most recent derived tail, not the full raw
                     # history. Collector V4 Hot/Cold SQLite remains authoritative.
