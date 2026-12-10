@@ -742,8 +742,30 @@ def build_formula_v3_walk_forward(
         data_quality_status == "OK", 1.0,
         np.where(data_quality_status == "DATA_GAP", 0.65, 0.40),
     )
-    calibration_quality_score = np.minimum(
-        1.0, calibration_effective_n / 60.0
+    # Score empirical 95% coverage using only completed points strictly before
+    # the current timestamp. A point must never grade the band that judged it.
+    calibration_evaluated = calibrated.astype(np.float64)
+    calibration_hit = (calibrated & ~outside_95).astype(np.float64)
+    calibration_evaluated_14d = pd.Series(
+        calibration_evaluated, index=utc_index
+    ).rolling("14D", min_periods=1, closed="left").sum().to_numpy(dtype=np.float64)
+    calibration_hits_14d = pd.Series(
+        calibration_hit, index=utc_index
+    ).rolling("14D", min_periods=1, closed="left").sum().to_numpy(dtype=np.float64)
+    calibration_coverage95_14d = np.divide(
+        calibration_hits_14d,
+        calibration_evaluated_14d,
+        out=np.full(n, np.nan, dtype=np.float64),
+        where=calibration_evaluated_14d >= 30,
+    )
+    calibration_coverage_quality = np.where(
+        np.isfinite(calibration_coverage95_14d),
+        np.clip(1.0 - np.abs(calibration_coverage95_14d - 0.95) / 0.20, 0.0, 1.0),
+        0.0,
+    )
+    calibration_quality_score = (
+        np.minimum(1.0, calibration_effective_n / 60.0)
+        * calibration_coverage_quality
     )
     width95_relative = np.divide(
         upper_log95 - lower_log95,
@@ -762,11 +784,16 @@ def build_formula_v3_walk_forward(
         out=np.zeros(n, dtype=np.float64),
         where=np.isfinite(level_step),
     )
-    clipped_ratio = clipped_level_count / max(1, n)
+    # Use a causal, time-local rate-limit share instead of a whole-series
+    # clipped count, which would leak future model behaviour into past points.
+    level_rate_limited_fraction_24h = pd.Series(
+        level_rate_limited.astype(np.float64), index=utc_index
+    ).rolling("24h", min_periods=1, closed="both").mean().to_numpy(dtype=np.float64)
     model_stability_score = np.clip(
         1.0 - np.minimum(
             1.0,
-            np.nan_to_num(level_step_ratio, nan=0.0) * 0.15 + clipped_ratio,
+            np.nan_to_num(level_step_ratio, nan=0.0) * 0.15
+            + level_rate_limited_fraction_24h * 0.35,
         ),
         0.0, 1.0,
     )
@@ -782,6 +809,9 @@ def build_formula_v3_walk_forward(
         (confidence_score >= 0.80)
         & calibrated
         & (calibration_effective_n >= 60)
+        & (calibration_evaluated_14d >= 30)
+        & (calibration_coverage95_14d >= 0.90)
+        & (calibration_coverage95_14d <= 0.99)
         & (data_quality_score >= 0.95)
         & (model_stability_score >= 0.75)
     ] = "HIGH"
@@ -846,8 +876,11 @@ def build_formula_v3_walk_forward(
         "confidence": confidence,
         "data_quality_score": data_quality_score,
         "calibration_quality_score": calibration_quality_score,
+        "calibration_coverage95_14d": calibration_coverage95_14d,
+        "calibration_coverage_sample_count_14d": calibration_evaluated_14d.astype(np.int32),
         "band_efficiency_score": band_efficiency_score,
         "model_stability_score": model_stability_score,
+        "level_rate_limited_fraction_24h": level_rate_limited_fraction_24h,
         "status": status,
     })
 
@@ -897,6 +930,12 @@ def build_formula_v3_walk_forward(
         "level_sample_count_median": float(np.median(level_count[level_count > 0])) if np.any(level_count > 0) else 0.0,
         "calibration_sample_count_median": float(np.median(calibration_sample_count[calibration_sample_count > 0])) if np.any(calibration_sample_count > 0) else 0.0,
         "calibration_effective_n_median": float(np.nanmedian(calibration_effective_n)),
+        "calibration_coverage95_14d_median": (
+            float(np.nanmedian(calibration_coverage95_14d))
+            if np.isfinite(calibration_coverage95_14d).any() else None
+        ),
+        "calibration_coverage_sample_count_14d_median": float(np.median(calibration_evaluated_14d)),
+        "level_rate_limited_fraction_24h_median": float(np.nanmedian(level_rate_limited_fraction_24h)),
         "calibration_primary_count_median": float(np.median(primary_count)),
         "calibration_secondary_count_median": float(np.median(secondary_count)),
         "calibration_minimum_global_samples": calibration_min_global_samples,
@@ -970,6 +1009,8 @@ def build_formula_v3_walk_forward(
         "confidence_policy": {
             "components": ["data_quality", "calibration_quality", "band_efficiency", "model_stability"],
             "high_requires_effective_n": 60,
+            "high_requires_past_14d_coverage95": [0.90, 0.99],
+            "high_requires_at_least_30_past_calibrated_points": True,
             "high_requires_data_quality": 0.95,
             "feed_integrity_penalties": {"DATA_GAP": 0.65, "FLATLINE": 0.40},
         },

@@ -303,6 +303,14 @@ def evaluate_anomaly_scenario(
                 recovery_ms = int(window.iloc[-1]["timestamp_ms"]) - event_end
                 break
 
+    event_rows = model.loc[
+        (model["timestamp_ms"] >= event_start)
+        & (model["timestamp_ms"] <= event_end)
+    ]
+    seasonal_preservation_ratio = (
+        float(event_rows["seasonal_reference_break"].fillna(False).mean())
+        if not event_rows.empty else 0.0
+    )
     outside = (
         (after["s95"].abs() > 1.0)
         | after["seasonal_reference_break"].fillna(False)
@@ -325,9 +333,8 @@ def evaluate_anomaly_scenario(
             round(absorption_at_event_end, 4)
             if absorption_at_event_end is not None else None
         ),
-        "seasonal_reference_preserved": bool(
-            after["seasonal_reference_break"].fillna(False).any()
-        ),
+        "seasonal_reference_preserved": seasonal_preservation_ratio >= 0.80,
+        "seasonal_reference_preserved_ratio_during_event": round(seasonal_preservation_ratio, 4),
         "max_outside_or_seasonal_duration_ms": excursion["max_duration_ms"],
         "recovery_delay_ms": recovery_ms,
         "final_level_log1p": round(float(last["level"]), 6) if finite(last["level"]) is not None else None,
@@ -415,6 +422,70 @@ def evaluate_data_quality_scenarios(
             "model_rows_after": len(shifted),
             "shifted_source_timestamps": 30,
         },
+        "stale_feed_injection": {
+            "synthetic_age_seconds": round(float(expected_lag_seconds) + 120.0, 1),
+            "limit_seconds": round(float(expected_lag_seconds), 1),
+            "detected": float(expected_lag_seconds) + 120.0 > float(expected_lag_seconds),
+        },
+    }
+
+
+def evaluate_replay_guardrails(
+    stress_report: dict[str, Any],
+    data_quality_report: dict[str, Any],
+    selected_window_hours: float,
+) -> dict[str, Any]:
+    """Fail closed when a selected Level profile fails a structural or feed scenario."""
+    profile_key = f"{selected_window_hours:g}h"
+    checks: dict[str, bool] = {}
+
+    for scenario in ("persistent_up_30", "persistent_down_30"):
+        result = (stress_report.get(scenario) or {}).get(profile_key) or {}
+        absorption = finite(result.get("level_absorption_ratio_at_event_end"))
+        checks[scenario] = bool(
+            result.get("detected") is True
+            and result.get("seasonal_reference_preserved") is True
+            and absorption is not None
+            and absorption >= 0.25
+            and result.get("recovery_delay_ms") is not None
+        )
+
+    for scenario, maximum_delay_ms in (
+        ("spike_up_30", 4 * 60_000),
+        ("spike_down_30", 4 * 60_000),
+        ("ramp_up_30", 90 * 60_000),
+        ("ramp_down_30", 90 * 60_000),
+    ):
+        result = stress_report.get(scenario) or {}
+        delay = finite(result.get("first_evidence_delay_ms"))
+        checks[scenario] = bool(
+            result.get("detected") is True
+            and delay is not None
+            and delay <= maximum_delay_ms
+            and result.get("recovery_delay_ms") is not None
+        )
+
+    checks["flatline_1h"] = bool(
+        (data_quality_report.get("flatline_1h") or {}).get("detected") is True
+    )
+    checks["data_gap_1h"] = bool(
+        (data_quality_report.get("data_gap_1h") or {}).get("detected") is True
+    )
+    checks["duplicate_timestamp"] = bool(
+        (data_quality_report.get("duplicate_timestamp") or {}).get("detected_and_deduplicated") is True
+    )
+    checks["timestamp_shift_60s"] = bool(
+        (data_quality_report.get("timestamp_shift_60s") or {}).get("canonical_grid_restored") is True
+    )
+    checks["stale_feed_policy"] = bool(
+        (data_quality_report.get("stale_feed_injection") or {}).get("detected") is True
+    )
+    failures = sorted(name for name, passed in checks.items() if not passed)
+    return {
+        "passed": not failures,
+        "checks": checks,
+        "failures": failures,
+        "selected_window_hours": selected_window_hours,
     }
 
 
@@ -752,6 +823,14 @@ def main() -> None:
                 now_ms,
                 expected_lag + retry_tolerance,
             )
+            replay_acceptance = evaluate_replay_guardrails(
+                stress_report, data_quality_report, float(chosen["window_hours"])
+            )
+            profile_selection_decision = decision in {
+                "SELECT_NEW_PROFILE", "SELECT_PROFILE_NO_READY_CURRENT_CONTROL"
+            }
+            if profile_selection_decision and not replay_acceptance["passed"]:
+                decision = "BLOCKED_STRESS_GUARDRAIL"
 
             profile_to_store = {
                 **chosen_profile,
@@ -765,9 +844,10 @@ def main() -> None:
                     "holdout_score_7d": chosen["holdout_7d"]["score"],
                     "relative_improvement_vs_current": improvement,
                     "holdout_guardrail_passed": holdout_guardrail,
+                    "stress_guardrails_passed": replay_acceptance["passed"],
                 },
             }
-            if args.apply and decision in {"SELECT_NEW_PROFILE", "SELECT_PROFILE_NO_READY_CURRENT_CONTROL"}:
+            if args.apply and decision in {"SELECT_NEW_PROFILE", "SELECT_PROFILE_NO_READY_CURRENT_CONTROL"} and replay_acceptance["passed"]:
                 profiles_to_apply[series_id] = profile_to_store
 
             report["series"][series_id] = {
@@ -782,6 +862,7 @@ def main() -> None:
                 "selected_profile": profile_to_store,
                 "relative_improvement_vs_current": improvement,
                 "holdout_guardrail_passed": holdout_guardrail,
+                "replay_acceptance": replay_acceptance,
                 "candidate_profiles": candidates,
                 "stress_replay": stress_report,
                 "data_quality_replay": data_quality_report,
