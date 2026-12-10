@@ -426,7 +426,13 @@ def _latest_ready_artifact_anchor(rows: list[dict[str, Any]]) -> dict[str, Any] 
         except (TypeError, ValueError, OverflowError):
             continue
         level = _finite(row.get("level"))
-        quantiles = {key: _finite(row.get(key)) for key in quantile_keys}
+        quantiles = {
+            key: _finite(
+                row.get(key) if row.get(key) is not None
+                else row.get(f"calibration_{key}")
+            )
+            for key in quantile_keys
+        }
         if timestamp <= 0 or level is None or any(value is None for value in quantiles.values()):
             continue
         if not (
