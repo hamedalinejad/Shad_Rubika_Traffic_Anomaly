@@ -9,7 +9,7 @@
 
 Formula V4 replaces the V3 statistical path for the Shad/Rubika anomaly preview and Shadow output. It does not replace the Core Baseline, publish an Active Pointer, modify Collector raw data, or make an operational decision.
 
-The current implementation revision is 4.0.1. The implementation deliberately keeps the existing module, API entry point, request fields, and dashboard navigation names where they are compatibility contracts. The algorithm revision and point payload identify the V4 semantics.
+The current implementation revision is 4.0.2 (Level freshness, pooled weighted empirical calibration, and raw-unit Band Efficiency). The implementation deliberately keeps the existing module, API entry point, request fields, and dashboard navigation names where they are compatibility contracts. The algorithm revision and point payload identify the V4 semantics.
 
 ## 2. Three independent references
 
@@ -47,7 +47,9 @@ The old hard rejection gates have been removed:
 
 They are replaced by two causal Winsorization stages around robust Level estimates. Large values are clipped to the permitted local range rather than discarded from the adaptation source. The model still requires qualified seasonal reference evidence before a row can train Level.
 
-The effective Level window and exclusion are per-series profile values. Current carried-forward profiles are intentionally marked pending replay:
+The effective Level window and exclusion are per-series profile values. The rolling sample count reported at each timestamp is the count in the **current** Level window; it is never forward-filled from an earlier qualified window. If current evidence is insufficient, the previous Level value is frozen, but the point cannot become READY from that old value alone. Each point exposes `last_level_update_timestamp_ms` and `level_staleness_ms`, and readiness additionally requires current Level support plus a fresh update.
+
+Current carried-forward profiles are intentionally marked pending replay:
 
 | Series | Window | Exclusion | Minimum accepted samples | Meaning |
 |---|---:|---:|---:|---|
@@ -87,7 +89,7 @@ The calibration tiers are:
 2. **Secondary:** same 30-minute clock bin across weekdays in the previous 14 days.
 3. **Fallback:** global error distribution in the previous 14 days.
 
-Weights depend on available evidence and a conservative block-based effective sample estimate. The effective count is explicitly an estimate that accounts for temporal clustering; it is not a claim that two-minute samples are independent.
+Weights depend on available evidence and a conservative block-based effective sample estimate. The implementation combines the **historical samples themselves** into a hierarchical weighted empirical distribution and then recomputes the requested quantiles from that pooled distribution. It does not average quantile values from the separate tiers. Samples within each active tier share that tier's normalized mass equally. For bounded replay cost, the global 14-day tier is deterministically thinned to at most 512 timestamp-spaced samples; the resulting pooled ECDF is therefore a bounded approximation to the full global pool, not an exact unthinned quantile. The effective count is explicitly an estimate that accounts for temporal clustering; it is not a claim that two-minute samples are independent.
 
 Initial minimum evidence settings are:
 - primary tier: 4 historical occurrences;
@@ -134,7 +136,7 @@ Confidence is based on four separately reported components:
 
 - Data Quality: recent observation density, reference completeness, and feed integrity.
 - Calibration Quality: effective calibration evidence multiplied by observed 95% coverage quality over the strictly prior 14 days. The current point is excluded from its own confidence estimate.
-- Band Efficiency: empirical interval width relative to Expected.
+- Band Efficiency: raw-space 95% interval width divided by `max(Expected_raw, 1 raw unit)`, mapped through `1 / (1 + relative_width)`. The numerator and denominator therefore share the same unit; the former log-space-width/log-expected ratio is no longer used.
 - Model Stability: Level movement and rate limiting.
 
 HIGH requires a calibrated point, confidence score at least 0.80, effective calibration count at least 60, at least 30 prior calibrated points, past-only 95% coverage between 90% and 99%, Data Quality at least 0.95, and Model Stability at least 0.75. Model Stability uses only the trailing 24-hour rate-limited share; it no longer uses a whole-series statistic that would leak future behaviour into earlier points. New or under-calibrated series stay LOW/MEDIUM.
@@ -156,6 +158,7 @@ A selected point exposes:
 - 50%, 80%, and 95% empirical intervals;
 - six signed calibration quantiles, calibration source, and effective sample estimate;
 - reference count out of 42 and independent reference weeks out of six;
+- current-window Level sample count, last Level update timestamp, and Level staleness;
 - S95, anomaly decision, direction and elapsed excursion duration;
 - confidence label/score and its data-quality state;
 - feed gap/flatline details when present.
@@ -187,7 +190,7 @@ python scripts/replay_formula_v4.py --series-id SHAD_RUBIKA_TRAFFIC
 python scripts/replay_formula_v4.py --series-id SHAD_RUBIKA_SESSIONS
 \`\`\`
 
-The command also evaluates synthetic spikes, drops, ramps, persistent shifts, recovery time, flatline, a one-hour data gap, stale-feed age, duplicate timestamps, and a 60-second timestamp shift. It reports Tehran hour/weekday residual recurrence. It does **not** introduce a time-of-day Level correction automatically.
+The command also evaluates synthetic spikes, drops, ramps, persistent shifts, recovery time, flatline, an exact five-hour data gap, stale-feed age, duplicate timestamps, and a 60-second timestamp shift. Spike/ramp/persistent event results are measured with paired clean-vs-injected counterfactual runs; only evidence and alerts newly introduced by the injection count toward event detection. An isolated one-point spike must show S95 evidence without Warning or Critical. The Stale Feed scenario invokes the same `_apply_feed_freshness` function used by the API. Replay also reports 50/80/95 coverage in fixed two-hour bins (minimum 50 valid samples spanning at least 90 minutes) and Warning/Critical time occupancy on unmodified telemetry. Because raw production samples have no incident labels, unmodified-history alert occupancy is not asserted to be a false-positive rate. It reports Tehran hour/weekday residual recurrence. It does **not** introduce a time-of-day Level correction automatically.
 
 After reviewing the JSON report, a passing profile can be persisted with an explicit action:
 
@@ -202,18 +205,21 @@ The previous Sessions drift script is retained as a small compatibility entry po
 ## 7. Cache and API compatibility
 
 - The API path remains \`dashboard_api.web_dashboard_live_formula_v3\` to preserve existing callers.
-- Cache model revision is 14 and the fingerprint includes \`model-v4\`; old V3 cached points are not reused.
+- Cache model revision is 15 and the fingerprint includes \`model-v4\`; old model/cache payloads are not reused.
 - The live causal context is 100 days to cover the longest dependency horizon.
 - The top-level \`effective_level_parameters\` metadata is copied into Diagnostics for the existing UI consumer.
 - Formula V4 remains Preview/Shadow only. No Core, active baseline, or rule semantics were changed.
 
 ## 8. Deferred by design
 
-The following are not enabled in this first V4 revision:
+The following remain incomplete or deliberately deferred:
 
-- Adaptive Conformal updates. First validate fixed empirical 50/80/95 bands on block-aware walk-forward results.
-- A direct hour-of-day/day-of-week Level correction. The Replay reports whether the residual pattern is recurrent; implementation waits for evidence.
-- Any model-driven Core Alert/Rule action or Active Baseline publication.
+- **Seven-day data-driven ReferenceSigma floor:** the fixed 0.07 floor is removed, but a seven-day empirical floor has not yet been defined or implemented. It must be specified and replay-tested before claiming L4 complete.
+- **Calibration admission guard (C2):** the current robust guard `max(0.08, winsor_clip_scale × AdaptationScale)` remains. It is not the retired three-sigma filter, but real-data checks are still required to prove that ordinary morning increases and night decreases are not systematically excluded from calibration.
+- **Adaptive Conformal updates:** first validate fixed empirical 50/80/95 bands on block-aware walk-forward results.
+- **A direct hour-of-day/day-of-week Level correction:** Replay reports whether the residual pattern is recurrent; implementation waits for evidence.
+- **Full 42-reference drill-down (U5):** the current point view shows count and week count, but raw reference timestamps/values are not yet passed to an independently expandable UI detail view.
+- **Any model-driven Core Alert/Rule action or Active Baseline publication.
 
 ## 9. Acceptance status and limitations
 
