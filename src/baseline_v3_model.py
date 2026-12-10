@@ -97,6 +97,7 @@ def build_formula_v3_walk_forward(
     calibration_min_secondary_samples = int(cfg.get("calibration_min_secondary_samples", 7))
     calibration_min_global_samples = int(cfg.get("calibration_min_global_samples", 500))
     calibration_min_effective_samples = float(cfg.get("calibration_min_effective_samples", 5))
+    calibration_width_floor_log = float(cfg.get("calibration_width_floor_log", 0.01))
     alert_warning_streak = int(cfg.get("alert_warning_streak", 3))
     alert_critical_streak = int(cfg.get("alert_critical_streak", 10))
     alert_critical_score = float(cfg.get("alert_critical_score", 1.5))
@@ -128,6 +129,8 @@ def build_formula_v3_walk_forward(
         raise ValueError("Formula V4 calibration minimum sample counts must be positive.")
     if calibration_min_effective_samples <= 0:
         raise ValueError("Formula V4 calibration_min_effective_samples must be positive.")
+    if not np.isfinite(calibration_width_floor_log) or calibration_width_floor_log <= 0:
+        raise ValueError("Formula V4 calibration_width_floor_log must be finite and positive.")
     if min(alert_warning_streak, alert_critical_streak, alert_critical_score_streak) < 1:
         raise ValueError("Formula V4 alert streaks must be positive.")
     if alert_critical_score <= 1 or seasonal_reference_sigma_limit <= 0:
@@ -518,6 +521,28 @@ def build_formula_v3_walk_forward(
         )
         calibrated_quantiles[name][total_weight <= 0] = np.nan
 
+    # A small independent log-space width floor prevents zero-width intervals
+    # on flat/quantized series. It is not derived from ReferenceSigma.
+    calibration_width_floor_log = float(calibration_width_floor_log)
+    calibrated_quantiles["q025"] = np.minimum(
+        calibrated_quantiles["q025"], -calibration_width_floor_log
+    )
+    calibrated_quantiles["q10"] = np.minimum(
+        calibrated_quantiles["q10"], -0.65 * calibration_width_floor_log
+    )
+    calibrated_quantiles["q25"] = np.minimum(
+        calibrated_quantiles["q25"], -0.25 * calibration_width_floor_log
+    )
+    calibrated_quantiles["q75"] = np.maximum(
+        calibrated_quantiles["q75"], 0.25 * calibration_width_floor_log
+    )
+    calibrated_quantiles["q90"] = np.maximum(
+        calibrated_quantiles["q90"], 0.65 * calibration_width_floor_log
+    )
+    calibrated_quantiles["q975"] = np.maximum(
+        calibrated_quantiles["q975"], calibration_width_floor_log
+    )
+
     calibration_effective_n = (
         primary_weight * primary_ess
         + secondary_weight * secondary_ess
@@ -803,6 +828,7 @@ def build_formula_v3_walk_forward(
         "calibration_secondary_count_median": float(np.median(secondary_count)),
         "calibration_minimum_global_samples": calibration_min_global_samples,
         "calibration_minimum_effective_samples": calibration_min_effective_samples,
+        "calibration_width_floor_log": calibration_width_floor_log,
         "calibration_source_counts": {
             str(key): int(value)
             for key, value in zip(*np.unique(calibration_source, return_counts=True))
@@ -853,7 +879,7 @@ def build_formula_v3_walk_forward(
             "fallback": f"global prior {calibration_fallback_days:g} days",
         },
         "calibration_quantiles": quantiles,
-        "calibration_sample_policy": "strictly past-only signed forecast errors; robust adaptation-scale inlier control; empirical effective sample size estimated by conservative time blocks",
+        "calibration_sample_policy": "strictly past-only signed forecast errors; robust adaptation-scale inlier control; empirical effective sample size estimated by conservative time blocks; independent minimum interval-width guard",
         "calibration_blending": "effective-sample weighted hierarchical shrinkage across seasonal, time-of-day, and global error distributions",
         "calibration_minimum_global_samples": calibration_min_global_samples,
         "calibration_minimum_effective_samples": calibration_min_effective_samples,
