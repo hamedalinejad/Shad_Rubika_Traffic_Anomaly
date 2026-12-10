@@ -152,7 +152,8 @@
         "hysteresis_min_relative_improvement": 0.05,
         "minimum_days_between_profile_changes": 7
       },
-      "description": "Formula V4 Shadow-only model. Per-series Level profiles are carried forward until an explicit 28-day walk-forward + 7-day holdout replay selects them automatically."
+      "description": "Formula V4 Shadow-only model. Per-series Level profiles are carried forward until an explicit 28-day walk-forward + 7-day holdout replay selects them automatically.",
+      "calibration_width_floor_log": 0.01
     }
   }
 }
