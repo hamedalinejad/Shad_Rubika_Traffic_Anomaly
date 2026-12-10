@@ -161,6 +161,7 @@ function formatPercent(value: number | null): string {
 }
 function nonNegativeAutoscaleInfo(
   original: () => AutoscaleInfo | null,
+  preservePositiveMinimum: boolean,
 ): AutoscaleInfo | null {
   const info = original();
   if (!info?.priceRange) return info;
@@ -168,7 +169,11 @@ function nonNegativeAutoscaleInfo(
     ...info,
     priceRange: {
       ...info.priceRange,
-      minValue: 0,
+      // Linear scale starts at zero; logarithmic scale must retain a
+      // strictly positive lower bound to remain mathematically defined.
+      minValue: preservePositiveMinimum
+        ? Math.max(Number.MIN_VALUE, info.priceRange.minValue)
+        : 0,
       maxValue: Math.max(0, info.priceRange.maxValue),
     },
   };
@@ -619,12 +624,17 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const [showScore, setShowScore] = useState(true);
   const [show95, setShow95] = useState(true);
   const [logScale, setLogScale] = useState(false);
+  const logScaleRef = useRef(false);
   const [rangePreset, setRangePreset] = useState("fit");
   const [selectRangeMode, setSelectRangeMode] = useState(false);
   const [brush, setBrush] = useState<{ startX: number; currentX: number } | null>(null);
   const [hasPreviousRange, setHasPreviousRange] = useState(false);
   const dragStartRef = useRef<{ time: UTCTimestamp; x: number } | null>(null);
   const previousRangeRef = useRef<{ from: Time; to: Time } | null>(null);
+
+  useEffect(() => {
+    logScaleRef.current = logScale;
+  }, [logScale]);
 
   useEffect(() => {
     dataByTimeRef.current = new Map(chartRows.map(({ point }) => [Number(toChartTime(point.timestamp_ms)), point]));
@@ -687,7 +697,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       priceLineVisible: false,
       crosshairMarkerVisible: true,
       priceFormat: { type: "custom", minMove: 0.000001, formatter: (price: number) => formatMetric(price, series.unit) },
-      autoscaleInfoProvider: nonNegativeAutoscaleInfo,
+      autoscaleInfoProvider: (original: () => AutoscaleInfo | null) =>
+        nonNegativeAutoscaleInfo(original, logScaleRef.current),
       title: "Expected",
     });
     const observed = main.addSeries(LineSeries, {
@@ -697,7 +708,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       priceLineVisible: true,
       crosshairMarkerVisible: true,
       priceFormat: { type: "custom", minMove: 0.000001, formatter: (price: number) => formatMetric(price, series.unit) },
-      autoscaleInfoProvider: nonNegativeAutoscaleInfo,
+      autoscaleInfoProvider: (original: () => AutoscaleInfo | null) =>
+        nonNegativeAutoscaleInfo(original, logScaleRef.current),
       title: "Observed",
     });
     const z = zChart.addSeries(LineSeries, {
