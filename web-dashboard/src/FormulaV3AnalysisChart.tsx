@@ -1339,6 +1339,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       <div className="formula-v3-history-meta">
         <span>History source: <b>Collector V4 Hot/Cold SQLite</b></span>
         <span>Level profile: <b>{levelProfileText}</b></span>
+        <span>Source feed: <b>{String(diagnostics.source_feed_status || "UNKNOWN")} · {String(diagnostics.requested_view_feed_scope || "UNKNOWN")}</b></span>
+        {finite(diagnostics.source_feed_age_seconds as number) && <span>Feed age: <b>{formatDurationHours(Number(diagnostics.source_feed_age_seconds) / 3600)}</b> · Limit: <b>{finite(diagnostics.source_feed_limit_seconds as number) ? formatDurationHours(Number(diagnostics.source_feed_limit_seconds) / 3600) : "—"}</b></span>}
         <span>Live causal context: <b>{historyDays} days</b></span>
         <span>Live history rows: <b>{historyRows === null ? "—" : historyRows.toLocaleString("en-US")}</b></span>
         <span>Cache: <b>{cacheHit ? "HIT · diagnostics restored" : "RECOMPUTED"}</b></span>
