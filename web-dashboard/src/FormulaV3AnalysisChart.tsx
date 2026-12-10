@@ -569,6 +569,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         barSpacing: 7,
         fixLeftEdge: false,
         fixRightEdge: false,
+        // Lightweight Charts formats axis ticks in the browser's local timezone
+        // unless a tick formatter is supplied. Keep axis labels aligned with
+        // the Tehran-local crosshair/diagnostic timestamps.
+        tickMarkFormatter: visibleTimeFormatter,
       },
       localization: { locale: "en-GB", timeFormatter: visibleTimeFormatter },
       handleScale: {
