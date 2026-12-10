@@ -134,7 +134,7 @@ def _safe_point(row: Any) -> dict[str, Any]:
         "status", "anomaly_status", "anomaly_direction",
         "calibration_source", "confidence", "data_quality_status",
     }
-    boolean_keys = {"level_winsorized", "seasonal_reference_break"}
+    boolean_keys = {"level_winsorized", "level_rate_limited", "seasonal_reference_break"}
     integer_keys = {
         "timestamp_ms", "reference_count", "reference_week_count",
         "level_sample_count", "calibration_sample_count",
@@ -144,7 +144,7 @@ def _safe_point(row: Any) -> dict[str, Any]:
     point_keys = (
         "timestamp_ms", "expected", "lower_50", "upper_50", "lower_80",
         "upper_80", "lower_95", "upper_95", "s95", "base", "level",
-        "sigma", "reference_sigma", "adaptation_scale", "residual",
+        "sigma", "reference_sigma", "adaptation_scale", "level_absolute_cap_log", "residual",
         "clean_residual", "expected_log1p", "value_log1p", "forecast_error",
         "seasonal_reference_score", "calibration_q025", "calibration_q10",
         "calibration_q25", "calibration_q75", "calibration_q90",
@@ -158,7 +158,7 @@ def _safe_point(row: Any) -> dict[str, Any]:
         "benchmark_last_week", "status", "anomaly_status",
         "anomaly_direction", "calibration_source", "confidence",
         "data_quality_status", "timestamp_gap_ms", "flatline_duration_ms",
-        "level_winsorized", "seasonal_reference_break",
+        "level_winsorized", "level_rate_limited", "seasonal_reference_break",
     )
     for key in point_keys:
         value = row.get(key)
