@@ -121,7 +121,7 @@ type SegmentStats = {
   coverage50: number | null;
   coverage80: number | null;
   bias: number | null;
-  medianZ: number | null;
+  medianScore: number | null;
 };
 
 const numberFormat = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
@@ -456,7 +456,7 @@ function buildSegmentStats(points: ModelPoint[], actualByTime: Map<number, numbe
     let valid50 = 0;
     let hits80 = 0;
     let valid80 = 0;
-    const zValues: number[] = [];
+    const scoreValues: number[] = [];
     for (const row of rows) {
       const point = row.point;
       absoluteActual += Math.abs(row.actual);
@@ -469,7 +469,7 @@ function buildSegmentStats(points: ModelPoint[], actualByTime: Map<number, numbe
         valid80 += 1;
         if (row.actual >= point.lower_80 && row.actual <= point.upper_80) hits80 += 1;
       }
-      if (finite(point.z)) zValues.push(point.z);
+      if (finite(point.s95)) scoreValues.push(point.s95);
     }
     return {
       label: "Window " + (index + 1),
@@ -479,7 +479,7 @@ function buildSegmentStats(points: ModelPoint[], actualByTime: Map<number, numbe
       coverage50: valid50 ? hits50 / valid50 * 100 : null,
       coverage80: valid80 ? hits80 / valid80 * 100 : null,
       bias: absoluteActual > 1e-12 ? signedError / absoluteActual * 100 : null,
-      medianZ: median(zValues),
+      medianScore: median(scoreValues),
     };
   }).filter((segment) => segment.count > 0);
 }
@@ -532,29 +532,32 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       upper50: point.upper_50,
       lower80: point.lower_80,
       upper80: point.upper_80,
+      lower95: point.lower_95 ?? null,
+      upper95: point.upper_95 ?? null,
     })),
     expected: chartRows.map(({ point, time }) => ({ time, value: point.expected as number })),
     observed: chartRows.filter((row) => finite(row.actual))
       .map((row) => ({ time: row.time, value: row.actual as number })),
-    z: chartRows.filter((row) => finite(row.point.z)).map(({ point, time }) => ({
+    z: chartRows.filter((row) => finite(row.point.s95)).map(({ point, time }) => ({
       time,
-      value: Math.max(-8, Math.min(8, point.z as number)),
+      value: Math.max(-8, Math.min(8, point.s95 as number)),
     })),
-    zM50Upper: chartRows.filter((row) => finite(row.point.m50))
-      .map(({ point, time }) => ({ time, value: point.m50 as number })),
-    zM50Lower: chartRows.filter((row) => finite(row.point.m50))
-      .map(({ point, time }) => ({ time, value: -(point.m50 as number) })),
-    zM80Upper: chartRows.filter((row) => finite(row.point.m80))
-      .map(({ point, time }) => ({ time, value: point.m80 as number })),
-    zM80Lower: chartRows.filter((row) => finite(row.point.m80))
-      .map(({ point, time }) => ({ time, value: -(point.m80 as number) })),
+    zM50Upper: chartRows.filter((row) => finite(row.point.s95))
+      .map(({ time }) => ({ time, value: 1 })),
+    zM50Lower: chartRows.filter((row) => finite(row.point.s95))
+      .map(({ time }) => ({ time, value: -1 })),
+    zM80Upper: chartRows.filter((row) => finite(row.point.s95))
+      .map(({ time }) => ({ time, value: 1.5 })),
+    zM80Lower: chartRows.filter((row) => finite(row.point.s95))
+      .map(({ time }) => ({ time, value: -1.5 })),
     firstTime: chartRows[0]?.time ?? null,
     lastTime: chartRows[chartRows.length - 1]?.time ?? null,
   }), [chartRows]);
+
   const chartYValues = [
     ...chartInput.expected.map(point => point.value),
     ...chartInput.observed.map(point => point.value),
-    ...chartInput.bands.flatMap(point => [point.lower50, point.upper50, point.lower80, point.upper80].filter(finite)),
+    ...chartInput.bands.flatMap(point => [point.lower50, point.upper50, point.lower80, point.upper80, point.lower95, point.upper95].filter(finite)),
   ];
   const canUseLogScale = chartYValues.length > 0 && chartYValues.every(value => value > 0);
 
@@ -581,7 +584,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const [showExpected, setShowExpected] = useState(true);
   const [show50, setShow50] = useState(true);
   const [show80, setShow80] = useState(true);
-  const [showZ, setShowZ] = useState(true);
+  const [showScore, setShowScore] = useState(true);
+  const [show95, setShow95] = useState(true);
   const [logScale, setLogScale] = useState(false);
   const [rangePreset, setRangePreset] = useState("fit");
   const [selectRangeMode, setSelectRangeMode] = useState(false);
@@ -880,8 +884,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   useEffect(() => {
     expectedSeriesRef.current?.applyOptions({ visible: showExpected });
     observedSeriesRef.current?.applyOptions({ visible: showObserved });
-    bandPrimitiveRef.current?.setVisibility(show50, show80);
-  }, [showObserved, showExpected, show50, show80]);
+    bandPrimitiveRef.current?.setVisibility(show50, show80, show95);
+  }, [showObserved, showExpected, show50, show80, show95]);
 
   const selected = selectedPoint || latest || null;
   const selectedActual = selected
@@ -1147,7 +1151,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <button type="button" aria-pressed={showExpected} onClick={() => setShowExpected((value) => !value)}><i className="expected" />Expected</button>
         <button type="button" aria-pressed={show50} onClick={() => setShow50((value) => !value)}><i className="band50" />50% calibrated band</button>
         <button type="button" aria-pressed={show80} onClick={() => setShow80((value) => !value)}><i className="band80" />80% calibrated band</button>
-        <button type="button" aria-pressed={showZ} onClick={() => setShowZ((value) => !value)}><i className="zscore" />Z-Score</button>
+        <button type="button" aria-pressed={showScore} onClick={() => setShowScore((value) => !value)}><i className="zscore" />Z-Score</button>
       </div>
 
       <div className="formula-v3-main-wrapper">
