@@ -1,0 +1,229 @@
+# Formula V4 — Technical Reference and Acceptance Contract
+
+**Branch:** \`newbaseline-v3.2\`  
+**Status:** implemented in code; production-data replay and runtime acceptance pending  
+**Activation:** offline preview and Live Shadow only  
+**Core / Active Baseline:** unchanged
+
+## 1. Scope
+
+Formula V4 replaces the V3 statistical path for the Shad/Rubika anomaly preview and Shadow output. It does not replace the Core Baseline, publish an Active Pointer, modify Collector raw data, or make an operational decision.
+
+The implementation deliberately keeps the existing module, API entry point, request fields, and dashboard navigation names where they are compatibility contracts. The algorithm revision and point payload identify the V4 semantics.
+
+## 2. Three independent references
+
+### 2.1 Seasonal Reference
+
+For timestamp \(t\), the reference candidates are the same clock slot from each of the previous six weeks, each with a \(\pm 3\)-slot neighbourhood. The maximum is 42 observations.
+
+\[
+Base_t = \operatorname{median}(R_t)
+\]
+
+\[
+ReferenceSigma_t = 1.4826\cdot MAD(R_t)
+\]
+
+ReferenceSigma has **no fixed 0.07 floor**. It describes historical dispersion only. It is not used to admit Level samples and it does not determine empirical prediction-band width.
+
+The reference remains independent from the adaptive correction. A sustained shift can move Adaptive Expected while the original seasonal reference continues to show a structural deviation.
+
+### 2.2 Adaptive Expected
+
+The residual to the seasonal reference is:
+
+\[
+r_t = \log(1+Actual_t)-Base_t
+\]
+
+AdaptationScale is calculated from the residual after removing a causal local median trend. The implementation uses a one-hour local median and a six-hour rolling median absolute detrended residual, scaled by 1.4826, with a configurable per-series floor.
+
+The old hard rejection gates have been removed:
+
+- \(|r_t/ReferenceSigma_t|<3\)
+- \(|(r_t-PriorLevel_t)/ReferenceSigma_t|<3\)
+- the dependent \`baseline_compatible\` mask
+
+They are replaced by two causal Winsorization stages around robust Level estimates. Large values are clipped to the permitted local range rather than discarded from the adaptation source. The model still requires qualified seasonal reference evidence before a row can train Level.
+
+The effective Level window and exclusion are per-series profile values. Current carried-forward profiles are intentionally marked pending replay:
+
+| Series | Window | Exclusion | Minimum accepted samples | Meaning |
+|---|---:|---:|---:|---|
+| Shad/Rubika Traffic | 1 h | 15 min | 20 | Existing faster traffic control; not yet re-selected by V4 replay |
+| Shad/Rubika Sessions | 6 h | 30 min | 90 | Existing Sessions control; not yet re-selected by V4 replay |
+
+Level has two independent constraints:
+
+1. A hard absolute correction limit, currently 0.80 in log1p space.
+2. A causal rolling 84-day p99 cap, bounded by the hard limit.
+
+There is also a separate per-sample movement limit, currently 0.003 log1p units per two-minute sample. The active absolute cap and whether the current sample was rate-limited are included in the point explanation.
+
+\[
+ExpectedLog_t = \max(0, Base_t+Level_t)
+\]
+
+\[
+Expected_t = \exp(ExpectedLog_t)-1
+\]
+
+The parameters are conservative starting controls. They must be evaluated against the actual Traffic and Sessions stores before any profile is considered accepted.
+
+### 2.3 Seasonal Calibration
+
+Calibration is performed directly on signed forecast errors:
+
+\[
+e_t=\log(1+Actual_t)-ExpectedLog_t
+\]
+
+Only strictly past observations are eligible. A robust local-scale guard excludes errors that are too large relative to AdaptationScale; this replaces the old \(|Z|<3\) filter rather than removing anomaly protection entirely.
+
+The calibration tiers are:
+
+1. **Primary:** same Tehran weekday and same 30-minute clock bin in the previous 56 days.
+2. **Secondary:** same 30-minute clock bin across weekdays in the previous 14 days.
+3. **Fallback:** global error distribution in the previous 14 days.
+
+Weights depend on available evidence and a conservative block-based effective sample estimate. The effective count is explicitly an estimate that accounts for temporal clustering; it is not a claim that two-minute samples are independent.
+
+Initial minimum evidence settings are:
+- primary tier: 4 historical occurrences;
+- secondary tier: 7 historical occurrences;
+- global tier: 500 valid errors;
+- blended effective sample threshold: 5.
+
+A separate 0.01 log1p interval-width guard prevents zero-width bands on flat or quantized signals. It is independent of ReferenceSigma.
+
+The resulting intervals use separate lower and upper quantiles:
+
+| Band | Lower error quantile | Upper error quantile |
+|---|---:|---:|
+| 50% | 25% | 75% |
+| 80% | 10% | 90% |
+| 95% | 2.5% | 97.5% |
+
+The bands may be asymmetric. They are empirical walk-forward intervals, not formal coverage guarantees.
+
+## 3. Anomaly evidence and severity
+
+The lower chart is now the **Normalized 95% Band Score (S95)**, not a Z-score.
+
+For a positive forecast error the denominator is the positive 97.5% error width; for a negative error it is the absolute lower 2.5% error width. Therefore S95 is signed and uses the matching side of an asymmetric interval.
+
+- \(|S95|\le 1\): inside the empirical 95% interval.
+- \(|S95|>1\): outside the empirical 95% interval.
+- \(|S95|>1.5\): critical score evidence, subject to persistence.
+
+The independent Seasonal Reference break is also retained as anomaly evidence. Thus a persistent shift cannot become invisible merely because Adaptive Expected has started to follow it.
+
+Initial persistence policy:
+- Warning: three consecutive samples with anomaly evidence.
+- Critical: ten consecutive samples with anomaly evidence, or more than 1.5 one-sided 95% widths for three consecutive samples.
+- Direction and elapsed duration are derived from actual timestamps. At a two-minute cadence, three consecutive samples span four minutes from first to third, and ten span eighteen minutes.
+- A timestamp gap resets persistence. A direction reversal starts a new excursion.
+
+The score thresholds are initial operating thresholds, not statistical guarantees. Replay must measure the false-alert rate and tune them if required.
+
+## 4. Confidence and data quality
+
+Confidence is based on four separately reported components:
+
+- Data Quality: recent observation density, reference completeness, and feed integrity.
+- Calibration Quality: effective calibration evidence.
+- Band Efficiency: empirical interval width relative to Expected.
+- Model Stability: Level movement and rate limiting.
+
+HIGH requires a calibrated point, score at least 0.80, effective calibration count at least 60, Data Quality at least 0.95, and Model Stability at least 0.75. New or under-calibrated series stay LOW/MEDIUM.
+
+Separate feed-quality states are exposed:
+- \`DATA_GAP\`: timestamp interval larger than 1.5 expected grid intervals.
+- \`FLATLINE\`: an exactly unchanged signal for at least one hour.
+- \`STALE_FEED\`: current source age exceeds the series schedule's configured expected lag plus retry tolerance.
+
+These states lower confidence; they do not turn a feed fault into a synthetic zero or alter Observed/Expected values.
+
+## 5. Explainability contract
+
+A selected point exposes:
+- Observed and Adaptive Expected;
+- Seasonal Base and residual to Base;
+- Adaptive Level, whether input was Winsorized, whether the rate limit applied, and the active absolute Level cap;
+- ReferenceSigma and AdaptationScale;
+- 50%, 80%, and 95% empirical intervals;
+- six signed calibration quantiles, calibration source, and effective sample estimate;
+- reference count out of 42 and independent reference weeks out of six;
+- S95, anomaly decision, direction and elapsed excursion duration;
+- confidence label/score and its data-quality state;
+- feed gap/flatline details when present.
+
+The V4 Frozen reference remains test-only. A legacy V3 artifact with m50/m80 is not reinterpreted as a V4 signed-error calibration artifact.
+
+## 6. Level profile selection and Replay
+
+Run from the repository root on an environment with the Collector V4 Hot/Cold SQLite stores:
+
+\`\`\`powershell
+python scripts/replay_formula_v4.py
+\`\`\`
+
+The default is read-only. It:
+- reads registered Series from Collector V4;
+- evaluates a 100-day causal history;
+- compares 30-minute, 1-hour, 2-hour, 4-hour, and 6-hour Level windows (plus the carried-forward control);
+- uses 28 days for selection and keeps the latest seven days as holdout;
+- scores WAPE, bias, 50/80/95 coverage, 95% relative width, outside-band duration, and Level absorption;
+- uses a 5% minimum improvement and holdout guardrails;
+- applies a seven-day minimum interval between profile changes;
+- emits CSV and JSON reports.
+
+Run one series only:
+
+\`\`\`powershell
+python scripts/replay_formula_v4.py --series-id SHAD_RUBIKA_TRAFFIC
+python scripts/replay_formula_v4.py --series-id SHAD_RUBIKA_SESSIONS
+\`\`\`
+
+The command also evaluates synthetic spikes, drops, ramps, persistent shifts, recovery time, flatline, a one-hour data gap, stale-feed age, duplicate timestamps, and a 60-second timestamp shift. It reports Tehran hour/weekday residual recurrence. It does **not** introduce a time-of-day Level correction automatically.
+
+After reviewing the JSON report, a passing profile can be persisted with an explicit action:
+
+\`\`\`powershell
+python scripts/replay_formula_v4.py --apply
+\`\`\`
+
+The apply path creates a backup of \`config/baseline.json\` before atomically updating only the selected \`level_profiles\`. It does not edit raw telemetry, artifacts, the live Shadow cache, the active Baseline pointer, or Core.
+
+The previous Sessions drift script is retained as a small compatibility entry point to the shared V4 Replay command.
+
+## 7. Cache and API compatibility
+
+- The API path remains \`dashboard_api.web_dashboard_live_formula_v3\` to preserve existing callers.
+- Cache model revision is 13 and the fingerprint includes \`model-v4\`; old V3 cached points are not reused.
+- The live causal context is 100 days to cover the longest dependency horizon.
+- The top-level \`effective_level_parameters\` metadata is copied into Diagnostics for the existing UI consumer.
+- Formula V4 remains Preview/Shadow only. No Core, active baseline, or rule semantics were changed.
+
+## 8. Deferred by design
+
+The following are not enabled in this first V4 revision:
+
+- Adaptive Conformal updates. First validate fixed empirical 50/80/95 bands on block-aware walk-forward results.
+- A direct hour-of-day/day-of-week Level correction. The Replay reports whether the residual pattern is recurrent; implementation waits for evidence.
+- Any model-driven Core Alert/Rule action or Active Baseline publication.
+
+## 9. Acceptance status and limitations
+
+The implementation and compatibility migration are present in this branch. The following are still required before declaring V4 accepted:
+
+1. Run \`scripts/replay_formula_v4.py\` against the actual Traffic and Sessions Collector V4 SQLite stores.
+2. Review candidate-by-candidate 28-day metrics and the seven-day holdout.
+3. Review all anomaly and data-quality scenarios, including whether the persistent seasonal break remains visible after Level adapts.
+4. Review Tehran time-of-day residual evidence before deciding whether an extra seasonal correction is justified.
+5. Confirm GitHub Actions Python validation and dashboard production build on this branch.
+6. Deploy to a non-operational Preview/Shadow environment and check the UI with real timestamps/units.
+7. Only after those checks, consider using \`--apply\` to store selected per-series Level profiles. Active Baseline / Core activation remains a separate explicit decision.
+
+No real production SQLite replay or live server acceptance is claimed by this document.
