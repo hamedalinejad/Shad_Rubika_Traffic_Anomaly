@@ -1,0 +1,201 @@
+"""Regression tests for Formula V4 replay event attribution and guardrails."""
+import json
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+import pandas as pd
+
+from scripts import replay_formula_v4 as replay
+
+
+class FormulaV4ReplayTests(unittest.TestCase):
+    @staticmethod
+    def _passing_quality_report():
+        return {
+            "flatline_1h": {"detected": True},
+            "data_gap_5h": {
+                "detected": True,
+                "level_freshness_guard_passed": True,
+                "confidence_reduced": True,
+            },
+            "duplicate_timestamp": {"detected_and_deduplicated": True},
+            "timestamp_shift_60s": {"canonical_grid_restored": True},
+            "stale_feed_injection": {"detected": True, "source_feed_status": "STALE"},
+        }
+
+    @staticmethod
+    def _passing_stress_report():
+        report = {}
+        for scenario in ("persistent_up_30", "persistent_down_30"):
+            report[scenario] = {
+                "1h": {
+                    "counterfactual_replay": True,
+                    "detected": True,
+                    "seasonal_reference_preserved": True,
+                    "level_absorption_ratio_at_event_end": 0.5,
+                    "first_warning_delay_ms": 2 * 60_000,
+                    "first_critical_delay_ms": 10 * 60_000,
+                    "recovery_delay_ms": 30 * 60_000,
+                }
+            }
+        for scenario in ("spike_up_30", "spike_down_30"):
+            report[scenario] = {
+                "counterfactual_replay": True,
+                "detected": True,
+                "first_evidence_delay_ms": 0,
+                "first_warning_delay_ms": None,
+                "first_critical_delay_ms": None,
+                "level_change_log_at_event_start": 0.0,
+                "recovery_delay_ms": 2 * 60_000,
+            }
+        for scenario in ("ramp_up_30", "ramp_down_30"):
+            report[scenario] = {
+                "counterfactual_replay": True,
+                "detected": True,
+                "first_evidence_delay_ms": 30 * 60_000,
+                "first_warning_delay_ms": 60 * 60_000,
+                "recovery_delay_ms": 20 * 60_000,
+            }
+        return report
+
+    def test_isolated_spike_passes_without_warning_or_critical(self):
+        result = replay.evaluate_replay_guardrails(
+            self._passing_stress_report(),
+            self._passing_quality_report(),
+            1.0,
+        )
+        self.assertTrue(result["checks"]["spike_up_30"])
+        self.assertTrue(result["checks"]["spike_down_30"])
+        self.assertTrue(result["passed"])
+
+    def test_isolated_spike_fails_if_persistence_warning_is_emitted(self):
+        stress = self._passing_stress_report()
+        stress["spike_up_30"]["first_warning_delay_ms"] = 0
+        result = replay.evaluate_replay_guardrails(
+            stress, self._passing_quality_report(), 1.0
+        )
+        self.assertFalse(result["checks"]["spike_up_30"])
+        self.assertIn("spike_up_30", result["failures"])
+
+    def test_stale_feed_guardrail_calls_production_freshness_function(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "config").mkdir()
+            config = {
+                "series": [{
+                    "series_id": "TEST_SERIES",
+                    "schedule": {
+                        "expected_lag_seconds": 30,
+                        "retry_lag_tolerance_seconds": 0,
+                    },
+                }]
+            }
+            (root / "config" / "collector.json").write_text(
+                json.dumps(config), encoding="utf-8"
+            )
+            old_timestamp = int(time.time() * 1000) - 300_000
+            points = [{
+                "timestamp_ms": old_timestamp,
+                "data_quality_status": "OK",
+                "confidence": "HIGH",
+                "confidence_score": 0.95,
+            }]
+            diagnostics = {}
+
+            replay._apply_feed_freshness(
+                points, diagnostics, root, "TEST_SERIES", old_timestamp
+            )
+
+            self.assertEqual(diagnostics["source_feed_status"], "STALE")
+            self.assertEqual(points[0]["data_quality_status"], "STALE_FEED")
+            self.assertEqual(points[0]["confidence"], "LOW")
+            self.assertLessEqual(points[0]["confidence_score"], 0.40)
+
+    def test_metrics_include_two_hour_coverage_and_alert_time_occupancy(self):
+        grid = 120_000
+        bucket_start = 1_700_000_000_000
+        bucket_start = (bucket_start // (2 * 60 * 60 * 1000)) * (2 * 60 * 60 * 1000)
+        count = 61
+        frame = pd.DataFrame({
+            "timestamp_ms": bucket_start + np.arange(count, dtype=np.int64) * grid,
+            "status": ["READY"] * count,
+            "value_raw": [100.0] * count,
+            "expected": [100.0] * count,
+            "lower_50": [90.0] * count,
+            "upper_50": [110.0] * count,
+            "lower_80": [80.0] * count,
+            "upper_80": [120.0] * count,
+            "lower_95": [70.0] * count,
+            "upper_95": [130.0] * count,
+            "s95": [0.0] * count,
+            "seasonal_reference_break": [False] * count,
+            "anomaly_status": (
+                ["WARNING"] * 15 + ["CRITICAL"] * 15 + ["NONE"] * 31
+            ),
+            "residual": [0.0] * count,
+            "level": [0.0] * count,
+        })
+
+        metrics = replay.calculate_metrics(frame)
+
+        self.assertEqual(metrics["coverage_50_2h_windows"], 1)
+        self.assertEqual(metrics["coverage_80_2h_windows"], 1)
+        self.assertEqual(metrics["coverage_95_2h_windows"], 1)
+        self.assertEqual(metrics["coverage_95_2h_median_pct"], 100.0)
+        self.assertGreater(metrics["normal_history_false_alert_time_pct"], 0.0)
+        self.assertGreater(metrics["normal_history_critical_time_pct"], 0.0)
+
+    def test_counterfactual_does_not_attribute_natural_post_event_warning(self):
+        start = 1_700_000_000_000
+        timestamps = start + np.arange(6, dtype=np.int64) * 120_000
+        baseline = pd.DataFrame({
+            "timestamp_ms": timestamps,
+            "s95": [0.0, 0.0, 0.0, 1.2, 1.2, 0.0],
+            "seasonal_reference_break": [False] * 6,
+            "anomaly_status": ["NONE", "NONE", "NONE", "WARNING", "WARNING", "NONE"],
+            "level": [0.0] * 6,
+            "residual": [0.0] * 6,
+            "seasonal_reference_score": [0.0] * 6,
+            "status": ["READY"] * 6,
+        })
+        injected = baseline.copy()
+        injected.loc[2, "s95"] = 2.0
+
+        prepared = pd.DataFrame({
+            "baseline_slot_timestamp_ms": timestamps,
+            "value": np.full(6, 100.0),
+        })
+        profile = {
+            "level_window_hours": 1.0,
+            "level_exclusion_hours": 0.25,
+            "minimum_level_samples": 20,
+        }
+        event_start = int(timestamps[2])
+        event_end = event_start
+
+        with patch.object(
+            replay, "synthetic_event",
+            return_value=(prepared.copy(), event_start, event_end),
+        ), patch.object(
+            replay, "build_formula_v3_walk_forward",
+            return_value=(injected, {"diagnostics": {"rows_ready": 6}}),
+        ):
+            result = replay.evaluate_anomaly_scenario(
+                prepared, {}, "TEST_SERIES", profile, "spike_up_30",
+                baseline_model=baseline,
+            )
+
+        self.assertTrue(result["counterfactual_replay"])
+        self.assertTrue(result["detected"])
+        self.assertEqual(result["first_evidence_delay_ms"], 0)
+        # The warning already existed in the no-injection counterfactual.
+        self.assertIsNone(result["first_warning_delay_ms"])
+        self.assertEqual(result["baseline_natural_warning_pct_during_event"], 0.0)
+
+
+if __name__ == "__main__":
+    unittest.main()
