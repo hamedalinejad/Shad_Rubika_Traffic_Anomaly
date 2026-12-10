@@ -338,6 +338,23 @@ def build_formula_v3_walk_forward(
     level_candidate = _rolling_median(
         level_source, f"{level_window_hours:g}h"
     )
+    # Causal 84-day p99 cap of previously observed Level candidates. A hard
+    # configured ceiling remains in force; when history is not yet sufficient,
+    # the hard ceiling is used until the rolling evidence becomes available.
+    level_candidate_abs = pd.Series(
+        np.abs(level_candidate), index=utc_index
+    )
+    historical_level_cap = level_candidate_abs.rolling(
+        "84D", min_periods=minimum_level_samples, closed="left"
+    ).quantile(0.99).to_numpy(dtype=np.float64)
+    level_absolute_cap = np.where(
+        np.isfinite(historical_level_cap),
+        np.minimum(
+            max_level_abs_log,
+            np.maximum(adaptation_scale_floor, historical_level_cap),
+        ),
+        max_level_abs_log,
+    )
     level_count = (
         level_count_source.rolling(
             f"{level_window_hours:g}h", min_periods=1, closed="both"
@@ -346,13 +363,15 @@ def build_formula_v3_walk_forward(
 
     # Bound both total correction and per-sample movement.
     level = np.full(n, np.nan, dtype=np.float64)
+    level_rate_limited = np.zeros(n, dtype=bool)
     previous_level = np.nan
     clipped_level_count = 0
     for index, candidate in enumerate(level_candidate):
         if not np.isfinite(candidate):
             level[index] = previous_level
             continue
-        bounded = float(np.clip(candidate, -max_level_abs_log, max_level_abs_log))
+        absolute_limit = float(level_absolute_cap[index])
+        bounded = float(np.clip(candidate, -absolute_limit, absolute_limit))
         if np.isfinite(previous_level):
             delta = bounded - previous_level
             limited_delta = float(np.clip(
@@ -362,6 +381,7 @@ def build_formula_v3_walk_forward(
             ))
             if abs(limited_delta - delta) > 1e-12:
                 clipped_level_count += 1
+                level_rate_limited[index] = True
             bounded = previous_level + limited_delta
         level[index] = bounded
         previous_level = bounded
@@ -783,6 +803,8 @@ def build_formula_v3_walk_forward(
         "level_winsorized": np.isfinite(clean_residual) & (
             np.abs(clean_residual - residual) > 1e-12
         ),
+        "level_absolute_cap_log": level_absolute_cap,
+        "level_rate_limited": level_rate_limited,
         "expected": expected_raw,
         "expected_log1p": expected_log1p,
         "forecast_error": forecast_error,
@@ -839,6 +861,8 @@ def build_formula_v3_walk_forward(
             )
         )),
         "level_rate_limited_steps": int(clipped_level_count),
+        "level_absolute_cap_median_log": float(np.nanmedian(level_absolute_cap)),
+        "level_absolute_cap_p99_log": float(np.nanquantile(level_absolute_cap, 0.99)),
         "prior_level_available": int(np.isfinite(prior_level).sum()),
         "adaptation_scale_median": float(np.nanmedian(adaptation_scale)),
         "reference_sigma_median": float(np.nanmedian(reference_sigma)),
@@ -857,6 +881,7 @@ def build_formula_v3_walk_forward(
             "exclusion_hours": level_exclusion_hours,
             "minimum_samples": minimum_level_samples,
             "max_absolute_log_correction": max_level_abs_log,
+            "historical_p99_window_days": 84,
             "max_step_log_per_sample": max_level_step_log_per_sample,
         },
         "level_sample_count_median": float(np.median(level_count[level_count > 0])) if np.any(level_count > 0) else 0.0,
@@ -910,7 +935,8 @@ def build_formula_v3_walk_forward(
         "level_admission_policy": "two causal winsorization stages around prior robust Level; no residual/sigma hard rejection",
         "level_window": f"[t-{level_window_hours + level_exclusion_hours:g}h, t-{level_exclusion_hours:g}h]",
         "level_limits": {
-            "absolute_log_correction": max_level_abs_log,
+            "absolute_log_correction": "min(configured hard cap, causal p99 of prior 84-day Level candidates)",
+            "configured_hard_cap_log": max_level_abs_log,
             "max_log_step_per_sample": max_level_step_log_per_sample,
         },
         "calibration_timezone": "Asia/Tehran",
