@@ -23,6 +23,40 @@ def _median(values: list[float] | np.ndarray) -> float:
     return float(np.median(array)) if array.size else float("nan")
 
 
+def _weighted_empirical_quantiles(
+    values: np.ndarray,
+    weights: np.ndarray,
+    quantiles: dict[str, float],
+) -> dict[str, float]:
+    """Return weighted empirical inverse-CDF quantiles from a pooled sample."""
+    sample_values = np.asarray(values, dtype=np.float64)
+    sample_weights = np.asarray(weights, dtype=np.float64)
+    valid = (
+        np.isfinite(sample_values)
+        & np.isfinite(sample_weights)
+        & (sample_weights > 0)
+    )
+    if not np.any(valid):
+        return {name: float("nan") for name in quantiles}
+    sample_values = sample_values[valid]
+    sample_weights = sample_weights[valid]
+    order = np.argsort(sample_values, kind="mergesort")
+    ordered_values = sample_values[order]
+    cumulative_weight = np.cumsum(sample_weights[order], dtype=np.float64)
+    total_weight = float(cumulative_weight[-1])
+    if not np.isfinite(total_weight) or total_weight <= 0:
+        return {name: float("nan") for name in quantiles}
+    result: dict[str, float] = {}
+    for name, q in quantiles.items():
+        target = min(1.0, max(0.0, float(q))) * total_weight
+        position = min(
+            len(ordered_values) - 1,
+            int(np.searchsorted(cumulative_weight, target, side="left")),
+        )
+        result[name] = float(ordered_values[position])
+    return result
+
+
 def build_formula_v3_walk_forward(
     frame: pd.DataFrame,
     *,
@@ -349,20 +383,35 @@ def build_formula_v3_walk_forward(
         ),
         max_level_abs_log,
     )
+    # This is the live rolling support count at each timestamp. Do not carry
+    # an older qualified count forward: after a long gap, a single resumed
+    # sample must not inherit the pre-gap sample count.
     level_count = (
         level_count_source.rolling(
             f"{level_window_hours:g}h", min_periods=1, closed="both"
         ).sum().reindex(utc_index).fillna(0).to_numpy(dtype=np.int32)
     )
 
-    # Bound both total correction and per-sample movement.
+    # Bound both total correction and per-sample movement. Level is frozen when
+    # the *current* window does not contain enough qualified samples; that
+    # preserves the last estimate without pretending its evidence is fresh.
     level = np.full(n, np.nan, dtype=np.float64)
     level_rate_limited = np.zeros(n, dtype=bool)
+    last_level_update_timestamp_ms = np.full(n, np.nan, dtype=np.float64)
+    level_staleness_ms = np.full(n, np.nan, dtype=np.float64)
     previous_level = np.nan
+    previous_level_update_timestamp_ms = np.nan
     clipped_level_count = 0
     for index, candidate in enumerate(level_candidate):
-        if not np.isfinite(candidate):
+        enough_current_samples = int(level_count[index]) >= minimum_level_samples
+        if not np.isfinite(candidate) or not enough_current_samples:
             level[index] = previous_level
+            if np.isfinite(previous_level_update_timestamp_ms):
+                last_level_update_timestamp_ms[index] = previous_level_update_timestamp_ms
+                level_staleness_ms[index] = max(
+                    0.0,
+                    float(timestamps[index]) - previous_level_update_timestamp_ms,
+                )
             continue
         absolute_limit = float(level_absolute_cap[index])
         bounded = float(np.clip(candidate, -absolute_limit, absolute_limit))
@@ -379,14 +428,9 @@ def build_formula_v3_walk_forward(
             bounded = previous_level + limited_delta
         level[index] = bounded
         previous_level = bounded
-
-    qualified_level_count = np.where(
-        level_count >= minimum_level_samples, level_count, np.nan
-    )
-    level_count = (
-        pd.Series(qualified_level_count, index=utc_index)
-        .ffill().fillna(0).to_numpy(dtype=np.int32)
-    )
+        previous_level_update_timestamp_ms = float(timestamps[index])
+        last_level_update_timestamp_ms[index] = previous_level_update_timestamp_ms
+        level_staleness_ms[index] = 0.0
     level_compute_seconds = perf_counter() - level_started
 
     expected_log1p = np.maximum(0.0, base + level)
@@ -397,6 +441,8 @@ def build_formula_v3_walk_forward(
         np.isfinite(forecast_error)
         & qualified_reference
         & (level_count >= minimum_level_samples)
+        & np.isfinite(level_staleness_ms)
+        & (level_staleness_ms <= level_staleness_limit_ms)
     )
 
     # Keep abnormal points out of future calibration using a robust local
@@ -425,18 +471,6 @@ def build_formula_v3_walk_forward(
     secondary_bucket = half_hour_bin
     calibration_started = perf_counter()
 
-    def grouped_rolling_quantile(
-        values: np.ndarray, buckets: np.ndarray, window: str, q: float
-    ) -> np.ndarray:
-        output = np.full(n, np.nan, dtype=np.float64)
-        for bucket in np.unique(buckets):
-            indexes = np.flatnonzero(buckets == bucket)
-            sample = pd.Series(values[indexes], index=utc_index[indexes])
-            output[indexes] = sample.rolling(
-                window, min_periods=1, closed="left"
-            ).quantile(q).to_numpy(dtype=np.float64)
-        return output
-
     def grouped_rolling_count(
         mask: np.ndarray, buckets: np.ndarray, window: str
     ) -> np.ndarray:
@@ -460,22 +494,6 @@ def build_formula_v3_walk_forward(
         "q90": 0.90,
         "q975": 0.975,
     }
-    primary_quantiles: dict[str, np.ndarray] = {}
-    secondary_quantiles: dict[str, np.ndarray] = {}
-    global_quantiles: dict[str, np.ndarray] = {}
-    for name, quantile_value in quantiles.items():
-        primary_quantiles[name] = grouped_rolling_quantile(
-            calibration_errors, primary_bucket, primary_window, quantile_value
-        )
-        secondary_quantiles[name] = grouped_rolling_quantile(
-            calibration_errors, secondary_bucket, secondary_window, quantile_value
-        )
-        global_quantiles[name] = pd.Series(
-            calibration_errors, index=utc_index
-        ).rolling(
-            secondary_window, min_periods=1, closed="left"
-        ).quantile(quantile_value).to_numpy(dtype=np.float64)
-
     primary_count = grouped_rolling_count(
         calibration_inlier, primary_bucket, primary_window
     )
@@ -493,18 +511,9 @@ def build_formula_v3_walk_forward(
     primary_ess = np.minimum(primary_count, calibration_primary_days / 7.0)
     secondary_ess = np.minimum(secondary_count, calibration_fallback_days)
     global_ess = global_count / 15.0
-    primary_ok = (
-        (primary_count >= calibration_min_primary_samples)
-        & np.isfinite(primary_quantiles["q025"])
-    )
-    secondary_ok = (
-        (secondary_count >= calibration_min_secondary_samples)
-        & np.isfinite(secondary_quantiles["q025"])
-    )
-    global_ok = (
-        (global_count >= calibration_min_global_samples)
-        & np.isfinite(global_quantiles["q025"])
-    )
+    primary_ok = primary_count >= calibration_min_primary_samples
+    secondary_ok = secondary_count >= calibration_min_secondary_samples
+    global_ok = global_count >= calibration_min_global_samples
 
     primary_weight = np.where(
         primary_ok, primary_ess / (primary_ess + 8.0), 0.0
@@ -529,14 +538,137 @@ def build_formula_v3_walk_forward(
         out=np.zeros(n, dtype=np.float64), where=total_weight > 0,
     )
 
-    calibrated_quantiles: dict[str, np.ndarray] = {}
-    for name in quantiles:
-        calibrated_quantiles[name] = (
-            np.nan_to_num(primary_quantiles[name], nan=0.0) * primary_weight
-            + np.nan_to_num(secondary_quantiles[name], nan=0.0) * secondary_weight
-            + np.nan_to_num(global_quantiles[name], nan=0.0) * global_weight
+    # Build a pooled weighted empirical distribution, rather than averaging
+    # tier quantile values (which can erase opposing tails). Every active tier
+    # contributes its normalized hierarchical mass; samples within that tier
+    # share the tier's mass equally. The large global tier is deterministically
+    # and evenly thinned to a bounded 512-point temporal sample for runtime.
+    calibrated_quantiles: dict[str, np.ndarray] = {
+        name: np.full(n, np.nan, dtype=np.float64) for name in quantiles
+    }
+    global_sample_limit = 512
+    primary_history: dict[int, Any] = {}
+    secondary_history: dict[int, Any] = {}
+    global_history_timestamps: list[int] = []
+    global_history_errors: list[float] = []
+    global_history_head = 0
+    primary_window_ms = int(calibration_primary_days * DAY_MS)
+    secondary_window_ms = int(calibration_fallback_days * DAY_MS)
+
+    from collections import deque
+
+    for index in range(n):
+        timestamp = int(timestamps[index])
+        primary_cutoff = timestamp - primary_window_ms
+        secondary_cutoff = timestamp - secondary_window_ms
+
+        while (
+            global_history_head < len(global_history_timestamps)
+            and global_history_timestamps[global_history_head] < secondary_cutoff
+        ):
+            global_history_head += 1
+
+        primary_bucket_id = int(primary_bucket[index])
+        secondary_bucket_id = int(secondary_bucket[index])
+        primary_values_history = primary_history.setdefault(
+            primary_bucket_id, deque()
         )
-        calibrated_quantiles[name][total_weight <= 0] = np.nan
+        secondary_values_history = secondary_history.setdefault(
+            secondary_bucket_id, deque()
+        )
+        while (
+            primary_values_history
+            and primary_values_history[0][0] < primary_cutoff
+        ):
+            primary_values_history.popleft()
+        while (
+            secondary_values_history
+            and secondary_values_history[0][0] < secondary_cutoff
+        ):
+            secondary_values_history.popleft()
+
+        pool_values: list[np.ndarray] = []
+        pool_weights: list[np.ndarray] = []
+
+        if primary_weight[index] > 0 and primary_values_history:
+            values_tier = np.fromiter(
+                (item[1] for item in primary_values_history),
+                dtype=np.float64,
+            )
+            pool_values.append(values_tier)
+            pool_weights.append(np.full(
+                len(values_tier),
+                float(primary_weight[index]) / len(values_tier),
+                dtype=np.float64,
+            ))
+
+        if secondary_weight[index] > 0 and secondary_values_history:
+            values_tier = np.fromiter(
+                (item[1] for item in secondary_values_history),
+                dtype=np.float64,
+            )
+            pool_values.append(values_tier)
+            pool_weights.append(np.full(
+                len(values_tier),
+                float(secondary_weight[index]) / len(values_tier),
+                dtype=np.float64,
+            ))
+
+        global_available = len(global_history_timestamps) - global_history_head
+        if global_weight[index] > 0 and global_available > 0:
+            if global_available <= global_sample_limit:
+                selected_positions = range(
+                    global_history_head, len(global_history_errors)
+                )
+            else:
+                selected_positions = np.linspace(
+                    global_history_head,
+                    len(global_history_errors) - 1,
+                    global_sample_limit,
+                    dtype=np.int64,
+                )
+            values_tier = np.fromiter(
+                (global_history_errors[position] for position in selected_positions),
+                dtype=np.float64,
+            )
+            if values_tier.size:
+                pool_values.append(values_tier)
+                pool_weights.append(np.full(
+                    len(values_tier),
+                    float(global_weight[index]) / len(values_tier),
+                    dtype=np.float64,
+                ))
+
+        if pool_values:
+            pooled_values = np.concatenate(pool_values)
+            pooled_weights = np.concatenate(pool_weights)
+            pooled = _weighted_empirical_quantiles(
+                pooled_values, pooled_weights, quantiles
+            )
+            for name, value in pooled.items():
+                calibrated_quantiles[name][index] = value
+
+        # Closed-left semantics: add the current calibration error only after
+        # evaluating this timestamp, so it can never calibrate its own band.
+        if calibration_inlier[index]:
+            error_value = float(forecast_error[index])
+            global_history_timestamps.append(timestamp)
+            global_history_errors.append(error_value)
+            primary_values_history.append((timestamp, error_value))
+            secondary_values_history.append((timestamp, error_value))
+
+        # Bound retained global history memory while preserving the active tail.
+        if global_history_head >= 4096:
+            del global_history_timestamps[:global_history_head]
+            del global_history_errors[:global_history_head]
+            global_history_head = 0
+
+    calibrated_quantiles_available = np.isfinite(
+        calibrated_quantiles["q025"]
+    )
+    total_weight = np.where(
+        calibrated_quantiles_available, total_weight, 0.0
+    )
 
     # A small independent log-space width floor prevents zero-width intervals
     # on flat/quantized series. It is not derived from ReferenceSigma.
@@ -604,9 +736,15 @@ def build_formula_v3_walk_forward(
         & (reference_count >= minimum_reference_samples)
         & (reference_week_count >= minimum_reference_weeks)
     )
+    level_staleness_limit_ms = int(
+        max(level_window_hours, 1.0 / 6.0) * 3_600_000
+    )
     has_level = (
-        has_reference & np.isfinite(level)
+        has_reference
+        & np.isfinite(level)
         & (level_count >= minimum_level_samples)
+        & np.isfinite(level_staleness_ms)
+        & (level_staleness_ms <= level_staleness_limit_ms)
     )
     calibrated = (
         has_level & finite_bands & (total_weight > 0)
@@ -772,11 +910,17 @@ def build_formula_v3_walk_forward(
         np.minimum(1.0, calibration_effective_n / 60.0)
         * calibration_coverage_quality
     )
+    # Band width and expected value must be measured in the same raw units.
+    # A one-unit floor keeps the ratio finite near zero without mixing log space.
     width95_relative = np.divide(
-        upper_log95 - lower_log95,
-        np.maximum(expected_log1p, 0.1),
+        upper95 - lower95,
+        np.maximum(expected_raw, 1.0),
         out=np.full(n, np.nan, dtype=np.float64),
-        where=np.isfinite(upper_log95) & np.isfinite(lower_log95),
+        where=(
+            np.isfinite(upper95)
+            & np.isfinite(lower95)
+            & np.isfinite(expected_raw)
+        ),
     )
     band_efficiency_score = np.where(
         np.isfinite(width95_relative),
@@ -841,6 +985,8 @@ def build_formula_v3_walk_forward(
         "clean_residual": clean_residual,
         "level": level,
         "level_sample_count": level_count,
+        "last_level_update_timestamp_ms": last_level_update_timestamp_ms,
+        "level_staleness_ms": level_staleness_ms,
         "level_winsorized": np.isfinite(clean_residual) & (
             np.abs(clean_residual - residual) > 1e-12
         ),
@@ -935,6 +1081,23 @@ def build_formula_v3_walk_forward(
             "max_step_log_per_sample": max_level_step_log_per_sample,
         },
         "level_sample_count_median": float(np.median(level_count[level_count > 0])) if np.any(level_count > 0) else 0.0,
+        "level_sample_count_current_median": float(np.median(level_count)),
+        "level_staleness_ms_median": (
+            float(np.nanmedian(level_staleness_ms))
+            if np.isfinite(level_staleness_ms).any() else None
+        ),
+        "level_staleness_ms_max": (
+            float(np.nanmax(level_staleness_ms))
+            if np.isfinite(level_staleness_ms).any() else None
+        ),
+        "last_level_update_timestamp_ms": (
+            int(last_level_update_timestamp_ms[np.isfinite(last_level_update_timestamp_ms)][-1])
+            if np.isfinite(last_level_update_timestamp_ms).any() else None
+        ),
+        "level_staleness_limit_ms": level_staleness_limit_ms,
+        "calibration_weighted_sample_limit": global_sample_limit,
+        "calibration_quantile_method": "weighted_pooled_empirical_ecdf_global_temporal_sample_cap_512",
+        "band_efficiency_formula": "1 / (1 + (upper_95_raw - lower_95_raw) / max(expected_raw, 1 raw unit))",
         "calibration_sample_count_median": float(np.median(calibration_sample_count[calibration_sample_count > 0])) if np.any(calibration_sample_count > 0) else 0.0,
         "calibration_effective_n_median": float(np.nanmedian(calibration_effective_n)),
         "calibration_coverage95_14d_median": (
@@ -951,6 +1114,8 @@ def build_formula_v3_walk_forward(
         "calibration_minimum_global_samples": calibration_min_global_samples,
         "calibration_minimum_effective_samples": calibration_min_effective_samples,
         "calibration_width_floor_log": calibration_width_floor_log,
+        "calibration_quantile_method": "weighted pooled empirical inverse-CDF across eligible historical samples; global tier is systematically thinned to 512 timestamp-spaced samples",
+        "band_efficiency_formula": "1 / (1 + raw 95% interval width / max(raw Expected, 1 raw unit))",
         "calibration_source_counts": {
             str(key): int(value)
             for key, value in zip(*np.unique(calibration_source, return_counts=True))
@@ -977,8 +1142,8 @@ def build_formula_v3_walk_forward(
     metadata = {
         "algorithm": "causal_weekly_reference_adaptive_level_hierarchical_error_calibration_v4",
         "algorithm_version": 4,
-        "algorithm_revision": "4.0.1",
-        "level_mask_version": 3,
+        "algorithm_revision": "4.0.2",
+        "level_mask_version": 4,
         "artifact_schema_version": 3,
         "expected_output_scale": "raw",
         "transform": "log1p",
@@ -988,10 +1153,10 @@ def build_formula_v3_walk_forward(
         "minimum_reference_samples": minimum_reference_samples,
         "minimum_reference_weeks": minimum_reference_weeks,
         "minimum_level_samples": minimum_level_samples,
-        "readiness_policy_version": 3,
+        "readiness_policy_version": 4,
         "reference_sigma_formula": "1.4826 * MAD of up to 42 six-week references; no fixed floor and not used to size bands",
         "adaptation_scale_formula": "max(1.4826 * rolling median absolute residual after local 1h median trend removal, configured per-series floor)",
-        "level_admission_policy": "two causal winsorization stages around prior robust Level; no residual/sigma hard rejection",
+        "level_admission_policy": "two causal winsorization stages around prior robust Level; current rolling sample count required; Level freezes and becomes stale when current support is insufficient; no residual/sigma hard rejection",
         "level_window": f"[t-{level_window_hours + level_exclusion_hours:g}h, t-{level_exclusion_hours:g}h]",
         "level_limits": {
             "absolute_log_correction": "min(configured hard cap, causal p99 of prior 84-day Level candidates)",
