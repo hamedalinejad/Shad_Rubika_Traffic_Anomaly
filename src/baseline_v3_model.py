@@ -675,9 +675,17 @@ def build_formula_v3_walk_forward(
             current_start_ms = 0
             current_direction = "NONE"
             continue
+        point_direction = "UP" if residual[index] >= 0 else "DOWN"
+        if current_streak > 0 and point_direction != current_direction:
+            # A direction reversal is a new excursion, not a continuation of
+            # the previous warning/critical persistence streak.
+            current_streak = 0
+            critical_score_streak = 0
+            current_start_ms = 0
+            current_direction = "NONE"
         if current_streak == 0:
             current_start_ms = int(timestamp)
-            current_direction = "UP" if residual[index] >= 0 else "DOWN"
+            current_direction = point_direction
         current_streak += 1
         score_value = s95[index]
         if np.isfinite(score_value) and abs(float(score_value)) > alert_critical_score:
