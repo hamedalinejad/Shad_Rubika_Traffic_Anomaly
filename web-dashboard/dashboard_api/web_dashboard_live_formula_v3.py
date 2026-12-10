@@ -301,8 +301,8 @@ def _historical_artifact_rows(
                 continue
             eligible = [row for row in cached_rows if int(row["source_ts"]) < before_ms]
             if eligible:
-                return eligible, f"saved_formula_v3_artifact:{artifact_hash}", str(artifact.relative_to(project_root))
-            return [], f"saved_formula_v3_artifact_empty:{artifact_hash}", str(artifact.relative_to(project_root))
+                return eligible, f"saved_formula_v4_artifact:{artifact_hash}", str(artifact.relative_to(project_root))
+            return [], f"saved_formula_v4_artifact_empty:{artifact_hash}", str(artifact.relative_to(project_root))
     return [], "no_matching_saved_artifact", None
 
 
@@ -696,7 +696,7 @@ def build_live_formula_v3_shadow(
                     )
                     # Most dashboard refreshes happen between Collector cycles.
                     # If neither raw store changed, serve the derived tail without
-                    # scanning 84 days of SQLite rows or rebuilding its digest.
+                    # scanning the 100-day causal context or rebuilding its digest.
                     cached_result = _read_cached(
                         cache_path, series_id, revision_fingerprint, timestamps
                     )
@@ -790,11 +790,11 @@ def build_live_formula_v3_shadow(
                     "historical_context_source": artifact_fingerprint,
                     "historical_context_artifact": artifact_path,
                 })
-                # Formula V3 uses only the authoritative Collector V4 Hot/Cold observations.
+                # Formula V4 uses only the authoritative Collector V4 Hot/Cold observations.
                 rows = v4_rows
                 fingerprint = f"{bus_fingerprint}:source:collector_v4_sqlite"
                 fingerprint = revision_fingerprint or (
-                    f"{fingerprint}:model-v3-r{_CACHE_MODEL_REVISION}:{config_signature}"
+                    f"{fingerprint}:model-v4-r{_CACHE_MODEL_REVISION}:{config_signature}"
                 )
                 cached_result = _read_cached(cache_path, series_id, fingerprint, timestamps)
                 if cached_result is not None:
