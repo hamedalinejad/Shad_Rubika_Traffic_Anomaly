@@ -57,6 +57,9 @@ type ModelPoint = {
   model_stability_score?: number | null;
   anomaly_status?: string | null;
   anomaly_direction?: string | null;
+  data_quality_status?: string | null;
+  timestamp_gap_ms?: number | null;
+  flatline_duration_ms?: number | null;
   seasonal_reference_score?: number | null;
   seasonal_reference_break?: boolean | null;
   level_winsorized?: boolean | null;
@@ -1261,13 +1264,14 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <div><span>NORMALIZED 95% SCORE</span><strong>{formatNumber(selected?.s95)}</strong></div>
         <div><span>95% BAND DECISION</span><strong>{selectedBandStatus}</strong></div>
         <div><span>EXCURSION DIRECTION / DURATION</span><strong>{selected?.anomaly_direction || "NONE"} · {selectedExcursionDuration}</strong></div>
-        <div><span>CONFIDENCE</span><strong>{selectedConfidence} · {finite(selected?.confidence_score) ? ((selected?.confidence_score as number) * 100).toFixed(0) + "%" : "—"}</strong></div>
+        <div><span>CONFIDENCE / DATA QUALITY</span><strong>{selectedConfidence} · {selected?.data_quality_status || "UNKNOWN"} · {finite(selected?.confidence_score) ? ((selected?.confidence_score as number) * 100).toFixed(0) + "%" : "—"}</strong></div>
         <div><span>SEASONAL BASE · LOG1P</span><strong>{formatNumber(selected?.base)}</strong></div>
         <div><span>ADAPTIVE LEVEL · LOG1P</span><strong>{formatNumber(selected?.level)} · {selected?.level_winsorized ? "WINSORIZED INPUT" : "UNCLIPPED INPUT"}</strong></div>
         <div><span>REFERENCE SIGMA · LOG1P</span><strong>{formatNumber(selected?.reference_sigma ?? selected?.sigma)}</strong></div>
         <div><span>ADAPTATION SCALE · LOG1P</span><strong>{formatNumber(selected?.adaptation_scale)}</strong></div>
         <div><span>RESIDUAL TO SEASONAL BASE · LOG1P</span><strong>{formatNumber(selected?.residual)}</strong></div>
         <div><span>SEASONAL REFERENCE EVIDENCE</span><strong>{selected?.seasonal_reference_break ? "BREAK" : "WITHIN"} · {formatNumber(selected?.seasonal_reference_score)}</strong></div>
+        <div><span>FEED INTEGRITY</span><strong>{selected?.data_quality_status || "UNKNOWN"}{finite(selected?.timestamp_gap_ms) && selected.timestamp_gap_ms > 0 ? " · gap " + Math.round(selected.timestamp_gap_ms / 1000) + "s" : ""}{finite(selected?.flatline_duration_ms) && selected.flatline_duration_ms > 0 ? " · flatline " + formatDurationHours(selected.flatline_duration_ms / 3_600_000) : ""}</strong></div>
         <div><span>CALIBRATION SOURCE</span><strong>{selected?.calibration_source || "—"}</strong></div>
         <div><span>CALIBRATION EFFECTIVE N</span><strong>{finite(selected?.calibration_effective_n) ? formatNumber(selected.calibration_effective_n) : "—"}</strong></div>
         <div><span>ERROR QUANTILES · LOG1P</span><strong>{formatNumber(selected?.calibration_q025)} / {formatNumber(selected?.calibration_q10)} / {formatNumber(selected?.calibration_q25)} · {formatNumber(selected?.calibration_q75)} / {formatNumber(selected?.calibration_q90)} / {formatNumber(selected?.calibration_q975)}</strong></div>
