@@ -402,6 +402,9 @@ def build_formula_v3_walk_forward(
     previous_level = np.nan
     previous_level_update_timestamp_ms = np.nan
     clipped_level_count = 0
+    level_staleness_limit_ms = int(
+        max(level_window_hours, 1.0 / 6.0) * 3_600_000
+    )
     for index, candidate in enumerate(level_candidate):
         enough_current_samples = int(level_count[index]) >= minimum_level_samples
         if not np.isfinite(candidate) or not enough_current_samples:
@@ -735,9 +738,6 @@ def build_formula_v3_walk_forward(
         np.isfinite(base)
         & (reference_count >= minimum_reference_samples)
         & (reference_week_count >= minimum_reference_weeks)
-    )
-    level_staleness_limit_ms = int(
-        max(level_window_hours, 1.0 / 6.0) * 3_600_000
     )
     has_level = (
         has_reference
