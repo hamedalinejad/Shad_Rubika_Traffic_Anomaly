@@ -397,6 +397,7 @@ def evaluate_anomaly_scenario(
     baseline_critical = baseline["anomaly_status"].astype(str).eq("CRITICAL").to_numpy(dtype=bool)
     injected_critical = model["anomaly_status"].astype(str).eq("CRITICAL").to_numpy(dtype=bool)
     induced_critical = injected_critical & ~baseline_critical
+    induced_alert = induced_warning | induced_critical
 
     timestamps = model["timestamp_ms"].to_numpy(dtype=np.int64)
     event_mask = (timestamps >= event_start) & (timestamps <= event_end)
