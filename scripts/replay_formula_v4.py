@@ -634,7 +634,7 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
 
     report: dict[str, Any] = {
-        "algorithm_revision": "4.0.0",
+        "algorithm_revision": "4.0.1",
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "history_days": HISTORY_DAYS,
         "selection_days": selection_days,

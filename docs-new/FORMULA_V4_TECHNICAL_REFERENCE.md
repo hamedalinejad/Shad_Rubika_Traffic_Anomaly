@@ -9,7 +9,7 @@
 
 Formula V4 replaces the V3 statistical path for the Shad/Rubika anomaly preview and Shadow output. It does not replace the Core Baseline, publish an Active Pointer, modify Collector raw data, or make an operational decision.
 
-The implementation deliberately keeps the existing module, API entry point, request fields, and dashboard navigation names where they are compatibility contracts. The algorithm revision and point payload identify the V4 semantics.
+The current implementation revision is 4.0.1. The implementation deliberately keeps the existing module, API entry point, request fields, and dashboard navigation names where they are compatibility contracts. The algorithm revision and point payload identify the V4 semantics.
 
 ## 2. Three independent references
 

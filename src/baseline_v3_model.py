@@ -877,7 +877,9 @@ def build_formula_v3_walk_forward(
         "data_quality_score": data_quality_score,
         "calibration_quality_score": calibration_quality_score,
         "calibration_coverage95_14d": calibration_coverage95_14d,
-        "calibration_coverage_sample_count_14d": calibration_evaluated_14d.astype(np.int32),
+        "calibration_coverage_sample_count_14d": np.nan_to_num(
+            calibration_evaluated_14d, nan=0.0, posinf=0.0, neginf=0.0
+        ).astype(np.int32),
         "band_efficiency_score": band_efficiency_score,
         "model_stability_score": model_stability_score,
         "level_rate_limited_fraction_24h": level_rate_limited_fraction_24h,
@@ -934,7 +936,10 @@ def build_formula_v3_walk_forward(
             float(np.nanmedian(calibration_coverage95_14d))
             if np.isfinite(calibration_coverage95_14d).any() else None
         ),
-        "calibration_coverage_sample_count_14d_median": float(np.median(calibration_evaluated_14d)),
+        "calibration_coverage_sample_count_14d_median": (
+            float(np.nanmedian(calibration_evaluated_14d))
+            if np.isfinite(calibration_evaluated_14d).any() else 0.0
+        ),
         "level_rate_limited_fraction_24h_median": float(np.nanmedian(level_rate_limited_fraction_24h)),
         "calibration_primary_count_median": float(np.median(primary_count)),
         "calibration_secondary_count_median": float(np.median(secondary_count)),
@@ -967,7 +972,7 @@ def build_formula_v3_walk_forward(
     metadata = {
         "algorithm": "causal_weekly_reference_adaptive_level_hierarchical_error_calibration_v4",
         "algorithm_version": 4,
-        "algorithm_revision": "4.0.0",
+        "algorithm_revision": "4.0.1",
         "level_mask_version": 3,
         "artifact_schema_version": 3,
         "expected_output_scale": "raw",
