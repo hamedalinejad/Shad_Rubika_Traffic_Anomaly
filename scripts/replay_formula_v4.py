@@ -211,32 +211,41 @@ def synthetic_event(
     prepared: pd.DataFrame,
     event: str,
 ) -> tuple[pd.DataFrame, int, int]:
+    """Inject a deterministic event with an observable post-event recovery period."""
     frame = prepared.copy()
     values = frame["value"].to_numpy(dtype=np.float64).copy()
     count = len(values)
-    latest = int(frame["baseline_slot_timestamp_ms"].iloc[-1])
+    timestamps = frame["baseline_slot_timestamp_ms"].to_numpy(dtype=np.int64)
     slots_per_hour = 30
-    event_end = latest
+    slots_per_day = 24 * slots_per_hour
+
     if event in {"spike_up_30", "spike_down_30"}:
-        index = count - 31
+        # Put the isolated event three days before the end so recovery is measurable.
+        index = count - 3 * slots_per_day
         values[index] *= 1.30 if event == "spike_up_30" else 0.70
-        event_start = int(frame["baseline_slot_timestamp_ms"].iloc[index])
-        event_end = event_start
+        start_index = end_index = index
     elif event in {"ramp_up_30", "ramp_down_30"}:
-        size = min(count, 4 * slots_per_hour)
-        start = count - size
-        factor = np.linspace(1.0, 1.30 if event == "ramp_up_30" else 0.70, size)
-        values[start:] *= factor
-        event_start = int(frame["baseline_slot_timestamp_ms"].iloc[start])
+        # Four-hour ramp followed by at least two days of unchanged source regime.
+        size = 4 * slots_per_hour
+        start_index = count - (2 * slots_per_day + size)
+        end_index = start_index + size - 1
+        factor = np.linspace(
+            1.0, 1.30 if event == "ramp_up_30" else 0.70, size
+        )
+        values[start_index:end_index + 1] *= factor
     elif event in {"persistent_up_30", "persistent_down_30"}:
-        size = min(count, 4 * 24 * slots_per_hour)
-        start = count - size
-        values[start:] *= 1.30 if event == "persistent_up_30" else 0.70
-        event_start = int(frame["baseline_slot_timestamp_ms"].iloc[start])
+        # Four-day persistent shift, followed by two days of baseline recovery.
+        size = 4 * slots_per_day
+        start_index = count - (6 * slots_per_day)
+        end_index = start_index + size - 1
+        values[start_index:end_index + 1] *= (
+            1.30 if event == "persistent_up_30" else 0.70
+        )
     else:
         raise ValueError(f"Unknown anomaly scenario: {event}")
+
     frame["value"] = values
-    return frame, event_start, event_end
+    return frame, int(timestamps[start_index]), int(timestamps[end_index])
 
 
 def evaluate_anomaly_scenario(
@@ -266,11 +275,18 @@ def evaluate_anomaly_scenario(
     warning = after.loc[after["anomaly_status"].isin(["WARNING", "CRITICAL"])]
     critical = after.loc[after["anomaly_status"].eq("CRITICAL")]
     last = model.iloc[-1]
-    absorption = (
-        abs(float(last["level"])) / max(abs(float(last["residual"])), 1e-9)
-        if finite(last["level"]) is not None and finite(last["residual"]) is not None
-        else None
-    )
+    event_end_row = model.loc[model["timestamp_ms"].eq(event_end)]
+    event_end_point = event_end_row.iloc[-1] if not event_end_row.empty else last
+
+    def absorption_ratio(point: pd.Series) -> float | None:
+        level_value = finite(point.get("level"))
+        residual_value = finite(point.get("residual"))
+        if level_value is None or residual_value is None:
+            return None
+        return abs(level_value) / max(abs(residual_value), 1e-9)
+
+    absorption = absorption_ratio(last)
+    absorption_at_event_end = absorption_ratio(event_end_point)
 
     recovery_ms = None
     if event_end < int(model["timestamp_ms"].iloc[-1]):
@@ -305,6 +321,10 @@ def evaluate_anomaly_scenario(
         "first_warning_delay_ms": first_warning - event_start if first_warning is not None else None,
         "first_critical_delay_ms": first_critical - event_start if first_critical is not None else None,
         "level_absorption_ratio_at_end": round(absorption, 4) if absorption is not None else None,
+        "level_absorption_ratio_at_event_end": (
+            round(absorption_at_event_end, 4)
+            if absorption_at_event_end is not None else None
+        ),
         "seasonal_reference_preserved": bool(
             after["seasonal_reference_break"].fillna(False).any()
         ),
@@ -721,13 +741,16 @@ def main() -> None:
                 stress_report[scenario] = evaluate_anomaly_scenario(
                     prepared, formula_cfg, series_id, chosen_profile, scenario
                 )
+            schedule = collector_series.get(series_id, {}).get("schedule") or {}
+            expected_lag = float(schedule.get("expected_lag_seconds", 300))
+            retry_tolerance = max(0.0, float(schedule.get("retry_lag_tolerance_seconds", 0)))
             data_quality_report = evaluate_data_quality_scenarios(
                 prepared,
                 formula_cfg,
                 series_id,
                 chosen_profile,
                 now_ms,
-                float((collector_series.get(series_id, {}).get("schedule") or {}).get("expected_lag_seconds", 300)),
+                expected_lag + retry_tolerance,
             )
 
             profile_to_store = {
