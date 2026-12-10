@@ -1,4 +1,4 @@
-"""Causal formula-based anomaly reference engine (v3).
+"""Causal formula-based anomaly reference engine (v4).
 
 Offline walk-forward artifact builder. It does not publish an active Baseline
 or evaluate live points.
@@ -29,7 +29,7 @@ def build_formula_v3_walk_forward(
     config: dict[str, Any],
     check_stop: Callable[[], None] | None = None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Build causal Base/Residual/Level/Expected/Z and calibrated bands."""
+    """Build causal seasonal Base, adaptive Expected, empirical bands and anomaly evidence."""
     if frame is None or frame.empty:
         raise RuntimeError("Formula v3 requires non-empty prepared historical data.")
     required = {"baseline_slot_timestamp_ms", "value"}
@@ -869,6 +869,7 @@ def build_formula_v3_walk_forward(
             "high_requires_effective_n": 60,
             "high_requires_data_quality": 0.95,
         },
+        "effective_level_parameters": diagnostics["effective_level_parameters"],
         "diagnostics": diagnostics,
         "activation": "offline_preview_and_live_shadow_only",
     }
