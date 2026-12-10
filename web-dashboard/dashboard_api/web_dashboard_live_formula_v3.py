@@ -350,8 +350,9 @@ def _normalise_observations(rows: list[dict[str, Any]]) -> pd.DataFrame:
 
 
 def _latest_ready_artifact_anchor(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Get the latest fully calibrated V3 parameter snapshot from the saved artifact."""
+    """Get the latest fully calibrated Formula V4 snapshot from a saved artifact."""
     latest: dict[str, Any] | None = None
+    quantile_keys = ("q025", "q10", "q25", "q75", "q90", "q975")
     for row in rows:
         if str(row.get("artifact_status") or "").upper() != "READY":
             continue
@@ -360,20 +361,23 @@ def _latest_ready_artifact_anchor(rows: list[dict[str, Any]]) -> dict[str, Any] 
         except (TypeError, ValueError, OverflowError):
             continue
         level = _finite(row.get("level"))
-        m50 = _finite(row.get("m50"))
-        m80 = _finite(row.get("m80"))
-        if timestamp <= 0 or level is None or m50 is None or m80 is None:
+        quantiles = {key: _finite(row.get(key)) for key in quantile_keys}
+        if timestamp <= 0 or level is None or any(value is None for value in quantiles.values()):
             continue
-        if m50 < 0 or m80 < m50:
+        if not (
+            quantiles["q025"] <= quantiles["q10"] <= quantiles["q25"]
+            <= quantiles["q75"] <= quantiles["q90"] <= quantiles["q975"]
+        ):
             continue
         if latest is None or timestamp > int(latest["timestamp_ms"]):
             latest = {
                 "timestamp_ms": timestamp,
                 "level": level,
-                "m50": m50,
-                "m80": m80,
+                **quantiles,
+                "calibration_effective_n": _finite(row.get("calibration_effective_n")),
                 "level_sample_count": _finite(row.get("level_sample_count")),
                 "calibration_sample_count": _finite(row.get("calibration_sample_count")),
+                "calibration_source": str(row.get("calibration_source") or "unknown"),
             }
     return latest
 
@@ -385,29 +389,27 @@ def _build_frozen_reference_points(
     formula_cfg: dict[str, Any],
     anchor: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Project the saved V3 seasonal reference onto current live timestamps.
+    """Project a frozen Formula V4 anchor onto live timestamps for visual comparison.
 
-    Weekly Base/Sigma are recalculated from the saved artifact's raw observations.
-    Level and the calibrated m50/m80 quantiles are frozen at the latest READY
-    artifact row. This is a deliberately test-only overlay for immediate visual
-    validation; it is not the rolling live V3 model and must never be treated as
-    operational READY or published to Core.
+    The six-week Base is recalculated from immutable artifact observations;
+    Level and signed empirical error quantiles are frozen at the last READY row.
+    This is deliberately test-only and is never operational READY or Core input.
     """
     anchor = anchor or _latest_ready_artifact_anchor(artifact_rows)
     if anchor is None:
         return [], {
-            "mode": "frozen_historical_v3_test_only",
+            "mode": "frozen_historical_v4_test_only",
             "status": "unavailable",
-            "reason": "No saved READY V3 anchor was loaded for this V4-only live evaluation, so the optional frozen-reference test cannot be constructed. Formula V4 Live is recomputed independently from Collector V4.",
+            "reason": "No saved READY Formula V4 artifact with signed error quantiles is available.",
             "not_operational_ready": True,
         }
 
     historical = _normalise_observations(artifact_rows)
     if historical.empty:
         return [], {
-            "mode": "frozen_historical_v3_test_only",
+            "mode": "frozen_historical_v4_test_only",
             "status": "unavailable",
-            "reason": "The saved Formula v3 artifact has no usable raw observations for weekly references.",
+            "reason": "The saved Formula V4 artifact has no usable raw observations for weekly references.",
             "anchor_timestamp_ms": anchor["timestamp_ms"],
             "not_operational_ready": True,
         }
@@ -436,13 +438,18 @@ def _build_frozen_reference_points(
         if timestamp > 0 and value is not None and value > -1:
             live_by_timestamp[timestamp] = value
 
-    sigma_floor = _finite(formula_cfg.get("sigma_floor"))
-    sigma_floor = sigma_floor if sigma_floor is not None and sigma_floor > 0 else 0.07
     anchor_level = float(anchor["level"])
-    m50 = float(anchor["m50"])
-    m80 = float(anchor["m80"])
+    q025, q10, q25 = (float(anchor[key]) for key in ("q025", "q10", "q25"))
+    q75, q90, q975 = (float(anchor[key]) for key in ("q75", "q90", "q975"))
     points: list[dict[str, Any]] = []
     reference_counts: list[int] = []
+
+    def raw_scale(value: float) -> float | None:
+        try:
+            converted = math.expm1(value)
+        except (OverflowError, ValueError):
+            return None
+        return converted if math.isfinite(converted) else None
 
     for timestamp in sorted(set(int(value) for value in timestamps if int(value) > 0)):
         slot = _slot(timestamp)
@@ -451,53 +458,48 @@ def _build_frozen_reference_points(
             week_target = slot - week * _WEEK_MS
             for offset in range(-3, 4):
                 reference_slot = week_target + offset * _GRID_MS
-                # Every reference is strictly earlier than the live point.
                 if reference_slot < slot and reference_slot in history_by_slot:
                     references.append(math.log1p(history_by_slot[reference_slot]))
 
         reference_count = len(references)
         reference_counts.append(reference_count)
         actual = live_by_timestamp.get(timestamp)
-        base = sigma = expected_log1p = expected = None
-        lower_50 = upper_50 = lower_80 = upper_80 = z = residual = None
+        base = reference_sigma = expected_log1p = expected = None
+        lower_50 = upper_50 = lower_80 = upper_80 = None
+        lower_95 = upper_95 = s95 = residual = None
         status = "FROZEN_REFERENCE_INSUFFICIENT"
 
         if references:
             base_value = float(np.median(np.asarray(references, dtype=np.float64)))
             mad = float(np.median(np.abs(np.asarray(references, dtype=np.float64) - base_value)))
-            sigma_value = max(1.4826 * mad, sigma_floor)
-            expected_log_value = base_value + anchor_level
-
-            def _raw_scale(value: float) -> float | None:
-                try:
-                    converted = math.expm1(value)
-                except (OverflowError, ValueError):
-                    return None
-                return converted if math.isfinite(converted) else None
-
-            expected_value = _raw_scale(expected_log_value)
-            lower_50_value = _raw_scale(expected_log_value - m50 * sigma_value)
-            upper_50_value = _raw_scale(expected_log_value + m50 * sigma_value)
-            lower_80_value = _raw_scale(expected_log_value - m80 * sigma_value)
-            upper_80_value = _raw_scale(expected_log_value + m80 * sigma_value)
+            reference_sigma_value = 1.4826 * mad
+            expected_log_value = max(0.0, base_value + anchor_level)
+            expected_value = raw_scale(expected_log_value)
+            lower_50_value = raw_scale(max(0.0, expected_log_value + q25))
+            upper_50_value = raw_scale(expected_log_value + q75)
+            lower_80_value = raw_scale(max(0.0, expected_log_value + q10))
+            upper_80_value = raw_scale(expected_log_value + q90)
+            lower_95_value = raw_scale(max(0.0, expected_log_value + q025))
+            upper_95_value = raw_scale(expected_log_value + q975)
             if all(value is not None for value in (
-                expected_value, lower_50_value, upper_50_value, lower_80_value, upper_80_value
+                expected_value, lower_50_value, upper_50_value,
+                lower_80_value, upper_80_value, lower_95_value, upper_95_value,
             )):
                 base = base_value
-                sigma = sigma_value
+                reference_sigma = reference_sigma_value
                 expected_log1p = expected_log_value
                 expected = expected_value
                 lower_50, upper_50 = lower_50_value, upper_50_value
                 lower_80, upper_80 = lower_80_value, upper_80_value
+                lower_95, upper_95 = lower_95_value, upper_95_value
                 if actual is not None:
                     actual_log1p = math.log1p(actual)
-                    z = (actual_log1p - expected_log_value) / sigma_value
+                    error = actual_log1p - expected_log_value
+                    side_width = q975 if error >= 0 else abs(q025)
+                    s95 = error / side_width if abs(side_width) > 1e-9 else None
                     residual = actual_log1p - base_value
                     status = "FROZEN_TEST"
                 else:
-                    # Do not advertise a reference-only curve as a live test.
-                    # The exact live observation must be present in the same Bus
-                    # timestamp sent by the Dashboard.
                     status = "FROZEN_LIVE_VALUE_MISSING"
 
         points.append({
@@ -510,30 +512,39 @@ def _build_frozen_reference_points(
             "upper_50": upper_50,
             "lower_80": lower_80,
             "upper_80": upper_80,
-            "z": z,
+            "lower_95": lower_95,
+            "upper_95": upper_95,
+            "s95": s95,
             "base": base,
             "level": anchor_level,
-            "sigma": sigma,
+            "sigma": reference_sigma,
+            "reference_sigma": reference_sigma,
             "residual": residual,
             "reference_count": reference_count,
             "level_sample_count": anchor.get("level_sample_count"),
             "calibration_sample_count": anchor.get("calibration_sample_count"),
-            "m50": m50,
-            "m80": m80,
+            "calibration_effective_n": anchor.get("calibration_effective_n"),
+            "calibration_source": anchor.get("calibration_source"),
             "anchor_timestamp_ms": int(anchor["timestamp_ms"]),
             "benchmark_last_week": history_by_slot.get(slot - _WEEK_MS),
+            "confidence": "LOW",
+            "anomaly_status": "NONE",
+            "anomaly_direction": "NONE",
             "status": status,
         })
 
     valid_points = [point for point in points if point["status"] == "FROZEN_TEST"]
-    reference_points = [point for point in points if point["status"] in {"FROZEN_TEST", "FROZEN_LIVE_VALUE_MISSING"}]
+    reference_points = [
+        point for point in points
+        if point["status"] in {"FROZEN_TEST", "FROZEN_LIVE_VALUE_MISSING"}
+    ]
     meta = {
-        "mode": "frozen_historical_v3_test_only",
+        "mode": "frozen_historical_v4_test_only",
         "status": "available" if valid_points else (
             "live_value_missing" if reference_points else "insufficient_reference"
         ),
         "reason": None if valid_points else (
-            "Saved V3 references were found, but no exact matching usable live Bus observations were available."
+            "Saved V4 references were found, but no exact matching usable live source observations were available."
             if reference_points else "No requested live timestamp has a usable saved weekly reference."
         ),
         "not_operational_ready": True,
@@ -541,8 +552,11 @@ def _build_frozen_reference_points(
         "reference_only_points": len(reference_points) - len(valid_points),
         "anchor_timestamp_ms": int(anchor["timestamp_ms"]),
         "anchor_level_log1p": anchor_level,
-        "anchor_m50": m50,
-        "anchor_m80": m80,
+        "anchor_calibration_quantiles": {
+            "q025": q025, "q10": q10, "q25": q25,
+            "q75": q75, "q90": q90, "q975": q975,
+        },
+        "anchor_calibration_effective_n": anchor.get("calibration_effective_n"),
         "anchor_level_sample_count": anchor.get("level_sample_count"),
         "anchor_calibration_sample_count": anchor.get("calibration_sample_count"),
         "reference_max_samples": 42,
@@ -553,7 +567,6 @@ def _build_frozen_reference_points(
         "reference_count_median": float(np.median(reference_counts)) if reference_counts else 0.0,
     }
     return points, meta
-
 
 def _read_cached(
     cache_path: Path,
