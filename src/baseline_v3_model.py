@@ -93,10 +93,10 @@ def build_formula_v3_walk_forward(
     max_level_step_log_per_sample = float(cfg.get("max_level_step_log_per_sample", 0.003))
     calibration_primary_days = float(cfg.get("calibration_primary_days", 56))
     calibration_fallback_days = float(cfg.get("calibration_fallback_days", 14))
-    calibration_min_primary_samples = int(cfg.get("calibration_min_primary_samples", 30))
-    calibration_min_secondary_samples = int(cfg.get("calibration_min_secondary_samples", 60))
+    calibration_min_primary_samples = int(cfg.get("calibration_min_primary_samples", 4))
+    calibration_min_secondary_samples = int(cfg.get("calibration_min_secondary_samples", 7))
     calibration_min_global_samples = int(cfg.get("calibration_min_global_samples", 500))
-    calibration_min_effective_samples = float(cfg.get("calibration_min_effective_samples", 30))
+    calibration_min_effective_samples = float(cfg.get("calibration_min_effective_samples", 5))
     alert_warning_streak = int(cfg.get("alert_warning_streak", 3))
     alert_critical_streak = int(cfg.get("alert_critical_streak", 10))
     alert_critical_score = float(cfg.get("alert_critical_score", 1.5))
@@ -470,8 +470,8 @@ def build_formula_v3_walk_forward(
 
     # Conservative block-based effective sample size: weekly blocks for the
     # seasonal tier, daily blocks for the local tier, and 30-minute blocks globally.
-    primary_ess = np.minimum(primary_count / 8.0, calibration_primary_days / 7.0)
-    secondary_ess = np.minimum(secondary_count / 15.0, calibration_fallback_days)
+    primary_ess = np.minimum(primary_count, calibration_primary_days / 7.0)
+    secondary_ess = np.minimum(secondary_count, calibration_fallback_days)
     global_ess = global_count / 15.0
     primary_ok = (
         (primary_count >= calibration_min_primary_samples)
@@ -487,13 +487,13 @@ def build_formula_v3_walk_forward(
     )
 
     primary_weight = np.where(
-        primary_ok, primary_ess / (primary_ess + 20.0), 0.0
+        primary_ok, primary_ess / (primary_ess + 8.0), 0.0
     )
     secondary_weight = np.where(
-        secondary_ok, secondary_ess / (secondary_ess + 20.0), 0.0
+        secondary_ok, secondary_ess / (secondary_ess + 14.0), 0.0
     )
     global_weight = np.where(
-        global_ok, global_ess / (global_ess + 40.0), 0.0
+        global_ok, global_ess / (global_ess + 80.0), 0.0
     )
     total_weight = primary_weight + secondary_weight + global_weight
     primary_weight = np.divide(
@@ -563,12 +563,12 @@ def build_formula_v3_walk_forward(
         & (level_count >= minimum_level_samples)
     )
     calibrated = (
-        has_level & finite_bands & global_ok
+        has_level & finite_bands & (total_weight > 0)
         & (calibration_effective_n >= calibration_min_effective_samples)
     )
 
     # Signed Normalized 95% Band Score, using the applicable asymmetric side.
-    positive_width = calibrated_quantiles["q975"]
+    positive_width = np.abs(calibrated_quantiles["q975"])
     negative_width = np.abs(calibrated_quantiles["q025"])
     positive_score = np.divide(
         forecast_error, positive_width,
