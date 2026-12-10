@@ -398,12 +398,15 @@ def build_formula_v3_walk_forward(
         calibration_inlier, forecast_error, np.nan
     )
 
+    # Calendar buckets follow the project's explicit Tehran timezone contract;
+    # UTC remains the clock for causal elapsed-time rolling windows.
+    tehran_index = utc_index.tz_convert("Asia/Tehran")
     minute_of_day = (
-        utc_index.hour.to_numpy(dtype=np.int16) * 60
-        + utc_index.minute.to_numpy(dtype=np.int16)
+        tehran_index.hour.to_numpy(dtype=np.int16) * 60
+        + tehran_index.minute.to_numpy(dtype=np.int16)
     )
     half_hour_bin = (minute_of_day // 30).astype(np.int16)
-    weekday = utc_index.dayofweek.to_numpy(dtype=np.int8)
+    weekday = tehran_index.dayofweek.to_numpy(dtype=np.int8)
     primary_bucket = weekday * 48 + half_hour_bin
     secondary_bucket = half_hour_bin
     calibration_started = perf_counter()
@@ -910,8 +913,9 @@ def build_formula_v3_walk_forward(
             "absolute_log_correction": max_level_abs_log,
             "max_log_step_per_sample": max_level_step_log_per_sample,
         },
+        "calibration_timezone": "Asia/Tehran",
         "calibration_window": {
-            "primary": f"same weekday and 30-minute clock bin over prior {calibration_primary_days:g} days",
+            "primary": f"same Tehran weekday and 30-minute clock bin over prior {calibration_primary_days:g} days",
             "secondary": f"same 30-minute clock bin over prior {calibration_fallback_days:g} days",
             "fallback": f"global prior {calibration_fallback_days:g} days",
         },
