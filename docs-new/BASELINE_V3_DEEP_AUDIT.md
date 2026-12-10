@@ -1,3 +1,18 @@
+# وضعیت Formula V4 در شاخه \`newbaseline-v3.2\` — 2026-12-10
+
+> این بخش وضعیت جاری را ثبت می‌کند. ادامه سند یک Snapshot ممیزی Formula V3 در 2026-11-28 است؛ یافته‌های تاریخی آن را نباید بدون تطبیق با کد V4، باگ جاری تلقی کرد.
+>
+> - هسته Formula V4، مسیر Shadow API/Cache، قرارداد pointهای UI و Replay تخصصی در همین شاخه تغییر کرده‌اند.
+> - دو دروازه سخت \`abs(residual/sigma)<3\` و \`abs(centered_residual/sigma)<3\`، و شرط قدیمی \`abs(Z)<3\` از مسیر مدل V4 حذف شده‌اند.
+> - کالیبراسیون signed error سلسله‌مراتبی، باندهای نامتقارن ۵۰/۸۰/۹۵، S95، Seasonal Reference evidence، confidence چهارعاملی و quality states پیاده‌سازی شده‌اند.
+> - Replay انتخاب پروفایل و سناریوهای فشار اضافه شده است؛ اجرای آن روی SQLite واقعی و تصمیم ذخیره پروفایل هنوز انجام نشده است.
+> - هیچ Core/Active Baseline/Active Pointer تغییر نکرده است. Formula V4 فقط Offline Preview و Live Shadow است.
+> - CI، build فرانت‌اند و Runtime پذیرش واقعی باید از شواهد آخرین Run/محیط اجرا گزارش شوند؛ وجود فایل Workflow به معنی Pass شدن نیست.
+>
+> مرجع فرمول و قرارداد فنی: [FORMULA_V4_TECHNICAL_REFERENCE.md](FORMULA_V4_TECHNICAL_REFERENCE.md)
+
+---
+
 # ممیزی عمیق Formula V3 — وضعیت کد، مغایرت‌ها و کارهای باقی‌مانده
 
 > **توجه: این سند در اصل یک Snapshot تاریخی از 2026-11-28 است و یافته‌های زیر را نباید بدون تطبیق با کد فعلی، باگ جاری تلقی کرد.** شاخه و معماری از آن زمان تغییر کرده‌اند.
