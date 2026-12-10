@@ -38,9 +38,6 @@ def build_formula_v3_walk_forward(
         raise ValueError(f"Formula v3 input is missing columns: {missing}")
 
     cfg = dict(config) if isinstance(config, dict) else {}
-    # Formula V3.1 supports narrowly scoped per-series Level profiles. The
-    # seasonal Base, robust Sigma, 3-sigma admission mask and calibration
-    # policy remain common and cannot be changed through this override.
     series_id = None
     if "series_id" in frame.columns:
         series_ids = {
@@ -49,52 +46,100 @@ def build_formula_v3_walk_forward(
             if str(value).strip()
         }
         if len(series_ids) > 1:
-            raise ValueError("Formula v3 requires exactly one series_id per input frame.")
+            raise ValueError("Formula V4 requires exactly one series_id per input frame.")
         if series_ids:
             series_id = next(iter(series_ids))
-    series_overrides = cfg.get("series_overrides", {})
-    if not isinstance(series_overrides, dict):
-        raise ValueError("Formula v3 series_overrides must be an object.")
-    selected_override = series_overrides.get(series_id, {}) if series_id else {}
-    if selected_override is None:
-        selected_override = {}
-    if not isinstance(selected_override, dict):
-        raise ValueError(f"Formula v3 override for {series_id!r} must be an object.")
-    allowed_level_overrides = {
+
+    # Automatically selected, persisted per-series profiles replace manually
+    # maintained series_overrides. The replay command owns profile selection.
+    level_profiles = cfg.get("level_profiles", {})
+    if not isinstance(level_profiles, dict):
+        raise ValueError("Formula V4 level_profiles must be an object.")
+    selected_profile = level_profiles.get(series_id, {}) if series_id else {}
+    if selected_profile is None:
+        selected_profile = {}
+    if not isinstance(selected_profile, dict):
+        raise ValueError(f"Formula V4 level profile for {series_id!r} must be an object.")
+    allowed_profile_keys = {
         "level_window_hours",
         "level_exclusion_hours",
         "minimum_level_samples",
+        "selection_status",
+        "selected_at_utc",
+        "validation_score",
     }
-    unknown_overrides = sorted(set(selected_override) - allowed_level_overrides)
-    if unknown_overrides:
+    unknown_profile_keys = sorted(set(selected_profile) - allowed_profile_keys)
+    if unknown_profile_keys:
         raise ValueError(
-            "Formula v3 per-series overrides may change only Level parameters; "
-            f"unsupported keys: {unknown_overrides}"
+            "Formula V4 level profiles contain unsupported keys: "
+            f"{unknown_profile_keys}"
         )
-    cfg.update(selected_override)
-    series_override_applied = bool(selected_override)
+    cfg.update({
+        key: value for key, value in selected_profile.items()
+        if key in {"level_window_hours", "level_exclusion_hours", "minimum_level_samples"}
+    })
+    level_profile_source = str(selected_profile.get("selection_status") or "global_default")
     weeks = int(cfg.get("history_weeks", 6))
     radius = int(cfg.get("window_radius_slots", 3))
-    sigma_floor = float(cfg.get("sigma_floor", 0.07))
-    level_window_hours = float(cfg.get("level_window_hours", 24))
-    level_exclusion_hours = float(cfg.get("level_exclusion_hours", 2))
-    calibration_days = float(cfg.get("calibration_days", 14))
-    calibration_coverage = float(cfg.get("minimum_calibration_coverage_ratio", 0.95))
-    minimum_reference_samples = int(cfg.get("minimum_reference_samples", 18))
-    minimum_reference_weeks = int(cfg.get("minimum_reference_weeks", 4))
-    minimum_level_samples = int(cfg.get("minimum_level_samples", 180))
+    level_window_hours = float(cfg.get("level_window_hours", 2.0))
+    level_exclusion_hours = float(cfg.get("level_exclusion_hours", 0.25))
+    minimum_level_samples = int(cfg.get(
+        "minimum_level_samples",
+        max(12, int(round(level_window_hours * 30 * 0.5))),
+    ))
+    adaptation_scale_floor = float(cfg.get("adaptation_scale_floor", 0.01))
+    winsor_clip_scale = float(cfg.get("winsor_clip_scale", 4.0))
+    max_level_abs_log = float(cfg.get("max_level_abs_log", 0.80))
+    max_level_step_log_per_sample = float(cfg.get("max_level_step_log_per_sample", 0.003))
+    calibration_primary_days = float(cfg.get("calibration_primary_days", 56))
+    calibration_fallback_days = float(cfg.get("calibration_fallback_days", 14))
+    calibration_min_primary_samples = int(cfg.get("calibration_min_primary_samples", 30))
+    calibration_min_secondary_samples = int(cfg.get("calibration_min_secondary_samples", 60))
+    calibration_min_global_samples = int(cfg.get("calibration_min_global_samples", 500))
+    calibration_min_effective_samples = float(cfg.get("calibration_min_effective_samples", 30))
+    alert_warning_streak = int(cfg.get("alert_warning_streak", 3))
+    alert_critical_streak = int(cfg.get("alert_critical_streak", 10))
+    alert_critical_score = float(cfg.get("alert_critical_score", 1.5))
+    alert_critical_score_streak = int(cfg.get("alert_critical_score_streak", 3))
+    seasonal_reference_sigma_limit = float(cfg.get("seasonal_reference_sigma_limit", 3.0))
+    seasonal_reference_min_log_deviation = float(cfg.get("seasonal_reference_min_log_deviation", 0.05))
+    reference_chunk_rows = int(cfg.get("reference_chunk_rows", 50_000))
+
+    if weeks != 6 or radius != 3:
+        raise ValueError("Formula V4 retains six history weeks and a +/-3-slot reference window.")
+    if not np.isfinite(level_window_hours) or level_window_hours <= 0:
+        raise ValueError("Formula V4 level_window_hours must be finite and positive.")
+    if not np.isfinite(level_exclusion_hours) or level_exclusion_hours < 0:
+        raise ValueError("Formula V4 level_exclusion_hours must be finite and non-negative.")
+    if minimum_level_samples < 1:
+        raise ValueError("Formula V4 minimum_level_samples must be positive.")
+    if not np.isfinite(adaptation_scale_floor) or adaptation_scale_floor <= 0:
+        raise ValueError("Formula V4 adaptation_scale_floor must be finite and positive.")
+    if not np.isfinite(winsor_clip_scale) or winsor_clip_scale < 1:
+        raise ValueError("Formula V4 winsor_clip_scale must be at least one.")
+    if not np.isfinite(max_level_abs_log) or max_level_abs_log <= 0:
+        raise ValueError("Formula V4 max_level_abs_log must be finite and positive.")
+    if not np.isfinite(max_level_step_log_per_sample) or max_level_step_log_per_sample <= 0:
+        raise ValueError("Formula V4 max_level_step_log_per_sample must be finite and positive.")
+    if calibration_primary_days < 28 or calibration_fallback_days <= 0:
+        raise ValueError("Formula V4 calibration requires at least 28 primary days and a positive fallback window.")
+    if min(calibration_min_primary_samples, calibration_min_secondary_samples,
+           calibration_min_global_samples) < 1:
+        raise ValueError("Formula V4 calibration minimum sample counts must be positive.")
+    if calibration_min_effective_samples <= 0:
+        raise ValueError("Formula V4 calibration_min_effective_samples must be positive.")
+    if min(alert_warning_streak, alert_critical_streak, alert_critical_score_streak) < 1:
+        raise ValueError("Formula V4 alert streaks must be positive.")
+    if alert_critical_score <= 1 or seasonal_reference_sigma_limit <= 0:
+        raise ValueError("Formula V4 alert score thresholds must be positive and critical score must exceed one.")
+    if seasonal_reference_min_log_deviation < 0:
+        raise ValueError("Formula V4 seasonal reference minimum deviation cannot be negative.")
     if weeks != 6 or radius != 3:
         raise ValueError("Formula v3 requires six history weeks and a +/-3-slot reference window.")
-    if not np.isfinite(sigma_floor) or sigma_floor <= 0:
-        raise ValueError("Formula v3 sigma_floor must be finite and positive.")
     if not np.isfinite(level_window_hours) or level_window_hours <= 0:
         raise ValueError("Formula v3 level_window_hours must be finite and positive.")
     if not np.isfinite(level_exclusion_hours) or level_exclusion_hours < 0:
         raise ValueError("Formula v3 level_exclusion_hours must be finite and non-negative.")
-    if not np.isfinite(calibration_days) or calibration_days <= 0:
-        raise ValueError("Formula v3 calibration_days must be finite and positive.")
-    if not 0 < calibration_coverage <= 1:
-        raise ValueError("Formula v3 calibration coverage ratio must be in (0, 1].")
     if not 1 <= minimum_reference_samples <= weeks * (2 * radius + 1):
         raise ValueError("Formula v3 minimum_reference_samples must be between 1 and 42.")
     if not 1 <= minimum_reference_weeks <= weeks:
@@ -189,7 +234,7 @@ def build_formula_v3_walk_forward(
         sigma_chunk = sigma[start:end]
         count_chunk = reference_count[start:end]
         base_chunk[chunk_has_reference] = centers
-        sigma_chunk[chunk_has_reference] = np.maximum(1.4826 * mads, sigma_floor)
+        sigma_chunk[chunk_has_reference] = 1.4826 * mads
         count_chunk[chunk_has_reference] = np.isfinite(available).sum(axis=1).astype(np.int16)
 
     if reference_workers == 1:
@@ -207,186 +252,458 @@ def build_formula_v3_walk_forward(
     reference_compute_seconds = perf_counter() - reference_started
 
     residual = x - base
-    valid_residual = np.isfinite(residual) & np.isfinite(sigma) & (sigma > 0)
-    clean_residual = np.full(n, np.nan, dtype=np.float64)
-    # Only observations with a statistically sufficient independent reference
-    # may train the adaptive Level; early sparse-history residuals cannot teach
-    # the model that an abnormal level is normal.
+    valid_residual = np.isfinite(residual) & np.isfinite(sigma) & (reference_count > 0)
     qualified_reference = (
         (reference_count >= minimum_reference_samples)
         & (reference_week_count >= minimum_reference_weeks)
     )
-
     utc_index = pd.to_datetime(timestamps, unit="ms", utc=True)
-    # Estimate the Level that was knowable at each historical observation using
-    # an unmasked, robust trailing median.  The +exclusion shift means a point at
-    # time i can only use residuals in [i-window-exclusion, i-exclusion].
-    # This prevents a persistent level shift from being permanently rejected
-    # by a mask centered on the old weekly Base (the former abs(residual/sigma)
-    # rule).  The median is robust to isolated spikes and remains strictly causal.
+
+    # Reference Sigma is descriptive uncertainty of the six-week reference.
+    # It does not admit Level samples and does not set prediction band widths.
+    reference_sigma = sigma.copy()
     shifted_index = utc_index + pd.Timedelta(hours=level_exclusion_hours)
     query_index = shifted_index.union(utc_index).sort_values()
-    # Only baseline-compatible residuals may move the causal Level prior.
-    # This prevents a sustained out-of-band regime shift from teaching the
-    # prior that the anomaly is normal. Small, in-band level movement remains
-    # adaptive; a shift beyond 3 robust sigma requires an explicit new baseline.
-    baseline_compatible = (
-        valid_residual & qualified_reference
-        & (np.abs(residual / sigma) < 3.0)
-    )
-    raw_residual_source = pd.Series(
-        np.where(baseline_compatible, residual, np.nan),
+    residual_source = pd.Series(
+        np.where(valid_residual & qualified_reference, residual, np.nan),
         index=shifted_index,
     ).reindex(query_index)
 
-    def calculate_prior_level() -> np.ndarray:
-        return raw_residual_source.rolling(
-            f"{level_window_hours:g}h", min_periods=1, closed="both"
+    def _rolling_median(source: pd.Series, window: str) -> np.ndarray:
+        return source.rolling(window, min_periods=1, closed="both").median().reindex(
+            utc_index
+        ).to_numpy(dtype=np.float64)
+
+    # Estimate scale after removing the local rolling-median trend. This avoids
+    # treating a normal traffic/session ramp as white noise.
+    local_trend = residual_source.rolling(
+        "1h", min_periods=1, closed="both"
+    ).median()
+    detrended = residual_source - local_trend
+    adaptation_scale = (
+        1.4826
+        * detrended.abs().rolling(
+            "6h", min_periods=15, closed="both"
         ).median().reindex(utc_index).to_numpy(dtype=np.float64)
-
-    prior_level = calculate_prior_level()
-    centered_residual = residual - prior_level
-    clean_mask = (
-        valid_residual & qualified_reference & np.isfinite(prior_level)
-        & (np.abs(centered_residual / sigma) < 3.0)
     )
-    clean_residual[clean_mask] = residual[clean_mask]
+    adaptation_scale = np.where(
+        np.isfinite(adaptation_scale),
+        np.maximum(adaptation_scale, adaptation_scale_floor),
+        adaptation_scale_floor,
+    )
 
-    # The production Level uses the same configured per-series trailing window
-    # and exclusion as its causal prior. Defaults are 24h/2h; the explicit
-    # Shad/Rubika Traffic profile is 1h/15m. Admission remains centered on
-    # the Level estimate available before each candidate sample.
-    level_source = pd.Series(clean_residual, index=shifted_index).reindex(query_index)
+    # First admission stage: winsorize causal residuals around the prior Level.
+    # No hard rejection is made against ReferenceSigma.
+    prior_level = _rolling_median(
+        residual_source, f"{level_window_hours:g}h"
+    )
+    winsor_radius = np.maximum(
+        adaptation_scale_floor,
+        winsor_clip_scale * adaptation_scale,
+    )
+    first_winsorized = np.where(
+        valid_residual & qualified_reference & np.isfinite(prior_level),
+        np.clip(residual, prior_level - winsor_radius, prior_level + winsor_radius),
+        np.nan,
+    )
+    first_winsor_source = pd.Series(
+        first_winsorized, index=shifted_index
+    ).reindex(query_index)
+    preliminary_level = _rolling_median(
+        first_winsor_source, f"{level_window_hours:g}h"
+    )
+
+    # Second admission stage: winsorize around the newly available causal center.
+    second_winsorized = np.where(
+        valid_residual & qualified_reference & np.isfinite(preliminary_level),
+        np.clip(
+            residual,
+            preliminary_level - winsor_radius,
+            preliminary_level + winsor_radius,
+        ),
+        np.nan,
+    )
+    clean_residual = second_winsorized
+    level_source = pd.Series(
+        clean_residual, index=shifted_index
+    ).reindex(query_index)
     level_count_source = pd.Series(
         np.isfinite(clean_residual).astype(np.int32), index=shifted_index
     ).reindex(query_index)
     level_started = perf_counter()
 
-    def calculate_level() -> np.ndarray:
-        return level_source.rolling(
-            f"{level_window_hours:g}h", min_periods=1, closed="both"
-        ).median().reindex(utc_index).to_numpy(dtype=np.float64)
-
-    def calculate_level_count() -> np.ndarray:
-        return level_count_source.rolling(
+    level_candidate = _rolling_median(
+        level_source, f"{level_window_hours:g}h"
+    )
+    level_count = (
+        level_count_source.rolling(
             f"{level_window_hours:g}h", min_periods=1, closed="both"
         ).sum().reindex(utc_index).fillna(0).to_numpy(dtype=np.int32)
+    )
 
-    with ThreadPoolExecutor(max_workers=min(reference_workers, 2)) as executor:
-        level_future = executor.submit(calculate_level)
-        level_count_future = executor.submit(calculate_level_count)
-        level = level_future.result()
-        level_count = level_count_future.result()
-    # Hold the last qualified Level when new observations are rejected as
-    # out-of-band. Otherwise a sustained anomaly would empty the rolling window,
-    # turn Expected/Z into NaN, and disappear from the live chart.
-    level = pd.Series(level, index=utc_index).ffill().to_numpy(dtype=np.float64)
-    qualified_level_count = np.where(level_count >= minimum_level_samples, level_count, np.nan)
+    # Bound both total correction and per-sample movement.
+    level = np.full(n, np.nan, dtype=np.float64)
+    previous_level = np.nan
+    clipped_level_count = 0
+    for index, candidate in enumerate(level_candidate):
+        if not np.isfinite(candidate):
+            level[index] = previous_level
+            continue
+        bounded = float(np.clip(candidate, -max_level_abs_log, max_level_abs_log))
+        if np.isfinite(previous_level):
+            delta = bounded - previous_level
+            limited_delta = float(np.clip(
+                delta,
+                -max_level_step_log_per_sample,
+                max_level_step_log_per_sample,
+            ))
+            if abs(limited_delta - delta) > 1e-12:
+                clipped_level_count += 1
+            bounded = previous_level + limited_delta
+        level[index] = bounded
+        previous_level = bounded
+
+    qualified_level_count = np.where(
+        level_count >= minimum_level_samples, level_count, np.nan
+    )
     level_count = (
         pd.Series(qualified_level_count, index=utc_index)
-        .ffill()
-        .fillna(0)
-        .to_numpy(dtype=np.int32)
+        .ffill().fillna(0).to_numpy(dtype=np.int32)
     )
     level_compute_seconds = perf_counter() - level_started
 
-    # The source metrics are non-negative; clamp the expected log level at
-    # log1p(0)=0 so the central line cannot become physically impossible.
-    expected = np.maximum(0.0, base + level)
-    z = np.full(n, np.nan, dtype=np.float64)
-    z_mask = (
-        np.isfinite(x) & np.isfinite(expected) & np.isfinite(sigma) & (sigma > 0)
-        & qualified_reference & (level_count >= minimum_level_samples)
+    expected_log1p = np.maximum(0.0, base + level)
+    with np.errstate(over="ignore", invalid="ignore"):
+        expected_raw = np.expm1(expected_log1p)
+    forecast_error = x - expected_log1p
+    forecast_error_valid = (
+        np.isfinite(forecast_error)
+        & qualified_reference
+        & (level_count >= minimum_level_samples)
     )
-    z[z_mask] = (x[z_mask] - expected[z_mask]) / sigma[z_mask]
-    abs_z = np.abs(z)
 
-    # Closed-left makes the 14-day calibration strictly past-only. Only
-    # in-band observations train its quantiles; anomalous points remain visible
-    # in Z but cannot widen the bands until they swallow the anomaly.
-    calibration_inlier = np.isfinite(abs_z) & (abs_z < 3.0)
-    abs_z_series = pd.Series(
-        np.where(calibration_inlier, abs_z, np.nan), index=utc_index
+    # Keep abnormal points out of future calibration using a robust local
+    # residual-scale guard, not the retired |Z|<3 filter.
+    calibration_limit = np.maximum(
+        0.08, winsor_clip_scale * adaptation_scale
     )
-    calibration_window = f"{calibration_days:g}D"
-    calibration_count_series = pd.Series(
-        calibration_inlier.astype(np.int32), index=utc_index
+    calibration_inlier = (
+        forecast_error_valid
+        & (np.abs(forecast_error) <= calibration_limit)
     )
+    calibration_errors = np.where(
+        calibration_inlier, forecast_error, np.nan
+    )
+
+    minute_of_day = (
+        utc_index.hour.to_numpy(dtype=np.int16) * 60
+        + utc_index.minute.to_numpy(dtype=np.int16)
+    )
+    half_hour_bin = (minute_of_day // 30).astype(np.int16)
+    weekday = utc_index.dayofweek.to_numpy(dtype=np.int8)
+    primary_bucket = weekday * 48 + half_hour_bin
+    secondary_bucket = half_hour_bin
     calibration_started = perf_counter()
 
-    def calculate_m50() -> np.ndarray:
-        return abs_z_series.rolling(
-            calibration_window, min_periods=1, closed="left"
-        ).quantile(0.50).to_numpy(dtype=np.float64)
+    def grouped_rolling_quantile(
+        values: np.ndarray, buckets: np.ndarray, window: str, q: float
+    ) -> np.ndarray:
+        output = np.full(n, np.nan, dtype=np.float64)
+        for bucket in np.unique(buckets):
+            indexes = np.flatnonzero(buckets == bucket)
+            sample = pd.Series(values[indexes], index=utc_index[indexes])
+            output[indexes] = sample.rolling(
+                window, min_periods=1, closed="left"
+            ).quantile(q).to_numpy(dtype=np.float64)
+        return output
 
-    def calculate_m80() -> np.ndarray:
-        return abs_z_series.rolling(
-            calibration_window, min_periods=1, closed="left"
-        ).quantile(0.80).to_numpy(dtype=np.float64)
+    def grouped_rolling_count(
+        mask: np.ndarray, buckets: np.ndarray, window: str
+    ) -> np.ndarray:
+        output = np.zeros(n, dtype=np.float64)
+        numeric = mask.astype(np.float64)
+        for bucket in np.unique(buckets):
+            indexes = np.flatnonzero(buckets == bucket)
+            sample = pd.Series(numeric[indexes], index=utc_index[indexes])
+            output[indexes] = sample.rolling(
+                window, min_periods=1, closed="left"
+            ).sum().fillna(0).to_numpy(dtype=np.float64)
+        return output
 
-    def calculate_calibration_count() -> np.ndarray:
-        return calibration_count_series.rolling(
-            calibration_window, min_periods=1, closed="left"
-        ).sum().fillna(0).to_numpy(dtype=np.int32)
-
-    with ThreadPoolExecutor(max_workers=min(reference_workers, 3)) as executor:
-        m50_future = executor.submit(calculate_m50)
-        m80_future = executor.submit(calculate_m80)
-        calibration_count_future = executor.submit(calculate_calibration_count)
-        m50 = m50_future.result()
-        m80 = m80_future.result()
-        calibration_count = calibration_count_future.result()
-    expected_calibration_samples = int(round(calibration_days * DAY_MS / GRID_INTERVAL_MS))
-    minimum_calibration_samples = int(np.ceil(expected_calibration_samples * calibration_coverage))
-    # Once a qualified calibration exists, hold its quantiles/readiness when
-    # out-of-band samples reduce inlier coverage below the required threshold.
-    # This mirrors the Level hold and prevents persistent anomalies from
-    # widening bands or making the live result disappear into warm-up.
-    qualified_calibration = calibration_count >= minimum_calibration_samples
-    m50 = pd.Series(
-        np.where(qualified_calibration, m50, np.nan), index=utc_index
-    ).ffill().to_numpy(dtype=np.float64)
-    m80 = pd.Series(
-        np.where(qualified_calibration, m80, np.nan), index=utc_index
-    ).ffill().to_numpy(dtype=np.float64)
-    calibration_count = (
-        pd.Series(
-            np.where(qualified_calibration, calibration_count, np.nan),
-            index=utc_index,
+    primary_window = f"{calibration_primary_days:g}D"
+    secondary_window = f"{calibration_fallback_days:g}D"
+    quantiles = {
+        "q025": 0.025,
+        "q10": 0.10,
+        "q25": 0.25,
+        "q75": 0.75,
+        "q90": 0.90,
+        "q975": 0.975,
+    }
+    primary_quantiles: dict[str, np.ndarray] = {}
+    secondary_quantiles: dict[str, np.ndarray] = {}
+    global_quantiles: dict[str, np.ndarray] = {}
+    for name, quantile_value in quantiles.items():
+        primary_quantiles[name] = grouped_rolling_quantile(
+            calibration_errors, primary_bucket, primary_window, quantile_value
         )
-        .ffill()
-        .fillna(0)
-        .to_numpy(dtype=np.int32)
+        secondary_quantiles[name] = grouped_rolling_quantile(
+            calibration_errors, secondary_bucket, secondary_window, quantile_value
+        )
+        global_quantiles[name] = pd.Series(
+            calibration_errors, index=utc_index
+        ).rolling(
+            secondary_window, min_periods=1, closed="left"
+        ).quantile(quantile_value).to_numpy(dtype=np.float64)
+
+    primary_count = grouped_rolling_count(
+        calibration_inlier, primary_bucket, primary_window
     )
+    secondary_count = grouped_rolling_count(
+        calibration_inlier, secondary_bucket, secondary_window
+    )
+    global_count = pd.Series(
+        calibration_inlier.astype(np.int32), index=utc_index
+    ).rolling(
+        secondary_window, min_periods=1, closed="left"
+    ).sum().fillna(0).to_numpy(dtype=np.float64)
+
+    # Conservative block-based effective sample size: weekly blocks for the
+    # seasonal tier, daily blocks for the local tier, and 30-minute blocks globally.
+    primary_ess = np.minimum(primary_count / 8.0, calibration_primary_days / 7.0)
+    secondary_ess = np.minimum(secondary_count / 15.0, calibration_fallback_days)
+    global_ess = global_count / 15.0
+    primary_ok = (
+        (primary_count >= calibration_min_primary_samples)
+        & np.isfinite(primary_quantiles["q025"])
+    )
+    secondary_ok = (
+        (secondary_count >= calibration_min_secondary_samples)
+        & np.isfinite(secondary_quantiles["q025"])
+    )
+    global_ok = (
+        (global_count >= calibration_min_global_samples)
+        & np.isfinite(global_quantiles["q025"])
+    )
+
+    primary_weight = np.where(
+        primary_ok, primary_ess / (primary_ess + 20.0), 0.0
+    )
+    secondary_weight = np.where(
+        secondary_ok, secondary_ess / (secondary_ess + 20.0), 0.0
+    )
+    global_weight = np.where(
+        global_ok, global_ess / (global_ess + 40.0), 0.0
+    )
+    total_weight = primary_weight + secondary_weight + global_weight
+    primary_weight = np.divide(
+        primary_weight, total_weight,
+        out=np.zeros(n, dtype=np.float64), where=total_weight > 0,
+    )
+    secondary_weight = np.divide(
+        secondary_weight, total_weight,
+        out=np.zeros(n, dtype=np.float64), where=total_weight > 0,
+    )
+    global_weight = np.divide(
+        global_weight, total_weight,
+        out=np.zeros(n, dtype=np.float64), where=total_weight > 0,
+    )
+
+    calibrated_quantiles: dict[str, np.ndarray] = {}
+    for name in quantiles:
+        calibrated_quantiles[name] = (
+            np.nan_to_num(primary_quantiles[name], nan=0.0) * primary_weight
+            + np.nan_to_num(secondary_quantiles[name], nan=0.0) * secondary_weight
+            + np.nan_to_num(global_quantiles[name], nan=0.0) * global_weight
+        )
+        calibrated_quantiles[name][total_weight <= 0] = np.nan
+
+    calibration_effective_n = (
+        primary_weight * primary_ess
+        + secondary_weight * secondary_ess
+        + global_weight * global_ess
+    )
+    calibration_sample_count = global_count.astype(np.int32)
+    calibration_source = np.full(n, "unavailable", dtype=object)
+    calibration_source[global_ok] = "global_14d"
+    calibration_source[secondary_ok] = "time_of_day_14d"
+    calibration_source[primary_ok] = "weekday_time_56d"
+    blended = (primary_weight > 0) & (secondary_weight > 0)
+    calibration_source[blended] = "hierarchical_blend"
     calibration_compute_seconds = perf_counter() - calibration_started
+
+    lower_log50 = expected_log1p + calibrated_quantiles["q25"]
+    upper_log50 = expected_log1p + calibrated_quantiles["q75"]
+    lower_log80 = expected_log1p + calibrated_quantiles["q10"]
+    upper_log80 = expected_log1p + calibrated_quantiles["q90"]
+    lower_log95 = expected_log1p + calibrated_quantiles["q025"]
+    upper_log95 = expected_log1p + calibrated_quantiles["q975"]
     with np.errstate(over="ignore", invalid="ignore"):
-        expected_raw = np.expm1(expected)
-        lower50 = np.maximum(0.0, np.expm1(expected - m50 * sigma))
-        upper50 = np.expm1(expected + m50 * sigma)
-        lower80 = np.maximum(0.0, np.expm1(expected - m80 * sigma))
-        upper80 = np.expm1(expected + m80 * sigma)
+        lower50 = np.maximum(0.0, np.expm1(lower_log50))
+        upper50 = np.expm1(upper_log50)
+        lower80 = np.maximum(0.0, np.expm1(lower_log80))
+        upper80 = np.expm1(upper_log80)
+        lower95 = np.maximum(0.0, np.expm1(lower_log95))
+        upper95 = np.expm1(upper_log95)
+
     finite_bands = (
         np.isfinite(lower50) & np.isfinite(upper50)
         & np.isfinite(lower80) & np.isfinite(upper80)
+        & np.isfinite(lower95) & np.isfinite(upper95)
+        & (lower50 <= upper50) & (lower80 <= upper80)
+        & (lower95 <= upper95)
     )
-
-    status = np.full(n, "INSUFFICIENT_REFERENCE", dtype=object)
     has_reference = (
-        np.isfinite(base) & np.isfinite(sigma)
+        np.isfinite(base)
         & (reference_count >= minimum_reference_samples)
         & (reference_week_count >= minimum_reference_weeks)
     )
-    status[has_reference] = "INSUFFICIENT_LEVEL"
     has_level = (
         has_reference & np.isfinite(level)
         & (level_count >= minimum_level_samples)
     )
-    status[has_level] = "CALIBRATION_WARMUP"
-    calibrated = has_level & np.isfinite(m50) & np.isfinite(m80) & (
-        calibration_count >= minimum_calibration_samples
+    calibrated = (
+        has_level & finite_bands & global_ok
+        & (calibration_effective_n >= calibration_min_effective_samples)
     )
-    status[calibrated & ~finite_bands] = "INVALID_BAND_RANGE"
-    status[calibrated & finite_bands] = "READY"
+
+    # Signed Normalized 95% Band Score, using the applicable asymmetric side.
+    positive_width = calibrated_quantiles["q975"]
+    negative_width = np.abs(calibrated_quantiles["q025"])
+    positive_score = np.divide(
+        forecast_error, positive_width,
+        out=np.full(n, np.nan, dtype=np.float64),
+        where=np.isfinite(positive_width) & (positive_width > 1e-9),
+    )
+    negative_score = np.divide(
+        forecast_error, negative_width,
+        out=np.full(n, np.nan, dtype=np.float64),
+        where=np.isfinite(negative_width) & (negative_width > 1e-9),
+    )
+    s95 = np.where(forecast_error >= 0, positive_score, negative_score)
+    outside_95 = calibrated & (
+        (forecast_error < calibrated_quantiles["q025"])
+        | (forecast_error > calibrated_quantiles["q975"])
+    )
+    seasonal_scale = np.maximum(
+        np.maximum(reference_sigma, adaptation_scale),
+        adaptation_scale_floor,
+    )
+    seasonal_reference_score = np.divide(
+        residual, seasonal_scale,
+        out=np.full(n, np.nan, dtype=np.float64),
+        where=np.isfinite(seasonal_scale) & (seasonal_scale > 0),
+    )
+    seasonal_reference_break = (
+        has_reference
+        & (
+            (np.abs(seasonal_reference_score) >= seasonal_reference_sigma_limit)
+            & (np.abs(residual) >= seasonal_reference_min_log_deviation)
+        )
+    )
+    anomaly_evidence = outside_95 | seasonal_reference_break
+    anomaly_status = np.full(n, "NONE", dtype=object)
+    anomaly_direction = np.full(n, "NONE", dtype=object)
+    excursion_count = np.zeros(n, dtype=np.int16)
+    excursion_duration_ms = np.zeros(n, dtype=np.int64)
+    warning_start_ms = np.zeros(n, dtype=np.int64)
+    current_streak = 0
+    current_start_ms = 0
+    current_direction = "NONE"
+    critical_score_streak = 0
+    previous_timestamp = None
+    for index, timestamp in enumerate(timestamps):
+        if previous_timestamp is not None and (
+            timestamp - previous_timestamp > GRID_INTERVAL_MS * 1.5
+        ):
+            current_streak = 0
+            critical_score_streak = 0
+            current_start_ms = 0
+            current_direction = "NONE"
+        previous_timestamp = int(timestamp)
+        if not anomaly_evidence[index]:
+            current_streak = 0
+            critical_score_streak = 0
+            current_start_ms = 0
+            current_direction = "NONE"
+            continue
+        if current_streak == 0:
+            current_start_ms = int(timestamp)
+            current_direction = "UP" if residual[index] >= 0 else "DOWN"
+        current_streak += 1
+        score_value = s95[index]
+        if np.isfinite(score_value) and abs(float(score_value)) > alert_critical_score:
+            critical_score_streak += 1
+        else:
+            critical_score_streak = 0
+        excursion_count[index] = min(current_streak, np.iinfo(np.int16).max)
+        excursion_duration_ms[index] = max(0, int(timestamp) - current_start_ms)
+        warning_start_ms[index] = current_start_ms
+        anomaly_direction[index] = current_direction
+        if (
+            critical_score_streak >= alert_critical_score_streak
+            or current_streak >= alert_critical_streak
+        ):
+            anomaly_status[index] = "CRITICAL"
+        elif current_streak >= alert_warning_streak:
+            anomaly_status[index] = "WARNING"
+
+    observed_6h = pd.Series(
+        np.ones(n, dtype=np.float64), index=utc_index
+    ).rolling(
+        "6h", min_periods=1, closed="both"
+    ).sum().to_numpy(dtype=np.float64)
+    data_quality_score = np.minimum(1.0, observed_6h / 180.0) * np.minimum(
+        1.0, reference_count.astype(np.float64) / 42.0
+    )
+    calibration_quality_score = np.minimum(
+        1.0, calibration_effective_n / 60.0
+    )
+    width95_relative = np.divide(
+        upper_log95 - lower_log95,
+        np.maximum(expected_log1p, 0.1),
+        out=np.full(n, np.nan, dtype=np.float64),
+        where=np.isfinite(upper_log95) & np.isfinite(lower_log95),
+    )
+    band_efficiency_score = np.where(
+        np.isfinite(width95_relative),
+        1.0 / (1.0 + np.maximum(width95_relative, 0.0)),
+        0.0,
+    )
+    level_step = np.abs(np.diff(level, prepend=np.nan))
+    level_step_ratio = np.divide(
+        level_step, max_level_step_log_per_sample,
+        out=np.zeros(n, dtype=np.float64),
+        where=np.isfinite(level_step),
+    )
+    clipped_ratio = clipped_level_count / max(1, n)
+    model_stability_score = np.clip(
+        1.0 - np.minimum(
+            1.0,
+            np.nan_to_num(level_step_ratio, nan=0.0) * 0.15 + clipped_ratio,
+        ),
+        0.0, 1.0,
+    )
+    confidence_score = (
+        0.25 * data_quality_score
+        + 0.35 * calibration_quality_score
+        + 0.15 * band_efficiency_score
+        + 0.25 * model_stability_score
+    )
+    confidence = np.full(n, "LOW", dtype=object)
+    confidence[(confidence_score >= 0.60) & calibrated] = "MEDIUM"
+    confidence[
+        (confidence_score >= 0.80)
+        & calibrated
+        & (calibration_effective_n >= 60)
+        & (data_quality_score >= 0.95)
+        & (model_stability_score >= 0.75)
+    ] = "HIGH"
+
+    status = np.full(n, "INSUFFICIENT_REFERENCE", dtype=object)
+    status[has_reference] = "INSUFFICIENT_LEVEL"
+    status[has_level] = "CALIBRATION_WARMUP"
+    status[calibrated] = "READY"
 
     result = pd.DataFrame({
         "series_id": str(ordered["series_id"].iloc[0]) if "series_id" in ordered.columns else "",
@@ -396,37 +713,72 @@ def build_formula_v3_walk_forward(
         "base": base,
         "reference_count": reference_count,
         "reference_week_count": reference_week_count,
-        "sigma": sigma,
+        "reference_sigma": reference_sigma,
+        "sigma": reference_sigma,
+        "adaptation_scale": adaptation_scale,
         "residual": residual,
         "clean_residual": clean_residual,
         "level": level,
         "level_sample_count": level_count,
+        "level_winsorized": np.isfinite(clean_residual) & (
+            np.abs(clean_residual - residual) > 1e-12
+        ),
         "expected": expected_raw,
-        "expected_log1p": expected,
-        "z": z,
-        "abs_z": abs_z,
-        "m50": m50,
-        "m80": m80,
-        "calibration_sample_count": calibration_count,
+        "expected_log1p": expected_log1p,
+        "forecast_error": forecast_error,
+        "s95": s95,
+        "seasonal_reference_score": seasonal_reference_score,
+        "seasonal_reference_break": seasonal_reference_break,
+        "calibration_q025": calibrated_quantiles["q025"],
+        "calibration_q10": calibrated_quantiles["q10"],
+        "calibration_q25": calibrated_quantiles["q25"],
+        "calibration_q75": calibrated_quantiles["q75"],
+        "calibration_q90": calibrated_quantiles["q90"],
+        "calibration_q975": calibrated_quantiles["q975"],
+        "calibration_source": calibration_source,
+        "calibration_effective_n": calibration_effective_n,
+        "calibration_primary_count": primary_count.astype(np.int32),
+        "calibration_secondary_count": secondary_count.astype(np.int32),
+        "calibration_sample_count": calibration_sample_count,
         "lower_50": lower50,
         "upper_50": upper50,
         "lower_80": lower80,
         "upper_80": upper80,
+        "lower_95": lower95,
+        "upper_95": upper95,
+        "anomaly_status": anomaly_status,
+        "anomaly_direction": anomaly_direction,
+        "excursion_count": excursion_count,
+        "excursion_duration_ms": excursion_duration_ms,
+        "warning_start_ms": warning_start_ms,
+        "confidence_score": confidence_score,
+        "confidence": confidence,
+        "data_quality_score": data_quality_score,
+        "calibration_quality_score": calibration_quality_score,
+        "band_efficiency_score": band_efficiency_score,
+        "model_stability_score": model_stability_score,
         "status": status,
     })
+
     diagnostics = {
         "rows_input": int(n),
         "rows_with_reference": int(has_reference.sum()),
         "rows_with_level": int(has_level.sum()),
         "rows_ready": int((status == "READY").sum()),
         "rows_calibration_warmup": int((status == "CALIBRATION_WARMUP").sum()),
-        "rows_invalid_band_range": int((status == "INVALID_BAND_RANGE").sum()),
         "rows_insufficient_reference": int((status == "INSUFFICIENT_REFERENCE").sum()),
         "rows_insufficient_level": int((status == "INSUFFICIENT_LEVEL").sum()),
-        "level_mask_candidates": int((valid_residual & qualified_reference).sum()),
-        "level_mask_accepted": int(clean_mask.sum()),
-        "level_mask_rejected": int((valid_residual & qualified_reference & ~clean_mask).sum()),
+        "level_candidates": int((valid_residual & qualified_reference).sum()),
+        "level_winsorized": int(np.isfinite(clean_residual).sum()),
+        "level_samples_clipped": int(np.count_nonzero(
+            np.isfinite(clean_residual) & (
+                np.abs(clean_residual - residual) > 1e-12
+            )
+        )),
+        "level_rate_limited_steps": int(clipped_level_count),
         "prior_level_available": int(np.isfinite(prior_level).sum()),
+        "adaptation_scale_median": float(np.nanmedian(adaptation_scale)),
+        "reference_sigma_median": float(np.nanmedian(reference_sigma)),
         "reference_count_min": int(reference_count[reference_count > 0].min()) if np.any(reference_count > 0) else 0,
         "reference_count_median": float(np.median(reference_count[reference_count > 0])) if np.any(reference_count > 0) else 0.0,
         "reference_count_max": int(reference_count.max()) if n else 0,
@@ -436,21 +788,36 @@ def build_formula_v3_walk_forward(
         "minimum_reference_weeks": minimum_reference_weeks,
         "minimum_level_samples": minimum_level_samples,
         "series_id": series_id,
-        "series_override_applied": series_override_applied,
+        "level_profile_source": level_profile_source,
         "effective_level_parameters": {
             "window_hours": level_window_hours,
             "exclusion_hours": level_exclusion_hours,
             "minimum_samples": minimum_level_samples,
+            "max_absolute_log_correction": max_level_abs_log,
+            "max_step_log_per_sample": max_level_step_log_per_sample,
         },
         "level_sample_count_median": float(np.median(level_count[level_count > 0])) if np.any(level_count > 0) else 0.0,
-        "calibration_sample_count_median": float(np.median(calibration_count[calibration_count > 0])) if np.any(calibration_count > 0) else 0.0,
-        "minimum_calibration_samples": minimum_calibration_samples,
+        "calibration_sample_count_median": float(np.median(calibration_sample_count[calibration_sample_count > 0])) if np.any(calibration_sample_count > 0) else 0.0,
+        "calibration_effective_n_median": float(np.nanmedian(calibration_effective_n)),
+        "calibration_primary_count_median": float(np.median(primary_count)),
+        "calibration_secondary_count_median": float(np.median(secondary_count)),
+        "calibration_minimum_global_samples": calibration_min_global_samples,
+        "calibration_minimum_effective_samples": calibration_min_effective_samples,
+        "calibration_source_counts": {
+            str(key): int(value)
+            for key, value in zip(*np.unique(calibration_source, return_counts=True))
+        },
+        "rows_warning": int(np.count_nonzero(anomaly_status == "WARNING")),
+        "rows_critical": int(np.count_nonzero(anomaly_status == "CRITICAL")),
+        "rows_confidence_high": int(np.count_nonzero(confidence == "HIGH")),
+        "rows_confidence_medium": int(np.count_nonzero(confidence == "MEDIUM")),
+        "rows_confidence_low": int(np.count_nonzero(confidence == "LOW")),
+        "series_override_applied": False,
+        "level_profile_auto_selected": level_profile_source == "auto_replay",
+        "minimum_calibration_samples": calibration_min_global_samples,
         "latest_input_timestamp_ms": int(timestamps[-1]),
         "future_samples_used": 0,
         "reference_max_samples": weeks * (2 * radius + 1),
-        "minimum_reference_samples": minimum_reference_samples,
-        "minimum_reference_weeks": minimum_reference_weeks,
-        "minimum_level_samples": minimum_level_samples,
         "reference_workers": reference_workers,
         "reference_chunk_rows": reference_chunk_rows,
         "reference_compute_seconds": round(reference_compute_seconds, 6),
@@ -458,11 +825,11 @@ def build_formula_v3_walk_forward(
         "calibration_compute_seconds": round(calibration_compute_seconds, 6),
     }
     metadata = {
-        "algorithm": "causal_weekly_mad_adaptive_level_quantile_v3",
-        "algorithm_version": 3,
-        "algorithm_revision": "3.1.4",
-        "level_mask_version": 2,
-        "artifact_schema_version": 2,
+        "algorithm": "causal_weekly_reference_adaptive_level_hierarchical_error_calibration_v4",
+        "algorithm_version": 4,
+        "algorithm_revision": "4.0.0",
+        "level_mask_version": 3,
+        "artifact_schema_version": 3,
         "expected_output_scale": "raw",
         "transform": "log1p",
         "history_weeks": weeks,
@@ -471,19 +838,38 @@ def build_formula_v3_walk_forward(
         "minimum_reference_samples": minimum_reference_samples,
         "minimum_reference_weeks": minimum_reference_weeks,
         "minimum_level_samples": minimum_level_samples,
-        "readiness_policy_version": 2,
-        "sigma_formula": "max(1.4826 * MAD(R_t), 0.07)",
+        "readiness_policy_version": 3,
+        "reference_sigma_formula": "1.4826 * MAD of up to 42 six-week references; no fixed floor and not used to size bands",
+        "adaptation_scale_formula": "max(1.4826 * rolling median absolute residual after local 1h median trend removal, configured per-series floor)",
+        "level_admission_policy": "two causal winsorization stages around prior robust Level; no residual/sigma hard rejection",
         "level_window": f"[t-{level_window_hours + level_exclusion_hours:g}h, t-{level_exclusion_hours:g}h]",
-        "level_mask": "prior Level history accepts only abs(residual_i / sigma_i) < 3; Level samples also require abs((residual_i - prior_causal_level_i) / sigma_i) < 3; prior Level uses trailing median [i-window-exclusion, i-exclusion]",
-        "level_hold_policy": "hold_last_qualified_level_and_readiness_count_when_new_samples_are_out_of_band",
-        "calibration_window": f"[t-{calibration_days:g}d, t)",
-        "calibration_quantiles": {"m50": 0.50, "m80": 0.80},
-        "calibration_sample_policy": "only finite abs(Z) < 3 trains quantiles; hold last qualified quantiles and readiness when inlier coverage falls below minimum",
-        "minimum_calibration_coverage_ratio": calibration_coverage,
-        "reference_workers": reference_workers,
-        "reference_chunk_rows": reference_chunk_rows,
-        "parallel_execution": "vectorized weekly reference + concurrent Level and Calibration rolling calculations",
+        "level_limits": {
+            "absolute_log_correction": max_level_abs_log,
+            "max_log_step_per_sample": max_level_step_log_per_sample,
+        },
+        "calibration_window": {
+            "primary": f"same weekday and 30-minute clock bin over prior {calibration_primary_days:g} days",
+            "secondary": f"same 30-minute clock bin over prior {calibration_fallback_days:g} days",
+            "fallback": f"global prior {calibration_fallback_days:g} days",
+        },
+        "calibration_quantiles": quantiles,
+        "calibration_sample_policy": "strictly past-only signed forecast errors; robust adaptation-scale inlier control; empirical effective sample size estimated by conservative time blocks",
+        "calibration_blending": "effective-sample weighted hierarchical shrinkage across seasonal, time-of-day, and global error distributions",
+        "calibration_minimum_global_samples": calibration_min_global_samples,
+        "calibration_minimum_effective_samples": calibration_min_effective_samples,
+        "alert_policy": {
+            "score": "signed error divided by its matching one-sided 95% empirical error width",
+            "warning": f"outside 95% band for {alert_warning_streak} consecutive samples",
+            "critical": f"outside 95% band for {alert_critical_streak} samples or score > {alert_critical_score:g} for {alert_critical_score_streak} consecutive samples",
+            "duration": "elapsed timestamp difference from first to current excursion point",
+            "seasonal_reference_is_independent_evidence": True,
+        },
+        "confidence_policy": {
+            "components": ["data_quality", "calibration_quality", "band_efficiency", "model_stability"],
+            "high_requires_effective_n": 60,
+            "high_requires_data_quality": 0.95,
+        },
         "diagnostics": diagnostics,
-        "activation": "offline_preview_only",
+        "activation": "offline_preview_and_live_shadow_only",
     }
     return result, metadata
