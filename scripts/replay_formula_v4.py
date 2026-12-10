@@ -115,7 +115,10 @@ def _alert_time_metrics(frame: pd.DataFrame) -> dict[str, float | None]:
 
 def _fixed_two_hour_coverage(selected: pd.DataFrame) -> dict[str, Any]:
     """Return per-2-hour-window empirical coverage summaries for 50/80/95 bands."""
-    result: dict[str, Any] = {}
+    result: dict[str, Any] = {
+        "minimum_points_per_2h_window": 50,
+        "minimum_time_span_ms_per_2h_window": 90 * 60_000,
+    }
     if selected.empty:
         for level in (50, 80, 95):
             result[f"coverage_{level}_2h_windows"] = 0
@@ -140,8 +143,12 @@ def _fixed_two_hour_coverage(selected: pd.DataFrame) -> dict[str, Any]:
                 np.isfinite(actual) & np.isfinite(lows) & np.isfinite(highs)
                 & (lows <= highs)
             )
-            # Ignore fragments too small to provide a useful 2-hour estimate.
-            if int(valid.sum()) < 15:
+            # Require a substantially complete, near-contiguous 2-hour slice.
+            valid_timestamps = group["timestamp_ms"].to_numpy(dtype=np.int64)[valid]
+            if (
+                int(valid.sum()) < 50
+                or int(valid_timestamps[-1] - valid_timestamps[0]) < 90 * 60_000
+            ):
                 continue
             window_coverages.append(float(
                 ((actual[valid] >= lows[valid]) & (actual[valid] <= highs[valid])).mean() * 100
@@ -179,8 +186,8 @@ def calculate_metrics(frame: pd.DataFrame) -> dict[str, Any]:
             "max_outside_95_points": 0,
             "level_absorption_ratio": None,
             "score": None,
-            "normal_history_false_alert_time_pct": alert_metrics["warning_time_pct"],
-            "normal_history_critical_time_pct": alert_metrics["critical_time_pct"],
+            "baseline_warning_time_pct": alert_metrics["warning_time_pct"],
+            "baseline_critical_time_pct": alert_metrics["critical_time_pct"],
             "observed_time_ms": alert_metrics["observed_time_ms"],
             **_fixed_two_hour_coverage(selected),
         }
@@ -262,8 +269,8 @@ def calculate_metrics(frame: pd.DataFrame) -> dict[str, Any]:
         "max_outside_95_points": duration["max_consecutive_points"],
         "level_absorption_ratio": round(absorption, 4) if absorption is not None else None,
         "level_absorption_penalty": round(absorption_penalty, 4),
-        "normal_history_false_alert_time_pct": alert_metrics["warning_time_pct"],
-        "normal_history_critical_time_pct": alert_metrics["critical_time_pct"],
+        "baseline_warning_time_pct": alert_metrics["warning_time_pct"],
+        "baseline_critical_time_pct": alert_metrics["critical_time_pct"],
         "observed_time_ms": alert_metrics["observed_time_ms"],
         **_fixed_two_hour_coverage(selected),
         "score": round(float(score), 5) if score is not None else None,
@@ -471,7 +478,7 @@ def evaluate_anomaly_scenario(
         "baseline_natural_evidence_pct_during_event": round(baseline_event_evidence_pct, 4),
         "baseline_natural_warning_pct_during_event": round(baseline_event_warning_pct, 4),
         "baseline_normal_history_warning_time_pct": base_alert_metrics["warning_time_pct"],
-        "baseline_normal_history_critical_time_pct": base_alert_metrics["critical_time_pct"],
+        "baseline_baseline_critical_time_pct": base_alert_metrics["critical_time_pct"],
         "induced_max_outside_duration_ms": excursion["max_duration_ms"],
         "recovery_delay_ms": recovery_ms,
         "final_level_log1p": round(float(last["level"]), 6) if finite(last["level"]) is not None else None,
@@ -746,6 +753,7 @@ def evaluate_replay_guardrails(
         "selected_window_hours": selected_window_hours,
         "event_detection_policy": "counterfactual_injected_minus_clean",
         "isolated_spike_policy": "evidence_required_warning_and_critical_forbidden",
+        "baseline_alert_occupancy_note": "Unmodified telemetry alert occupancy is reported; without incident labels it is not asserted to be a false-positive rate.",
     }
 
 
