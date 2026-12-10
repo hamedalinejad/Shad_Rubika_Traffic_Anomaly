@@ -1,6 +1,6 @@
 {
   "version": "3.0",
-  "description": "Formula-v3 causal walk-forward engine configuration. The columns/output compatibility contract is retained for the existing Core reader until a separately accepted Core migration.",
+  "description": "Legacy active-Baseline schema retained for Core compatibility. Formula V4 is isolated preview/Shadow and uses causal seasonal references, adaptive Level and hierarchical empirical error bands.",
   "window": {
     "default_days": 100,
     "min_days": 60,
@@ -101,27 +101,58 @@
       "window_radius_slots": 3,
       "minimum_reference_samples": 18,
       "minimum_reference_weeks": 4,
-      "minimum_level_samples": 180,
-      "series_overrides": {
+      "minimum_level_samples": 60,
+      "level_window_hours": 2,
+      "level_exclusion_hours": 0.25,
+      "preview_only": true,
+      "reference_workers": 5,
+      "reference_chunk_rows": 50000,
+      "level_profiles": {
         "SHAD_RUBIKA_TRAFFIC": {
           "level_window_hours": 1,
           "level_exclusion_hours": 0.25,
-          "minimum_level_samples": 20
+          "minimum_level_samples": 20,
+          "selection_status": "carry_forward_pending_replay",
+          "validation_score": null
         },
         "SHAD_RUBIKA_SESSIONS": {
           "level_window_hours": 6,
           "level_exclusion_hours": 0.5,
-          "minimum_level_samples": 90
+          "minimum_level_samples": 90,
+          "selection_status": "carry_forward_pending_replay",
+          "validation_score": null
         }
       },
-      "sigma_floor": 0.07,
-      "level_window_hours": 24,
-      "level_exclusion_hours": 2,
-      "calibration_days": 14,
-      "minimum_calibration_coverage_ratio": 0.95,
-      "preview_only": true,
-      "reference_workers": 5,
-      "reference_chunk_rows": 50000
+      "adaptation_scale_floor": 0.01,
+      "winsor_clip_scale": 4,
+      "max_level_abs_log": 0.8,
+      "max_level_step_log_per_sample": 0.003,
+      "calibration_primary_days": 56,
+      "calibration_fallback_days": 14,
+      "calibration_min_primary_samples": 30,
+      "calibration_min_secondary_samples": 60,
+      "calibration_min_global_samples": 500,
+      "calibration_min_effective_samples": 30,
+      "alert_warning_streak": 3,
+      "alert_critical_streak": 10,
+      "alert_critical_score": 1.5,
+      "alert_critical_score_streak": 3,
+      "seasonal_reference_sigma_limit": 3,
+      "seasonal_reference_min_log_deviation": 0.05,
+      "level_profile_policy": {
+        "candidate_windows_hours": [
+          0.5,
+          1,
+          2,
+          4,
+          6
+        ],
+        "minimum_evaluation_days": 28,
+        "holdout_days": 7,
+        "hysteresis_min_relative_improvement": 0.05,
+        "minimum_days_between_profile_changes": 7
+      },
+      "description": "Formula V4 Shadow-only model. Per-series Level profiles are carried forward until an explicit 28-day walk-forward + 7-day holdout replay selects them automatically."
     }
   }
 }
