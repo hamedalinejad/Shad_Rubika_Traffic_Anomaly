@@ -37,6 +37,8 @@ type ModelPoint = {
   sigma?: number | null;
   reference_sigma?: number | null;
   adaptation_scale?: number | null;
+  level_absolute_cap_log?: number | null;
+  level_rate_limited?: boolean | null;
   residual?: number | null;
   forecast_error?: number | null;
   expected_log1p?: number | null;
@@ -1266,7 +1268,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <div><span>EXCURSION DIRECTION / DURATION</span><strong>{selected?.anomaly_direction || "NONE"} · {selectedExcursionDuration}</strong></div>
         <div><span>CONFIDENCE / DATA QUALITY</span><strong>{selectedConfidence} · {selected?.data_quality_status || "UNKNOWN"} · {finite(selected?.confidence_score) ? ((selected?.confidence_score as number) * 100).toFixed(0) + "%" : "—"}</strong></div>
         <div><span>SEASONAL BASE · LOG1P</span><strong>{formatNumber(selected?.base)}</strong></div>
-        <div><span>ADAPTIVE LEVEL · LOG1P</span><strong>{formatNumber(selected?.level)} · {selected?.level_winsorized ? "WINSORIZED INPUT" : "UNCLIPPED INPUT"}</strong></div>
+        <div><span>ADAPTIVE LEVEL · LOG1P</span><strong>{formatNumber(selected?.level)} · {selected?.level_winsorized ? "WINSORIZED INPUT" : "UNCLIPPED INPUT"} · {selected?.level_rate_limited ? "RATE-LIMITED" : "NO RATE LIMIT"}</strong></div>
+        <div><span>ACTIVE ABSOLUTE LEVEL CAP · LOG1P</span><strong>{formatNumber(selected?.level_absolute_cap_log)}</strong></div>
         <div><span>REFERENCE SIGMA · LOG1P</span><strong>{formatNumber(selected?.reference_sigma ?? selected?.sigma)}</strong></div>
         <div><span>ADAPTATION SCALE · LOG1P</span><strong>{formatNumber(selected?.adaptation_scale)}</strong></div>
         <div><span>RESIDUAL TO SEASONAL BASE · LOG1P</span><strong>{formatNumber(selected?.residual)}</strong></div>
