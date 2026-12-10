@@ -1167,7 +1167,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     <div className="formula-v3-analysis">
       <div className="formula-v3-analysis-heading">
         <div>
-          <strong>{frozenMode ? "FROZEN HISTORICAL V3 · LIVE TEST" : useHistoricalArtifact ? "SAVED FORMULA V3 · HISTORICAL ARTIFACT" : "FORMULA V3 · LIVE WALK-FORWARD"}</strong>
+          <strong>{frozenMode ? "FROZEN HISTORICAL V4 · LIVE TEST" : useHistoricalArtifact ? "SAVED FORMULA V4 · HISTORICAL ARTIFACT" : "FORMULA V4 · LIVE WALK-FORWARD"}</strong>
           <span>{modelRows.toLocaleString("en-US")} matched · {drawable.length.toLocaleString("en-US")} {frozenMode ? "test points" : "READY predictions"}</span>
         </div>
         <div className={"formula-v3-analysis-status " + (drawable.length ? "is-ready" : "is-empty")}>{drawable.length ? "MODEL POINTS READY" : "NO READY POINTS"}</div>
@@ -1175,13 +1175,13 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
 
       {!drawable.length && (
         <div className="formula-v3-analysis-empty">
-          <strong>{useHistoricalArtifact ? "Saved Formula V3 artifact has no READY rows in this window" : "Formula V3 has no READY predictions in this window"}</strong>
-          <span>{series.formula_v3_reason || "The selected source window does not contain enough causal reference, level, or calibration history."}</span>
+          <strong>{useHistoricalArtifact ? "Saved Formula V4 artifact has no READY rows in this window" : "Formula V4 has no READY predictions in this window"}</strong>
+          <span>{series.formula_v3_reason || "The selected source window does not contain enough causal reference, Level evidence, or empirical calibration."}</span>
           {historyRows !== null && <small>Live history context: {historyRows.toLocaleString("en-US")} rows · {historyDays} days</small>}
         </div>
       )}
 
-      <div className="formula-v3-analysis-controls" role="group" aria-label="Formula V3 chart time range">
+      <div className="formula-v3-analysis-controls" role="group" aria-label="Formula V4 chart time range">
         <span>TIME RANGE</span>
         <button type="button" className={rangePreset === "900000" ? "is-active" : ""} onClick={() => applyDuration(15 * 60_000)}>15m</button>
         <button type="button" className={rangePreset === "3600000" ? "is-active" : ""} onClick={() => applyDuration(60 * 60_000)}>1h</button>
@@ -1195,24 +1195,25 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
           {selectRangeMode ? "Cancel selection" : "Select range"}
         </button>
         {hasPreviousRange && <button type="button" onClick={restorePreviousRange}>Previous range</button>}
-        <span className="formula-v3-analysis-hint">Drag to pan · Wheel to zoom time · Drag the price scale to zoom values · Select range to zoom to a drag selection · Crosshair is shared with Z-Score</span>
+        <span className="formula-v3-analysis-hint">Drag to pan · Wheel to zoom · Select range to zoom · Crosshair is shared with the normalized score</span>
       </div>
 
       <div className="formula-v3-chart-legend">
         <button type="button" aria-pressed={showObserved} onClick={() => setShowObserved((value) => !value)}><i className="observed" />Observed</button>
-        <button type="button" aria-pressed={showExpected} onClick={() => setShowExpected((value) => !value)}><i className="expected" />Expected</button>
-        <button type="button" aria-pressed={show50} onClick={() => setShow50((value) => !value)}><i className="band50" />50% calibrated band</button>
-        <button type="button" aria-pressed={show80} onClick={() => setShow80((value) => !value)}><i className="band80" />80% calibrated band</button>
-        <button type="button" aria-pressed={showScore} onClick={() => setShowScore((value) => !value)}><i className="zscore" />Z-Score</button>
+        <button type="button" aria-pressed={showExpected} onClick={() => setShowExpected((value) => !value)}><i className="expected" />Adaptive Expected</button>
+        <button type="button" aria-pressed={show50} onClick={() => setShow50((value) => !value)}><i className="band50" />50% band</button>
+        <button type="button" aria-pressed={show80} onClick={() => setShow80((value) => !value)}><i className="band80" />80% band</button>
+        <button type="button" aria-pressed={show95} onClick={() => setShow95((value) => !value)}><i className="band95" />95% band</button>
+        <button type="button" aria-pressed={showScore} onClick={() => setShowScore((value) => !value)}><i className="zscore" />S95 score</button>
       </div>
 
       <div className="formula-v3-main-wrapper">
-        <div className="formula-v3-chart-main" ref={mainContainerRef} aria-label="Formula V3 observed, expected and calibrated prediction bands" />
+        <div className="formula-v3-chart-main" ref={mainContainerRef} aria-label="Formula V4 observed, adaptive expected and asymmetric empirical 50, 80 and 95 percent bands" />
         {selectRangeMode && (
           <div
             className="formula-v3-range-select-layer"
             role="application"
-            aria-label="Drag to select a time range on the Formula V3 chart"
+            aria-label="Drag to select a time range on the Formula V4 chart"
             onPointerDown={beginRangeSelection}
             onPointerMove={updateRangeSelection}
             onPointerUp={finishRangeSelection}
@@ -1234,44 +1235,50 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       {showScore && (
         <>
           <div className="formula-v3-z-heading">
-            <strong>WALK-FORWARD Z-SCORE</strong>
-            <span>Dynamic ±m50 / ±m80 limits match the calibrated bands above; ±3σ is a separate guardrail</span>
+            <strong>NORMALIZED 95% BAND SCORE · S95</strong>
+            <span>Signed forecast error divided by its matching one-sided empirical 95% width · zero is Expected</span>
           </div>
-          <div className="formula-v3-z-legend" aria-label="Z-score reference limits">
-            <span><i className="z-m50" /> ±m50 · calibrated 50%</span>
-            <span><i className="z-m80" /> ±m80 · calibrated 80%</span>
-            <span><i className="z-guardrail" /> ±3σ · guardrail only</span>
-            <span><i className="z-center" /> 0 · expected level</span>
+          <div className="formula-v3-z-legend" aria-label="Normalized 95 percent band score limits">
+            <span><i className="z-m50" /> ±1 · empirical 95% band edge</span>
+            <span><i className="z-m80" /> ±1.5 · Critical review threshold</span>
+            <span><i className="z-center" /> 0 · Expected level</span>
           </div>
         </>
       )}
-      <div className="formula-v3-chart-z" ref={zContainerRef} style={{ display: showScore ? "block" : "none" }} aria-label="Formula V3 Z score chart" />
+      <div className="formula-v3-chart-z" ref={zContainerRef} style={{ display: showScore ? "block" : "none" }} aria-label="Normalized 95 percent empirical band score" />
 
       <section className="formula-v3-crosshair-tooltip" aria-live="polite">
         <div className="formula-v3-crosshair-time">
           <strong>{selected ? formatTime(selected.timestamp_ms) + " IRAN" : "Move the crosshair over either chart"}</strong>
-          <span>{selected?.status || "UNKNOWN"} · {latestDirection}</span>
+          <span>{selected?.status || "UNKNOWN"} · {selected?.anomaly_status || "NO ALERT"} · {latestDirection}</span>
         </div>
         <div><span>OBSERVED</span><strong>{formatMetric(selectedActual, series.unit)}</strong></div>
         <div><span>EXPECTED</span><strong>{formatMetric(selected?.expected, series.unit)}</strong></div>
-        <div><span>50% BAND</span><strong>{formatMetric(selected?.lower_50, series.unit)} — {formatMetric(selected?.upper_50, series.unit)}</strong></div>
-        <div><span>80% BAND</span><strong>{formatMetric(selected?.lower_80, series.unit)} — {formatMetric(selected?.upper_80, series.unit)}</strong></div>
-        <div><span>Z-SCORE</span><strong>{formatNumber(selected?.z)}σ</strong></div>
-        <div><span>Z VS CALIBRATED LIMITS</span><strong>{selectedZBandStatus}</strong></div>
-        <div><span>BASE · LOG1P</span><strong>{formatNumber(selected?.base)}</strong></div>
-        <div><span>LEVEL · LOG1P</span><strong>{formatNumber(selected?.level)}</strong></div>
-        <div><span>RESIDUAL · LOG1P</span><strong>{formatNumber(selected?.residual)}</strong></div>
-        <div><span>SIGMA · LOG1P</span><strong>{formatNumber(selected?.sigma)}</strong></div>
-        <div><span>m50 / m80</span><strong>{formatNumber(selected?.m50)} / {formatNumber(selected?.m80)}</strong></div>
+        <div><span>DEVIATION FROM EXPECTED</span><strong>{formatPercent(selectedDeviationPct)}</strong></div>
+        <div><span>50% EMPIRICAL BAND</span><strong>{formatMetric(selected?.lower_50, series.unit)} — {formatMetric(selected?.upper_50, series.unit)}</strong></div>
+        <div><span>80% EMPIRICAL BAND</span><strong>{formatMetric(selected?.lower_80, series.unit)} — {formatMetric(selected?.upper_80, series.unit)}</strong></div>
+        <div><span>95% EMPIRICAL BAND</span><strong>{formatMetric(selected?.lower_95, series.unit)} — {formatMetric(selected?.upper_95, series.unit)}</strong></div>
+        <div><span>NORMALIZED 95% SCORE</span><strong>{formatNumber(selected?.s95)}</strong></div>
+        <div><span>95% BAND DECISION</span><strong>{selectedBandStatus}</strong></div>
+        <div><span>EXCURSION DIRECTION / DURATION</span><strong>{selected?.anomaly_direction || "NONE"} · {selectedExcursionDuration}</strong></div>
+        <div><span>CONFIDENCE</span><strong>{selectedConfidence} · {finite(selected?.confidence_score) ? (selected.confidence_score * 100).toFixed(0) + "%" : "—"}</strong></div>
+        <div><span>SEASONAL BASE · LOG1P</span><strong>{formatNumber(selected?.base)}</strong></div>
+        <div><span>ADAPTIVE LEVEL · LOG1P</span><strong>{formatNumber(selected?.level)} · {selected?.level_winsorized ? "WINSORIZED INPUT" : "UNCLIPPED INPUT"}</strong></div>
+        <div><span>REFERENCE SIGMA · LOG1P</span><strong>{formatNumber(selected?.reference_sigma ?? selected?.sigma)}</strong></div>
+        <div><span>ADAPTATION SCALE · LOG1P</span><strong>{formatNumber(selected?.adaptation_scale)}</strong></div>
+        <div><span>RESIDUAL TO SEASONAL BASE · LOG1P</span><strong>{formatNumber(selected?.residual)}</strong></div>
+        <div><span>SEASONAL REFERENCE EVIDENCE</span><strong>{selected?.seasonal_reference_break ? "BREAK" : "WITHIN"} · {formatNumber(selected?.seasonal_reference_score)}</strong></div>
+        <div><span>CALIBRATION SOURCE</span><strong>{selected?.calibration_source || "—"}</strong></div>
+        <div><span>CALIBRATION EFFECTIVE N</span><strong>{finite(selected?.calibration_effective_n) ? formatNumber(selected.calibration_effective_n) : "—"}</strong></div>
+        <div><span>ERROR QUANTILES · LOG1P</span><strong>{formatNumber(selected?.calibration_q025)} / {formatNumber(selected?.calibration_q10)} / {formatNumber(selected?.calibration_q25)} · {formatNumber(selected?.calibration_q75)} / {formatNumber(selected?.calibration_q90)} / {formatNumber(selected?.calibration_q975)}</strong></div>
         <div><span>REFERENCES / WEEKS</span><strong>{selected?.reference_count ?? "—"}/42 · {selected?.reference_week_count ?? "—"}/6</strong></div>
         <div><span>LEVEL SAMPLES</span><strong>{selected?.level_sample_count ?? "—"}</strong></div>
-        <div><span>CALIBRATION N</span><strong>{selected?.calibration_sample_count ?? "—"}</strong></div>
         <div><span>LAST-WEEK ACTUAL</span><strong>{formatMetric(selected?.benchmark_last_week, series.unit)}</strong></div>
       </section>
 
       {!useHistoricalArtifact && (
         <>
-          <section className="formula-v3-validation" aria-label={"Walk-forward accuracy evidence for " + series.label}>
+          <section className="formula-v3-validation" aria-label={"Formula V4 walk-forward evidence for " + series.label}>
             <div className="formula-v3-validation-heading">
               <div><strong>WALK-FORWARD VALIDATION</strong><span>READY predictions compared with actual samples at the same timestamps</span></div>
               <b>{matched.length.toLocaleString("en-US")} samples</b>
@@ -1284,43 +1291,44 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
               <div><span>BIAS · EXPECTED − ACTUAL</span><strong>{formatPercent(bias)}</strong></div>
               <div><span>INSIDE 50% BAND</span><strong>{formatPercent(coverage50)}</strong><small>{samples50.toLocaleString("en-US")} valid intervals · target 50%</small></div>
               <div><span>INSIDE 80% BAND</span><strong>{formatPercent(coverage80)}</strong><small>{samples80.toLocaleString("en-US")} valid intervals · target 80%</small></div>
-              <div><span>Z RECOMPUTE CONSISTENCY</span><strong>{zRecomputeLabel}</strong><small>{zRecomputeMismatches.toLocaleString("en-US")} mismatch(es) · from Actual, Expected log1p and Sigma</small></div>
-              <div><span>RAW ↔ Z 80% BAND PARITY</span><strong>{zBand80ParityLabel}</strong><small>{zBand80ParityMismatches.toLocaleString("en-US")} mismatch(es) · raw interval versus |Z| ≤ m80</small></div>
-              <div><span>MEDIAN Z</span><strong>{formatNumber(zMedian)}σ</strong></div>
-              <div><span>P95 ABSOLUTE Z</span><strong>{formatNumber(absZ95)}σ</strong></div>
-              <div><span>OUTSIDE 80% · ABOVE / BELOW</span><strong>{outsideAbove} / {outsideBelow}</strong></div>
+              <div><span>INSIDE 95% BAND</span><strong>{formatPercent(coverage95)}</strong><small>{samples95.toLocaleString("en-US")} valid intervals · target 95%</small></div>
+              <div><span>S95 RECOMPUTATION</span><strong>{scoreRecomputeLabel}</strong><small>{scoreRecomputeMismatches.toLocaleString("en-US")} mismatch(es) · exact point-in-time signed quantiles</small></div>
+              <div><span>RAW ↔ S95 95% PARITY</span><strong>{score95ParityLabel}</strong><small>{score95ParityMismatches.toLocaleString("en-US")} mismatch(es) · raw interval versus −1 ≤ S95 ≤ 1</small></div>
+              <div><span>MEDIAN S95</span><strong>{formatNumber(medianScore)}</strong></div>
+              <div><span>P95 ABSOLUTE S95</span><strong>{formatNumber(absScore95)}</strong></div>
+              <div><span>OUTSIDE 95% · ABOVE / BELOW</span><strong>{outsideAbove} / {outsideBelow}</strong></div>
+              <div><span>WARNING / CRITICAL POINTS</span><strong>{warningPoints} / {criticalPoints}</strong></div>
             </div>
           </section>
 
           <section className="formula-v3-calibration-diagnostics">
             <div className="formula-v3-calibration-heading">
-              <div><strong>TRAFFIC / SESSIONS CALIBRATION DIAGNOSTICS</strong><span>Temporal slices reveal whether misses are persistent, directional, or concentrated in one part of the window</span></div>
-              <small>Read-only · no band or model adjustment</small>
+              <div><strong>SEASONAL CALIBRATION & MODEL QUALITY</strong><span>Calibration tiers, uncertainty, band efficiency, and Level stability</span></div>
+              <small>Read-only diagnostics · no automatic band adjustment</small>
             </div>
             <div className="formula-v3-calibration-grid">
-              <div><span>MEDIAN m50</span><strong>{formatNumber(median(m50Values))}</strong><small>Prior 14-day |Z| quantile</small></div>
-              <div><span>MEDIAN m80</span><strong>{formatNumber(median(m80Values))}</strong><small>Prior 14-day |Z| quantile</small></div>
-              <div><span>MEDIAN SIGMA</span><strong>{formatNumber(median(sigmaValues))}</strong><small>Log1p scale</small></div>
-              <div><span>MEDIAN |Z|</span><strong>{formatNumber(median(absZValues))}</strong><small>Absolute model deviation</small></div>
+              <div><span>MEDIAN REFERENCE SIGMA</span><strong>{formatNumber(median(referenceSigmaValues))}</strong><small>Six-week reference dispersion</small></div>
+              <div><span>MEDIAN ADAPTATION SCALE</span><strong>{formatNumber(median(adaptationScaleValues))}</strong><small>Detrended local residual scale</small></div>
+              <div><span>MEDIAN EFFECTIVE N</span><strong>{formatNumber(medianCalibrationEffectiveN)}</strong><small>Block-adjusted evidence estimate</small></div>
+              <div><span>WARNING / CRITICAL</span><strong>{warningPoints} / {criticalPoints}</strong><small>Based on 95% empirical band</small></div>
             </div>
             <div className="formula-v3-slice-table">
-              <div className="formula-v3-slice-row is-header"><span>TIME SLICE</span><span>READY</span><span>50% COVERAGE</span><span>80% COVERAGE</span><span>BIAS</span><span>MEDIAN Z</span></div>
+              <div className="formula-v3-slice-row is-header"><span>TIME SLICE</span><span>READY</span><span>50% COVERAGE</span><span>80% COVERAGE</span><span>95% COVERAGE</span><span>MEDIAN S95</span></div>
               {segments.map((segment) => (
                 <div className="formula-v3-slice-row" key={segment.label}>
                   <span>{segment.label}<small>{formatTime(segment.from)} — {formatTime(segment.to)}</small></span>
                   <span>{segment.count}</span>
                   <span>{formatPercent(segment.coverage50)}</span>
                   <span>{formatPercent(segment.coverage80)}</span>
-                  <span>{formatPercent(segment.bias)}</span>
-                  <span>{formatNumber(segment.medianZ)}σ</span>
+                  <span>{formatPercent(segment.coverage95)}</span>
+                  <span>{formatNumber(segment.medianScore)}</span>
                 </div>
               ))}
             </div>
-            <small className="formula-v3-calibration-note">m50 and m80 are the point-in-time rolling quantiles computed from strictly prior calibration samples. Their display is diagnostic only: source observations, Sigma, expected values, and calibrated limits remain unchanged.</small>
+            <small className="formula-v3-calibration-note">The 50%, 80%, and 95% intervals use separate lower/upper empirical forecast-error quantiles. ReferenceSigma does not determine interval width. Effective sample count is a block-based estimate, not a formal independence guarantee.</small>
           </section>
         </>
       )}
-
       <div className="formula-v3-history-meta">
         <span>History source: <b>Collector V4 Hot/Cold SQLite</b></span>
         <span>Live causal context: <b>{historyDays} days</b></span>
@@ -1340,14 +1348,15 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       </div>
 
       <div className="formula-v3-how-it-works">
-        <strong>HOW FORMULA V3 BUILDS EACH POINT</strong>
-        <span>1 · Weekly Base = median of up to 42 exact historical references (six prior weeks × seven nearby 2-minute slots).</span>
-        <span>2 · Sigma = max(1.4826 × MAD of those references, 0.07), in log1p space.</span>
-        <span>3 · Adaptive Level = median of accepted causal residuals. Active series profile: {levelProfileText}. Expected = Base + Level.</span>
-        <span>4 · Z = (log1p(Actual) − Expected in log1p space) ÷ Sigma. m50/m80 use only strictly prior 14-day |Z| samples.</span>
-        <span>5 · READY requires at least 95% of expected calibration samples. Missing or gapped source points are not filled.</span>
+        <strong>HOW FORMULA V4 BUILDS EACH POINT</strong>
+        <span>1 · Seasonal Reference = median of up to 42 strictly past samples from six prior weeks. It is never shifted by Adaptive Level.</span>
+        <span>2 · ReferenceSigma = 1.4826 × MAD of those references; it describes seasonal dispersion and does not size the prediction bands.</span>
+        <span>3 · Adaptive Expected = Seasonal Base + causal winsorized Level. AdaptationScale comes from detrended residual variation; Level has absolute and per-sample rate limits.</span>
+        <span>4 · Seasonal Calibration uses signed log1p forecast errors: same weekday/30-minute bin over 56 days, same time bin over 14 days, then global 14-day fallback. Quantiles are strictly past-only.</span>
+        <span>5 · READY requires sufficient reference evidence, qualified Level history, finite 50/80/95 empirical intervals, and block-adjusted calibration evidence. Missing samples are never filled.</span>
       </div>
-      <small className="formula-v3-analysis-foot">Prediction bands are rendered from their actual calculated limits. On the Z chart, ±m50 and ±m80 are the standardized equivalents of the 50% and 80% calibrated bands above; ±3σ remains a separate outlier guardrail, not the 80% band. Z recompute and raw↔Z parity diagnostics independently verify point alignment. The chart does not widen, rescale, or alter model values.</small>
+      <small className="formula-v3-analysis-foot">S95 is a normalized empirical 95% band score, not a Z-score. The score uses the matching upper or lower tail width. Warning/Critical persistence is measured from actual timestamps; thresholds remain replay-calibratable and are not mathematical coverage guarantees.</small>
+
     </div>
   );
 }
