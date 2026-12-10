@@ -70,6 +70,8 @@ class FormulaV4LevelMaskTests(unittest.TestCase):
         self.assertEqual(result.iloc[-1]["anomaly_status"], "CRITICAL")
         self.assertGreater(metadata["diagnostics"]["level_samples_clipped"], 0)
         self.assertGreater(metadata["diagnostics"]["level_rate_limited_steps"], 0)
+        self.assertIn("calibration_coverage95_14d_median", metadata["diagnostics"])
+        self.assertIn("level_rate_limited_fraction_24h_median", metadata["diagnostics"])
         self.assertIn("winsorization", metadata["level_admission_policy"].lower())
         self.assertNotIn("baseline_compatible", metadata["level_admission_policy"])
         self.assertNotIn("abs(residual_i / sigma_i)", metadata["level_admission_policy"])

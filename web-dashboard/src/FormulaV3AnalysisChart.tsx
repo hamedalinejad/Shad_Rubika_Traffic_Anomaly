@@ -51,6 +51,9 @@ type ModelPoint = {
   calibration_q975?: number | null;
   calibration_source?: string | null;
   calibration_effective_n?: number | null;
+  calibration_coverage95_14d?: number | null;
+  calibration_coverage_sample_count_14d?: number | null;
+  level_rate_limited_fraction_24h?: number | null;
   confidence_score?: number | null;
   confidence?: string | null;
   data_quality_score?: number | null;
@@ -1277,6 +1280,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <div><span>FEED INTEGRITY</span><strong>{selected?.data_quality_status || "UNKNOWN"}{finite(selected?.timestamp_gap_ms) && selected.timestamp_gap_ms > 0 ? " · gap " + Math.round(selected.timestamp_gap_ms / 1000) + "s" : ""}{finite(selected?.flatline_duration_ms) && selected.flatline_duration_ms > 0 ? " · flatline " + formatDurationHours(selected.flatline_duration_ms / 3_600_000) : ""}</strong></div>
         <div><span>CALIBRATION SOURCE</span><strong>{selected?.calibration_source || "—"}</strong></div>
         <div><span>CALIBRATION EFFECTIVE N</span><strong>{finite(selected?.calibration_effective_n) ? formatNumber(selected.calibration_effective_n) : "—"}</strong></div>
+        <div><span>PAST 14D EMPIRICAL 95% COVERAGE</span><strong>{finite(selected?.calibration_coverage95_14d) ? (selected.calibration_coverage95_14d * 100).toFixed(1) + "%" : "INSUFFICIENT HISTORY"} · {selected?.calibration_coverage_sample_count_14d ?? 0} prior points</strong></div>
+        <div><span>LEVEL RATE-LIMITED SHARE · 24H</span><strong>{finite(selected?.level_rate_limited_fraction_24h) ? (selected.level_rate_limited_fraction_24h * 100).toFixed(1) + "%" : "—"}</strong></div>
         <div><span>ERROR QUANTILES · LOG1P</span><strong>{formatNumber(selected?.calibration_q025)} / {formatNumber(selected?.calibration_q10)} / {formatNumber(selected?.calibration_q25)} · {formatNumber(selected?.calibration_q75)} / {formatNumber(selected?.calibration_q90)} / {formatNumber(selected?.calibration_q975)}</strong></div>
         <div><span>REFERENCES / WEEKS</span><strong>{selected?.reference_count ?? "—"}/42 · {selected?.reference_week_count ?? "—"}/6</strong></div>
         <div><span>LEVEL SAMPLES</span><strong>{selected?.level_sample_count ?? "—"}</strong></div>

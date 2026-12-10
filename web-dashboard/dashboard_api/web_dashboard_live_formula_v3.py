@@ -33,7 +33,7 @@ _DAY_MS = 86_400_000
 _WEEK_MS = 7 * _DAY_MS
 _HISTORY_MS = 100 * _DAY_MS
 _CACHE_TAIL_ROWS = 6_000
-_CACHE_MODEL_REVISION = 13
+_CACHE_MODEL_REVISION = 14
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LOCK = threading.RLock()
 _ARTIFACT_CACHE: dict[str, tuple[int, int, str, list[dict[str, Any]]]] = {}
@@ -152,6 +152,7 @@ def _safe_point(row: Any) -> dict[str, Any]:
         "timestamp_ms", "reference_count", "reference_week_count",
         "level_sample_count", "calibration_sample_count",
         "calibration_primary_count", "calibration_secondary_count",
+        "calibration_coverage_sample_count_14d",
         "excursion_count", "excursion_duration_ms", "warning_start_ms",
         "timestamp_gap_ms", "flatline_duration_ms",
     }
@@ -168,7 +169,9 @@ def _safe_point(row: Any) -> dict[str, Any]:
         "calibration_secondary_count", "excursion_count",
         "excursion_duration_ms", "warning_start_ms", "confidence_score",
         "data_quality_score", "calibration_quality_score",
+        "calibration_coverage95_14d", "calibration_coverage_sample_count_14d",
         "band_efficiency_score", "model_stability_score",
+        "level_rate_limited_fraction_24h",
         "benchmark_last_week", "status", "anomaly_status",
         "anomaly_direction", "calibration_source", "confidence",
         "data_quality_status", "timestamp_gap_ms", "flatline_duration_ms",

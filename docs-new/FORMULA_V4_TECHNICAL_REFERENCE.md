@@ -132,11 +132,11 @@ The score thresholds are initial operating thresholds, not statistical guarantee
 Confidence is based on four separately reported components:
 
 - Data Quality: recent observation density, reference completeness, and feed integrity.
-- Calibration Quality: effective calibration evidence.
+- Calibration Quality: effective calibration evidence multiplied by observed 95% coverage quality over the strictly prior 14 days. The current point is excluded from its own confidence estimate.
 - Band Efficiency: empirical interval width relative to Expected.
 - Model Stability: Level movement and rate limiting.
 
-HIGH requires a calibrated point, score at least 0.80, effective calibration count at least 60, Data Quality at least 0.95, and Model Stability at least 0.75. New or under-calibrated series stay LOW/MEDIUM.
+HIGH requires a calibrated point, confidence score at least 0.80, effective calibration count at least 60, at least 30 prior calibrated points, past-only 95% coverage between 90% and 99%, Data Quality at least 0.95, and Model Stability at least 0.75. Model Stability uses only the trailing 24-hour rate-limited share; it no longer uses a whole-series statistic that would leak future behaviour into earlier points. New or under-calibrated series stay LOW/MEDIUM.
 
 Separate feed-quality states are exposed:
 - \`DATA_GAP\`: timestamp interval larger than 1.5 expected grid intervals.
@@ -194,14 +194,14 @@ After reviewing the JSON report, a passing profile can be persisted with an expl
 python scripts/replay_formula_v4.py --apply
 \`\`\`
 
-The apply path creates a backup of \`config/baseline.json\` before atomically updating only the selected \`level_profiles\`. It does not edit raw telemetry, artifacts, the live Shadow cache, the active Baseline pointer, or Core.
+The apply path is fail-closed: in addition to the 28-day selection and seven-day holdout, the chosen profile must pass both persistent-shift directions (including independent Seasonal Reference preservation, Level absorption and recovery), both sudden spikes, both ramps, flatline, data-gap, duplicate, timestamp-shift and stale-feed-policy checks. A failed scenario changes the decision to BLOCKED_STRESS_GUARDRAIL and prevents profile persistence. The apply path creates a backup of \`config/baseline.json\` before atomically updating only the selected \`level_profiles\`. It does not edit raw telemetry, artifacts, the live Shadow cache, the active Baseline pointer, or Core.
 
 The previous Sessions drift script is retained as a small compatibility entry point to the shared V4 Replay command.
 
 ## 7. Cache and API compatibility
 
 - The API path remains \`dashboard_api.web_dashboard_live_formula_v3\` to preserve existing callers.
-- Cache model revision is 13 and the fingerprint includes \`model-v4\`; old V3 cached points are not reused.
+- Cache model revision is 14 and the fingerprint includes \`model-v4\`; old V3 cached points are not reused.
 - The live causal context is 100 days to cover the longest dependency horizon.
 - The top-level \`effective_level_parameters\` metadata is copied into Diagnostics for the existing UI consumer.
 - Formula V4 remains Preview/Shadow only. No Core, active baseline, or rule semantics were changed.

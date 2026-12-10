@@ -142,6 +142,10 @@ def calculate_metrics(frame: pd.DataFrame) -> dict[str, Any]:
         float(np.median(np.abs(level[informative]) / np.maximum(np.abs(residual[informative]), 1e-9)))
         if informative.any() else None
     )
+    absorption_penalty = (
+        10.0 * max(0.0, 0.25 - absorption)
+        if absorption is not None else 0.0
+    )
 
     # Multi-objective selection score. Lower is better. Coverage penalties are
     # deviations from nominal empirical targets, not claims of exact guarantees.
@@ -156,6 +160,7 @@ def calculate_metrics(frame: pd.DataFrame) -> dict[str, Any]:
             + 0.12 * abs(coverage95 - 95.0)
             + 0.25 * (relative_width or 0.0)
             + 0.10 * duration["max_duration_ms"] / 60_000
+            + absorption_penalty
         )
 
     return {
@@ -170,6 +175,7 @@ def calculate_metrics(frame: pd.DataFrame) -> dict[str, Any]:
         "max_outside_95_duration_ms": duration["max_duration_ms"],
         "max_outside_95_points": duration["max_consecutive_points"],
         "level_absorption_ratio": round(absorption, 4) if absorption is not None else None,
+        "level_absorption_penalty": round(absorption_penalty, 4),
         "score": round(float(score), 5) if score is not None else None,
     }
 
