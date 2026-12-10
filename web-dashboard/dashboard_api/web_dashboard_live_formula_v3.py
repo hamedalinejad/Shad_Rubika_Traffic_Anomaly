@@ -980,7 +980,6 @@ def build_live_formula_v3_shadow(
                     "model_input_rows": len(frame),
                     "history_source": "collector_v4_hot_cold_sqlite",
                     "collector_v4_source_audit": source_audit,
-                    "collector_v4_rows": len(v4_rows),
                     "cache_source": "collector_v4_raw_revision" if revision_token is not None else "collector_v4_content_digest",
                     "collector_v4_revision_token": revision_token,
                 })
