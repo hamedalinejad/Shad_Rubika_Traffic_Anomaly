@@ -576,8 +576,12 @@ def build_formula_v3_walk_forward(
     calibration_source[global_ok] = "global_14d"
     calibration_source[secondary_ok] = "time_of_day_14d"
     calibration_source[primary_ok] = "weekday_time_56d"
-    blended = (primary_weight > 0) & (secondary_weight > 0)
-    calibration_source[blended] = "hierarchical_blend"
+    active_tiers = (
+        (primary_weight > 0).astype(np.int8)
+        + (secondary_weight > 0).astype(np.int8)
+        + (global_weight > 0).astype(np.int8)
+    )
+    calibration_source[active_tiers > 1] = "hierarchical_blend"
     calibration_compute_seconds = perf_counter() - calibration_started
 
     lower_log50 = expected_log1p + calibrated_quantiles["q25"]
