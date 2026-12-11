@@ -119,6 +119,11 @@ def append_formula_v4_points(
     minimum_reference_samples = int(cfg.get("minimum_reference_samples", 18))
     minimum_reference_weeks = int(cfg.get("minimum_reference_weeks", 4))
 
+    if not np.isfinite(seasonal_reference_floor_log) or seasonal_reference_floor_log <= 0:
+        raise ValueError("Formula V4 seasonal_reference_floor_log must be finite and positive.")
+    if seasonal_reference_freeze_release_samples < 1:
+        raise ValueError("Formula V4 seasonal_reference_freeze_release_samples must be positive.")
+
     required = {
         "timestamp_ms", "value_raw", "value_log1p", "residual", "sigma",
         "has_reference", "first_winsorized", "clean_residual",
