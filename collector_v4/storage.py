@@ -627,6 +627,119 @@ class GraphStore:
                 "SELECT 1 FROM collection_chunks LIMIT 1"
             ).fetchone() is not None
 
+    def audit_range_coverage(
+        self,
+        start_ms: int,
+        end_ms: int,
+        *,
+        interval_seconds: int = 120,
+    ) -> dict:
+        """Count distinct eligible source slots in one half-open collection range."""
+        start_ms = int(start_ms)
+        end_ms = int(end_ms)
+        interval_ms = max(1, int(interval_seconds)) * 1000
+        if end_ms <= start_ms:
+            return {
+                "expected_points": 0,
+                "observed_points": 0,
+                "missing_points": 0,
+                "coverage_ratio": 0.0,
+            }
+
+        phase_ms = interval_ms // 2
+
+        def nearest_slot(timestamp_ms: int) -> int:
+            return ((int(timestamp_ms) - phase_ms + interval_ms // 2) // interval_ms) * interval_ms + phase_ms
+
+        first_slot = nearest_slot(start_ms)
+        last_slot = nearest_slot(end_ms - 1)
+        expected = max(0, (last_slot - first_slot) // interval_ms + 1)
+
+        with self._connect(self.hot_path) as conn:
+            conn.execute("ATTACH DATABASE ? AS cold_db", (str(self.cold_path),))
+            observed = int(conn.execute(
+                """
+                SELECT COUNT(DISTINCT slot_index)
+                FROM (
+                    SELECT CAST((timestamp_ms - ? + ?) / ? AS INTEGER) AS slot_index
+                    FROM raw_points
+                    WHERE timestamp_ms >= ? AND timestamp_ms < ?
+                      AND grid_status NOT IN ('stale','future_timestamp','conflict','interpolated','invalid')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM conflicts c WHERE c.timestamp_ms=raw_points.timestamp_ms
+                      )
+                    UNION
+                    SELECT CAST((timestamp_ms - ? + ?) / ? AS INTEGER) AS slot_index
+                    FROM cold_db.raw_points
+                    WHERE timestamp_ms >= ? AND timestamp_ms < ?
+                      AND grid_status NOT IN ('stale','future_timestamp','conflict','interpolated','invalid')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM cold_db.conflicts c WHERE c.timestamp_ms=cold_db.raw_points.timestamp_ms
+                      )
+                )
+                """,
+                (
+                    phase_ms, interval_ms // 2, interval_ms, start_ms, end_ms,
+                    phase_ms, interval_ms // 2, interval_ms, start_ms, end_ms,
+                ),
+            ).fetchone()[0] or 0)
+        missing = max(0, expected - observed)
+        return {
+            "expected_points": expected,
+            "observed_points": observed,
+            "missing_points": missing,
+            "coverage_ratio": round(min(1.0, observed / expected), 6) if expected else 0.0,
+        }
+
+    def reconcile_initial_chunk_coverage(
+        self,
+        ranges,
+        *,
+        interval_seconds: int = 120,
+    ) -> list[tuple[int, int]]:
+        """Reconcile durable chunk status with the points that still exist in Hot/Cold."""
+        incomplete: list[tuple[int, int]] = []
+        for raw_start, raw_end in ranges:
+            start_ms, end_ms = int(raw_start), int(raw_end)
+            audit = self.audit_range_coverage(
+                start_ms, end_ms, interval_seconds=interval_seconds
+            )
+            with self._connect(self.hot_path) as conn:
+                row = conn.execute(
+                    "SELECT status FROM collection_chunks WHERE start_ms=? AND end_ms=?",
+                    (start_ms, end_ms),
+                ).fetchone()
+            previous_status = str(row[0] if row else "").casefold()
+
+            if audit["missing_points"] > 0:
+                self.record_chunk(
+                    start_ms,
+                    end_ms,
+                    "partial",
+                    historical_backfill=True,
+                    attempts=0,
+                    stats=audit,
+                    error=(
+                        "Stored history integrity check found "
+                        f"{audit['missing_points']}/{audit['expected_points']} missing "
+                        "two-minute source slots."
+                    ),
+                )
+                incomplete.append((start_ms, end_ms))
+            elif previous_status and previous_status != "success":
+                # The durable ledger may retain an old failure after the exact
+                # range has since been repaired. Its current stored coverage is
+                # authoritative for whether another network fetch is necessary.
+                self.record_chunk(
+                    start_ms,
+                    end_ms,
+                    "success",
+                    historical_backfill=True,
+                    attempts=0,
+                    stats=audit,
+                )
+        return incomplete
+
     def pending_chunk_records(self, limit: int = 2) -> list[tuple[int, int, bool]]:
         """Return retryable transport work and preserve its original fetch intent."""
         limit = max(1, min(100, int(limit)))
@@ -669,8 +782,6 @@ class GraphStore:
         """Persist the initial-backfill attempt and its chunking contract before network work."""
         meta = json.loads(self.metadata_path.read_text(encoding="utf-8"))
         initial = dict(meta.get("initial_collection") or {})
-        if str(initial.get("status") or "").casefold() in {"success", "success_with_quality_warnings"}:
-            return
         initial.update({
             "requested_days": self.hot_days,
             "requested_from_ms": int(start_ms),
@@ -678,6 +789,18 @@ class GraphStore:
             "chunk_days": max(1, int(chunk_days)),
             "status": "initial_backfill",
             "started_at_utc": utc_now(),
+        })
+        meta["initial_collection"] = initial
+        self._write_metadata(meta)
+
+    def mark_initial_collection_incomplete(self, reason: str) -> None:
+        """Revoke a stale success marker when stored history no longer matches it."""
+        meta = json.loads(self.metadata_path.read_text(encoding="utf-8"))
+        initial = dict(meta.get("initial_collection") or {})
+        initial.update({
+            "status": "partial_history",
+            "integrity_failure": str(reason)[:1000],
+            "integrity_checked_at_utc": utc_now(),
         })
         meta["initial_collection"] = initial
         self._write_metadata(meta)
