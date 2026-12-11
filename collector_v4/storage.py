@@ -649,7 +649,12 @@ class GraphStore:
         phase_ms = interval_ms // 2
 
         def nearest_slot(timestamp_ms: int) -> int:
-            return ((int(timestamp_ms) - phase_ms + interval_ms // 2) // interval_ms) * interval_ms + phase_ms
+            delta = int(timestamp_ms) - phase_ms
+            quotient, remainder = divmod(delta, interval_ms)
+            # Match _slot(): an exact half-interval tie belongs to the earlier slot.
+            if remainder > interval_ms // 2:
+                quotient += 1
+            return quotient * interval_ms + phase_ms
 
         first_slot = nearest_slot(start_ms)
         last_slot = nearest_slot(end_ms - 1)
@@ -661,7 +666,14 @@ class GraphStore:
                 """
                 SELECT COUNT(DISTINCT slot_index)
                 FROM (
-                    SELECT CAST((timestamp_ms - ? + ?) / ? AS INTEGER) AS slot_index
+                    SELECT CAST(
+                        (timestamp_ms - ?) / ?
+                        + CASE
+                            WHEN (timestamp_ms - ?) % ? > ? THEN 1
+                            ELSE 0
+                          END
+                        AS INTEGER
+                    ) AS slot_index
                     FROM raw_points
                     WHERE timestamp_ms >= ? AND timestamp_ms < ?
                       AND grid_status NOT IN ('stale','future_timestamp','conflict','interpolated','invalid')
@@ -669,7 +681,14 @@ class GraphStore:
                           SELECT 1 FROM conflicts c WHERE c.timestamp_ms=raw_points.timestamp_ms
                       )
                     UNION
-                    SELECT CAST((timestamp_ms - ? + ?) / ? AS INTEGER) AS slot_index
+                    SELECT CAST(
+                        (timestamp_ms - ?) / ?
+                        + CASE
+                            WHEN (timestamp_ms - ?) % ? > ? THEN 1
+                            ELSE 0
+                          END
+                        AS INTEGER
+                    ) AS slot_index
                     FROM cold_db.raw_points
                     WHERE timestamp_ms >= ? AND timestamp_ms < ?
                       AND grid_status NOT IN ('stale','future_timestamp','conflict','interpolated','invalid')
@@ -679,8 +698,10 @@ class GraphStore:
                 )
                 """,
                 (
-                    phase_ms, interval_ms // 2, interval_ms, start_ms, end_ms,
-                    phase_ms, interval_ms // 2, interval_ms, start_ms, end_ms,
+                    phase_ms, interval_ms, phase_ms, interval_ms, interval_ms // 2,
+                    start_ms, end_ms,
+                    phase_ms, interval_ms, phase_ms, interval_ms, interval_ms // 2,
+                    start_ms, end_ms,
                 ),
             ).fetchone()[0] or 0)
         missing = max(0, expected - observed)
@@ -726,10 +747,9 @@ class GraphStore:
                     ),
                 )
                 incomplete.append((start_ms, end_ms))
-            elif previous_status and previous_status != "success":
-                # The durable ledger may retain an old failure after the exact
-                # range has since been repaired. Its current stored coverage is
-                # authoritative for whether another network fetch is necessary.
+            elif not previous_status or previous_status != "success":
+                # Recreate absent legacy ledger rows and clear failures once
+                # the exact stored source range is complete.
                 self.record_chunk(
                     start_ms,
                     end_ms,
@@ -739,6 +759,28 @@ class GraphStore:
                     stats=audit,
                 )
         return incomplete
+
+    def chunk_status_counts(
+        self,
+        start_ms: int | None = None,
+        end_ms: int | None = None,
+    ) -> dict[str, int]:
+        """Count durable chunk outcomes intersecting an optional time window."""
+        clauses: list[str] = []
+        params: list[int] = []
+        if start_ms is not None:
+            clauses.append("end_ms > ?")
+            params.append(int(start_ms))
+        if end_ms is not None:
+            clauses.append("start_ms < ?")
+            params.append(int(end_ms))
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        with self._connect(self.hot_path) as conn:
+            rows = conn.execute(
+                "SELECT status,COUNT(*) FROM collection_chunks" + where + " GROUP BY status",
+                params,
+            ).fetchall()
+        return {str(status).casefold(): int(count) for status, count in rows}
 
     def pending_chunk_records(self, limit: int = 2) -> list[tuple[int, int, bool]]:
         """Return retryable transport work and preserve its original fetch intent."""
@@ -935,12 +977,15 @@ class GraphStore:
         cutoff_utc = datetime.fromtimestamp(cutoff, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         with self._connect(self.hot_path) as conn:
             runs = conn.execute("DELETE FROM collection_runs WHERE finished_at_utc < ?", (cutoff_utc,)).rowcount
-            # A successful chunk is resolved even when its audit counters contain
-            # quality warnings. Keep it for the configured retention, then prune
-            # it; unresolved/blocked recovery work is never removed.
+            # Successful live-tail chunks are short-lived operational history.
+            # Initial historical-backfill chunks are retained permanently: they are
+            # the independent record used to verify that the original 100-day range
+            # still exists after restarts or storage repair.
             chunks = conn.execute(
                 """DELETE FROM collection_chunks
-                   WHERE status='success' AND updated_at_utc < ?""",
+                   WHERE status='success'
+                     AND historical_backfill=0
+                     AND updated_at_utc < ?""",
                 (cutoff_utc,),
             ).rowcount
             # Preserve one conflict marker per timestamp forever (the marker is
