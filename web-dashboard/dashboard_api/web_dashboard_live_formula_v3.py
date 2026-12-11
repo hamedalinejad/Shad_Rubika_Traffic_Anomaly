@@ -701,32 +701,39 @@ def _read_checkpoint(
     if not row:
         return None
     schema_version, model_revision, stored_config, stored_revision, last_ms, compressed, diagnostics_raw = row
-    if (
-        int(schema_version) != _CHECKPOINT_SCHEMA_VERSION
-        or int(model_revision) != _CACHE_MODEL_REVISION
-        or str(stored_config) != config_signature
-    ):
-        return None
-    if source_revision is not None and str(stored_revision) != str(source_revision):
-        return None
     try:
+        if (
+            int(schema_version) != _CHECKPOINT_SCHEMA_VERSION
+            or int(model_revision) != _CACHE_MODEL_REVISION
+            or str(stored_config) != config_signature
+        ):
+            return None
+        if (
+            source_revision is not None
+            and str(stored_revision) != str(source_revision)
+        ):
+            return None
         payload = zlib.decompress(compressed)
         records = json.loads(payload.decode("utf-8"))
         diagnostics = json.loads(diagnostics_raw or "{}")
         frame = pd.DataFrame.from_records(records)
-    except (OSError, ValueError, TypeError, zlib.error, json.JSONDecodeError):
+        expected_last_timestamp = int(last_ms)
+    except (
+        OSError, ValueError, TypeError, OverflowError, UnicodeError,
+        zlib.error, json.JSONDecodeError,
+    ):
         return None
     if (
         not isinstance(diagnostics, dict)
         or not _checkpoint_frame_is_valid(
-            frame, series_id=series_id, last_timestamp_ms=int(last_ms)
+            frame, series_id=series_id, last_timestamp_ms=expected_last_timestamp
         )
     ):
         return None
     diagnostic_timestamp = _finite(diagnostics.get("latest_input_timestamp_ms"))
     if (
         diagnostic_timestamp is not None
-        and int(diagnostic_timestamp) != int(last_ms)
+        and int(diagnostic_timestamp) != expected_last_timestamp
     ):
         return None
     return frame, diagnostics
