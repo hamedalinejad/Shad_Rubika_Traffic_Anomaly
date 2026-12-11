@@ -821,6 +821,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
   const requestSequence = useRef(0);
   const refreshInFlight = useRef(false);
   const refreshPending = useRef(false);
+  const formulaPollInFlight = useRef(false);
   const refreshCallback = useRef<(() => Promise<void>) | null>(null);
   const componentMounted = useRef(true);
   const formulaV4Pending = dashboardType === "shad-rubika" && (data?.panels || []).some(
@@ -989,22 +990,93 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
     refreshCallback.current = refresh;
   }, [refresh]);
 
+  const pollFormulaV4 = useCallback(async () => {
+    if (dashboardType !== "shad-rubika" || !data?.panels?.length) return;
+    if (refreshInFlight.current || formulaPollInFlight.current) return;
+
+    const seriesTimestamps: Record<string, number[]> = {};
+    for (const panel of data.panels as DcnPanel[]) {
+      for (const series of panel.series || []) {
+        const seriesId = String(series.series_id || "").trim();
+        if (!seriesId || !series.points?.length || seriesTimestamps[seriesId]) continue;
+        seriesTimestamps[seriesId] = [...new Set(series.points
+          .map((point) => Number(point.timestamp_ms))
+          .filter((timestamp) => Number.isSafeInteger(timestamp) && timestamp > 0))]
+          .sort((a, b) => a - b);
+      }
+    }
+    const entries = Object.entries(seriesTimestamps);
+    if (!entries.length) return;
+
+    formulaPollInFlight.current = true;
+    try {
+      const combined: Record<string, any> = {};
+      for (let start = 0; start < entries.length; start += 250) {
+        const batch = Object.fromEntries(entries.slice(start, start + 250));
+        const result = await fetchFormulaV3ShadowCurves(batch);
+        Object.assign(combined, result?.items || {});
+      }
+      if (!componentMounted.current) return;
+      setData((current) => {
+        if (!current) return current;
+        return {
+          ...current,
+          panels: current.panels.map((panel: DcnPanel) => ({
+            ...panel,
+            series: (panel.series || []).map((series) => {
+              const formulaV4 = series.series_id
+                ? combined[series.series_id]
+                : null;
+              if (!formulaV4) return series;
+              return {
+                ...series,
+                formula_v3_points: formulaV4.points || [],
+                formula_v3_historical_points: formulaV4.historical_artifact_points || [],
+                formula_v3_historical_source: formulaV4.historical_artifact_source || null,
+                formula_v3_historical_run_id: formulaV4.historical_artifact_id || null,
+                formula_v3_historical_build_metrics: formulaV4.historical_build_metrics || null,
+                formula_v3_frozen_points: formulaV4.frozen_reference_points || [],
+                formula_v3_frozen_meta: formulaV4.frozen_reference_meta || null,
+                formula_v3_status: formulaV4.status || "shadow_unavailable",
+                formula_v3_source: formulaV4.source || null,
+                formula_v3_reason: formulaV4.reason || null,
+                formula_v3_run_id: formulaV4.baseline_id || null,
+                formula_v3_meta: formulaV4.formula_v3 || null,
+                formula_v3_live_meta: formulaV4.live_formula_v3 || formulaV4.formula_v3 || null,
+                formula_v3_build_metrics: formulaV4.build_metrics || null,
+              };
+            }),
+          })),
+        };
+      });
+    } catch (reason) {
+      if (componentMounted.current) setError(errorMessage(reason));
+    } finally {
+      formulaPollInFlight.current = false;
+    }
+  }, [dashboardType, data?.panels]);
+
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
   useEffect(() => {
-    // Keep normal source refreshes at 30 seconds. While Formula V4 is queued or
-    // running, poll its background result at 15 seconds without restarting the
-    // source refresh effect or invalidating an in-flight request. Historical
-    // windows stay frozen and are never continuously recomputed.
+    // Source telemetry and active Core Baseline are refreshed independently
+    // of the Formula V4 background worker. Never turn a model poll into a full
+    // dashboard reload.
     const timer = dashboardType === "shad-rubika" && rangeEndMs !== null
       ? null
-      : window.setInterval(() => void refresh(), formulaV4Pending ? 15000 : 30000);
+      : window.setInterval(() => void refresh(), 30000);
     return () => {
       if (timer !== null) window.clearInterval(timer);
     };
-  }, [refresh, dashboardType, rangeEndMs, formulaV4Pending]);
+  }, [refresh, dashboardType, rangeEndMs]);
+
+  useEffect(() => {
+    if (!formulaV4Pending || dashboardType !== "shad-rubika") return;
+    const timer = window.setInterval(() => void pollFormulaV4(), 15000);
+    return () => window.clearInterval(timer);
+  }, [formulaV4Pending, dashboardType, pollFormulaV4]);
 
   const filteredPanels = useMemo(() => (data?.panels || []).filter((panel) =>
     !search.trim() || panel.title.toLowerCase().includes(search.trim().toLowerCase()) ||
