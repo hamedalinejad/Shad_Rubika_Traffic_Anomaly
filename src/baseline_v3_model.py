@@ -859,6 +859,7 @@ def build_formula_v3_walk_forward(
     anomaly_evidence = outside_95 | seasonal_reference_break
     anomaly_status = np.full(n, "NONE", dtype=object)
     anomaly_direction = np.full(n, "NONE", dtype=object)
+    critical_score_streak_values = np.zeros(n, dtype=np.int16)
     excursion_count = np.zeros(n, dtype=np.int16)
     excursion_duration_ms = np.zeros(n, dtype=np.int64)
     warning_start_ms = np.zeros(n, dtype=np.int64)
@@ -908,6 +909,9 @@ def build_formula_v3_walk_forward(
         excursion_duration_ms[index] = max(0, int(timestamp) - current_start_ms)
         warning_start_ms[index] = current_start_ms
         anomaly_direction[index] = current_direction
+        critical_score_streak_values[index] = min(
+            critical_score_streak, np.iinfo(np.int16).max
+        )
         if (
             critical_score_streak >= alert_critical_score_streak
             or current_streak >= alert_critical_streak
@@ -924,6 +928,8 @@ def build_formula_v3_walk_forward(
     flatline_duration_ms = np.zeros(n, dtype=np.int64)
     flatline_start_ms = int(timestamps[0]) if n else 0
     flatline_transitions = 0
+    flatline_start_ms_values = np.full(n, flatline_start_ms, dtype=np.int64)
+    flatline_transition_values = np.zeros(n, dtype=np.int32)
     for index in range(1, n):
         elapsed = int(timestamps[index] - timestamps[index - 1])
         if elapsed > int(GRID_INTERVAL_MS * 1.5):
@@ -943,6 +949,8 @@ def build_formula_v3_walk_forward(
         else:
             flatline_transitions = 0
             flatline_start_ms = int(timestamps[index])
+        flatline_start_ms_values[index] = flatline_start_ms
+        flatline_transition_values[index] = flatline_transitions
 
     observed_6h = pd.Series(
         np.ones(n, dtype=np.float64), index=utc_index
@@ -1045,6 +1053,10 @@ def build_formula_v3_walk_forward(
         "series_id": str(ordered["series_id"].iloc[0]) if "series_id" in ordered.columns else "",
         "timestamp_ms": timestamps,
         "value_raw": y_raw,
+        "active_baseline_log1p": active_baseline_log1p,
+        "active_baseline_sigma_log": active_baseline_sigma_log,
+        "active_baseline_count": active_baseline_count,
+        "active_baseline_ready": active_baseline_mask,
         "value_log1p": x,
         "base": base,
         "reference_count": reference_count,
@@ -1052,8 +1064,22 @@ def build_formula_v3_walk_forward(
         "reference_sigma": reference_sigma,
         "sigma": reference_sigma,
         "adaptation_scale": adaptation_scale,
+        "local_trend": local_trend.reindex(utc_index).to_numpy(dtype=np.float64),
+        "detrended_residual": detrended.reindex(utc_index).to_numpy(dtype=np.float64),
         "residual": residual,
+        "prior_level": prior_level,
+        "first_winsorized": first_winsorized,
+        "preliminary_level": preliminary_level,
         "clean_residual": clean_residual,
+        "level_candidate": level_candidate,
+        "level_is_fresh": level_is_fresh,
+        "forecast_error_valid": forecast_error_valid,
+        "calibration_inlier": calibration_inlier,
+        "has_reference": has_reference,
+        "has_level": has_level,
+        "calibrated": calibrated,
+        "outside_95": outside_95,
+        "anomaly_evidence": anomaly_evidence,
         "seasonal_base_source": seasonal_base_source,
         "active_baseline_sample_count": active_baseline_count,
         "level": level,
@@ -1083,6 +1109,8 @@ def build_formula_v3_walk_forward(
         "calibration_primary_count": primary_count.astype(np.int32),
         "calibration_secondary_count": secondary_count.astype(np.int32),
         "calibration_sample_count": calibration_sample_count,
+        "calibration_evaluated_14d": calibration_evaluated_14d,
+        "calibration_hits_14d": calibration_hits_14d,
         "lower_50": lower50,
         "upper_50": upper50,
         "lower_80": lower80,
@@ -1094,9 +1122,12 @@ def build_formula_v3_walk_forward(
         "data_quality_status": data_quality_status,
         "timestamp_gap_ms": timestamp_gap_ms,
         "flatline_duration_ms": flatline_duration_ms,
+        "flatline_start_ms": flatline_start_ms_values,
+        "flatline_transitions": flatline_transition_values,
         "excursion_count": excursion_count,
         "excursion_duration_ms": excursion_duration_ms,
         "warning_start_ms": warning_start_ms,
+        "critical_score_streak": critical_score_streak_values,
         "confidence_score": confidence_score,
         "confidence": confidence,
         "data_quality_score": data_quality_score,
