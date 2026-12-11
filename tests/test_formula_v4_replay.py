@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from scripts import replay_formula_v4 as replay
+from src.baseline_v3_model import build_formula_v3_walk_forward
 
 
 class FormulaV4ReplayTests(unittest.TestCase):
@@ -232,6 +233,89 @@ class FormulaV4ReplayTests(unittest.TestCase):
         )
         self.assertEqual(exclusion, 0.25)
         self.assertEqual(minimum, 20)
+
+
+    def test_sessions_one_pass_keeps_spike_drop_and_persistent_shift_evidence(self):
+        grid_ms = 120_000
+        count = 30 * 24 * 30
+        slots = np.arange(count, dtype=np.int64)
+        timestamps = 60_000 + slots * grid_ms
+        values = (
+            1_000.0
+            + 50.0 * np.sin(2.0 * np.pi * slots / (24 * 30))
+            + 15.0 * np.sin(2.0 * np.pi * slots / (7 * 24 * 30))
+        )
+        prepared = pd.DataFrame({
+            "series_id": "SHAD_RUBIKA_SESSIONS",
+            "baseline_slot_timestamp_ms": timestamps,
+            "value": values,
+            "active_baseline_log1p": np.log1p(1_000.0),
+            "active_baseline_sigma_log": 0.08,
+            "active_baseline_count": 150,
+            "active_baseline_ready": True,
+            "active_baseline_source": "validated_candidate_baseline",
+        })
+        formula_config = {
+            "history_weeks": 6,
+            "window_radius_slots": 3,
+            "minimum_reference_samples": 18,
+            "minimum_reference_weeks": 4,
+            "level_window_hours": 1,
+            "level_exclusion_hours": 0.25,
+            "minimum_level_samples": 20,
+            "adaptation_scale_floor": 0.01,
+            "winsor_clip_scale": 4.0,
+            "max_level_abs_log": 0.80,
+            "max_level_step_log_per_sample": 0.003,
+            "level_profiles": {
+                "SHAD_RUBIKA_SESSIONS": {
+                    "level_window_hours": 1,
+                    "level_exclusion_hours": 0.25,
+                    "minimum_level_samples": 20,
+                    "level_admission_sigma_limit": 3.0,
+                    "level_admission_sigma_floor_log": 0.07,
+                    "level_winsorization_passes": 1,
+                    "level_winsor_radius_floor_log": 0.07,
+                }
+            },
+            "calibration_primary_days": 56,
+            "calibration_fallback_days": 14,
+            "calibration_min_primary_samples": 4,
+            "calibration_min_secondary_samples": 7,
+            "calibration_min_global_samples": 100,
+            "calibration_min_effective_samples": 5,
+            "calibration_width_floor_log": 0.01,
+            "reference_workers": 1,
+            "reference_chunk_rows": 10_000,
+        }
+        baseline_model, _ = build_formula_v3_walk_forward(
+            prepared, config=formula_config
+        )
+        profile = {
+            "level_window_hours": 1.0,
+            "level_exclusion_hours": 0.25,
+            "minimum_level_samples": 20,
+        }
+
+        for event in (
+            "spike_up_30", "spike_down_30",
+            "persistent_up_30", "persistent_down_30",
+        ):
+            with self.subTest(event=event):
+                result = replay.evaluate_anomaly_scenario(
+                    prepared,
+                    formula_config,
+                    "SHAD_RUBIKA_SESSIONS",
+                    profile,
+                    event,
+                    baseline_model=baseline_model,
+                )
+                self.assertTrue(result["detected"], result)
+                if event.startswith("spike_"):
+                    self.assertIsNone(result["first_warning_delay_ms"], result)
+                    self.assertIsNone(result["first_critical_delay_ms"], result)
+                else:
+                    self.assertTrue(result["seasonal_reference_preserved"], result)
 
     def test_profile_apply_requires_both_series_and_passing_baselines(self):
         def ready_result(baseline_status="candidate_not_activated", coverage=0.91):
