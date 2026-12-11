@@ -29,12 +29,16 @@ The first calculation for a Series builds the complete causal context and persis
 
 After startup, inspect Formula V4 diagnostics per Series.
 
+5. Keep the deployment's existing `data/baseline` directory and its versioned panel folders. A Formula V4 CSV emitted by Baseline Studio is an offline, per-timestamp preview candidate; it is **not** a Core slot Baseline and cannot be used as an `active.json` version. The live model consumes only a checksum/schema/provenance-validated Core Baseline version. An unactivated Core version may be used for Formula V4 preview, but Core decisions remain unchanged until an operator activates it through the existing Core workflow.
+
+
+
 | `calculation_mode` | Meaning |
 | --- | --- |
 | `full_rebuild` | Initial model build, or safe rebuild after a configuration/Baseline/source-history change. |
 | `incremental_append` | Only newly appended canonical observations were evaluated. |
 | `persistent_checkpoint_reuse` | Same source revision and same requested timestamps; checkpoint was served without reading 100 days again. |
-| `checkpoint_reuse_after_source_revision` | Collector revision changed, but the verified historical prefix was unchanged and no new points required recomputation. |
+| `checkpoint_reuse_after_source_revision` | Collector revision changed, the current canonical snapshot was scanned to verify that the retained historical prefix was unchanged, and no new points required recomputation. The model itself was not replayed. |
 
 Also verify:
 
@@ -55,7 +59,9 @@ The replay is read-only by default and evaluates the configured candidate window
 python scripts/replay_formula_v4.py --series-id SHAD_RUBIKA_SESSIONS --series-id SHAD_RUBIKA_TRAFFIC
 ```
 
-Review the generated JSON/CSV report under `reports/formula_v4_replay`. A profile is not selected unless selection improvement, the holdout guardrail, and all event/data-quality stress guardrails pass. Only after reviewing the report should an operator explicitly rerun with `--apply`; that operation backs up `config/baseline.json` before changing the selected profile.
+Review the generated JSON/CSV report under `reports/formula_v4_replay`. A profile change is not selected unless the 28-day selection improvement, 7-day holdout guardrail, and all event/data-quality stress guardrails pass. If the current profile is best and passes, it can be marked `replay_evaluated_current` without changing its parameters.
+
+`--apply` is intentionally stricter than report generation: both `SHAD_RUBIKA_SESSIONS` and `SHAD_RUBIKA_TRAFFIC` must be included in the same run; each must have a completed replay, at least one candidate with the configured READY thresholds, a validated active or unactivated **Core** Baseline with at least 80% READY-slot coverage, and passing holdout/stress guardrails. If either Series fails any gate, neither profile is written. An accepted current profile can have its status/validation score recorded with unchanged parameters. The operation backs up `config/baseline.json` before writing.
 
 ## Acceptance
 
@@ -63,8 +69,8 @@ Do not accept deployment based only on a successful build. Confirm all of the fo
 
 - Both Sessions and Traffic show an active or validated candidate Baseline source.
 - Expected is available from the first completed full calculation; a stale Level does not displace Seasonal Base.
-- First unchanged refreshes use the checkpoint/cache and do not scan the full history.
-- New Collector rows use incremental append; historical edits/deletions cause a full rebuild.
+- Repeated refreshes with the same raw Collector revision use the cheap revision-token preflight and do not scan the 100-day history.
+- After a changed raw revision, the 100-day canonical snapshot is read once to detect corrected/deleted/late rows; when the retained prefix is identical, only the appended points are calculated. Historical edits/deletions cause a full rebuild.
 - Process restart preserves checkpoint reuse.
 - Replay reports a valid selected/current profile and passing holdout/stress guardrails before any profile is applied.
 
