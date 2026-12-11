@@ -198,7 +198,7 @@ def append_formula_v4_points(
             target = timestamp - week * WEEK_MS
             for offset in range(-3, 4):
                 sample = slot_values.get(target + offset * GRID_MS)
-                if np.isfinite(sample):
+                if sample is not None and np.isfinite(sample):
                     references.append(float(sample))
                     has_week = True
             reference_weeks += int(has_week)
