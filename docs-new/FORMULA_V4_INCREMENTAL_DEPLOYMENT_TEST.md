@@ -51,6 +51,7 @@ Also verify:
 - `level_applied` is `0` whenever current Level support is insufficient or stale. The prior `level` remains visible for audit.
 - `incremental_recomputed_points` is close to the number of newly appended Collector observations, not the full 100-day count.
 - A source correction/deletion/late-arriving timestamp results in `calculation_mode=full_rebuild`, never incremental reuse.
+- An append backlog above 120 canonical points (four hours at the two-minute grid) also takes the safe full-rebuild path; normal scheduled appends are processed incrementally.
 
 The 15-second dashboard poll is Formula V4-only. It must not refresh `/api/source-dashboard` or `/api/core/baseline-curves`; the normal source refresh remains independent.
 
