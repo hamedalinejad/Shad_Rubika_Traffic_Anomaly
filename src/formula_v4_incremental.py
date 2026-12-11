@@ -6,6 +6,8 @@ fall back to the authoritative batch replay.
 """
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
+from collections import defaultdict, deque
 from collections.abc import Mapping
 from typing import Any
 
@@ -181,6 +183,133 @@ def append_formula_v4_points(
         >= int(timestamps[0]) - 100 * DAY_MS
     ].reset_index(drop=True)
 
+    # Keep a compact columnar working state for the append loop. Rebuilding
+    # dictionaries/DataFrames and concatenating one row for every new sample
+    # makes an otherwise bounded incremental calculation O(history × append).
+    history_columns = {
+        str(column): history[column].tolist()
+        for column in history.columns
+    }
+    history_timestamps = [
+        int(value) for value in pd.to_numeric(
+            history["timestamp_ms"], errors="coerce"
+        ).to_numpy(dtype=np.int64)
+    ]
+
+    def history_bounds(timestamp_ms: int, start_offset_ms: int, end_offset_ms: int) -> tuple[int, int]:
+        lower = int(timestamp_ms) + int(start_offset_ms)
+        upper = int(timestamp_ms) + int(end_offset_ms)
+        return (
+            bisect_left(history_timestamps, lower),
+            bisect_right(history_timestamps, upper),
+        )
+
+    def history_numeric_window(
+        field: str,
+        timestamp_ms: int,
+        start_offset_ms: int,
+        end_offset_ms: int,
+        *,
+        level_eligible_only: bool = False,
+        not_frozen_only: bool = False,
+    ) -> np.ndarray:
+        left, right = history_bounds(timestamp_ms, start_offset_ms, end_offset_ms)
+        values = history_columns.get(field, [])[left:right]
+        selected: list[float] = []
+        for offset, raw in enumerate(values, start=left):
+            if level_eligible_only and not history_level_eligible[offset]:
+                continue
+            if not_frozen_only and _bool(
+                history_columns.get("seasonal_reference_freeze_active", [False] * len(history_timestamps))[offset]
+            ):
+                continue
+            number = _finite(raw)
+            if number is not None:
+                selected.append(number)
+        return np.asarray(selected, dtype=np.float64)
+
+    def history_bool_window(
+        field: str,
+        timestamp_ms: int,
+        start_offset_ms: int,
+        end_offset_ms: int,
+    ) -> list[bool]:
+        left, right = history_bounds(timestamp_ms, start_offset_ms, end_offset_ms)
+        values = history_columns.get(field, [False] * len(history_timestamps))[left:right]
+        return [_bool(value) for value in values]
+
+    def history_last(field: str, default: Any = None) -> Any:
+        values = history_columns.get(field)
+        return values[-1] if values else default
+
+    def is_level_eligible(row: Mapping[str, Any]) -> bool:
+        if (
+            not _bool(row.get("has_reference"))
+            or _bool(row.get("seasonal_reference_freeze_active"))
+        ):
+            return False
+        residual_value = _finite(row.get("residual"))
+        sigma_value = _finite(row.get("sigma"))
+        if residual_value is None or sigma_value is None:
+            return False
+        if level_admission_sigma_limit is not None:
+            return abs(residual_value) < level_admission_sigma_limit * max(
+                sigma_value, level_admission_sigma_floor_log
+            )
+        return True
+
+    history_level_eligible = [
+        is_level_eligible({
+            name: values[index] for name, values in history_columns.items()
+        })
+        for index in range(len(history_timestamps))
+    ]
+
+    # Weekly reference lookup is immutable for old slots and updated only
+    # when each new observation has been evaluated.
+    slot_values = {
+        timestamp: number
+        for timestamp, raw in zip(
+            history_timestamps, history_columns.get("value_log1p", [])
+        )
+        if (number := _finite(raw)) is not None
+    }
+
+    calibration_global: deque[tuple[int, float]] = deque()
+    calibration_primary: dict[int, deque[tuple[int, float]]] = defaultdict(deque)
+    calibration_secondary: dict[int, deque[tuple[int, float]]] = defaultdict(deque)
+    if history_timestamps:
+        history_local = pd.to_datetime(
+            np.asarray(history_timestamps, dtype=np.int64), unit="ms", utc=True
+        ).tz_convert("Asia/Tehran")
+        initial_half_hour = (
+            history_local.hour.to_numpy(dtype=np.int16) * 60
+            + history_local.minute.to_numpy(dtype=np.int16)
+        ) // 30
+        initial_primary = (
+            history_local.day_of_week.to_numpy(dtype=np.int16) * 48
+            + initial_half_hour
+        )
+        for index, timestamp_ms in enumerate(history_timestamps):
+            if (
+                _bool(history_columns.get("calibration_inlier", [False] * len(history_timestamps))[index])
+                and (error_value := _finite(history_columns.get("forecast_error", [None] * len(history_timestamps))[index])) is not None
+            ):
+                sample = (timestamp_ms, error_value)
+                calibration_global.append(sample)
+                calibration_primary[int(initial_primary[index])].append(sample)
+                calibration_secondary[int(initial_half_hour[index])].append(sample)
+
+    def append_history_row(row: dict[str, Any]) -> None:
+        prior_length = len(history_timestamps)
+        for name, values in history_columns.items():
+            values.append(row.get(name, np.nan))
+        for name, value in row.items():
+            if name not in history_columns:
+                history_columns[name] = [np.nan] * prior_length + [value]
+        history_timestamps.append(int(row["timestamp_ms"]))
+        history_level_eligible.append(is_level_eligible(row))
+
     quantiles = {
         "q025": 0.025, "q10": 0.10, "q25": 0.25,
         "q75": 0.75, "q90": 0.90, "q975": 0.975,
@@ -211,10 +340,6 @@ def append_formula_v4_points(
 
         # Compute the original six-week reference for audit and for the fallback
         # path, even when an active Core Baseline supplies the seasonal center.
-        slot_values = {
-            int(row["timestamp_ms"]): _number(row, "value_log1p")
-            for row in history.to_dict(orient="records")
-        }
         references: list[float] = []
         reference_weeks = 0
         for week in range(1, 7):
@@ -311,35 +436,13 @@ def append_formula_v4_points(
 
         # local_trend is evaluated on the delayed residual axis at t+exclusion;
         # therefore the current residual is included in its own local median.
-        trend_history_mask = (
-            history.get("has_reference", pd.Series(False, index=history.index)).map(_bool)
-            & ~history.get(
-                "seasonal_reference_freeze_active",
-                pd.Series(False, index=history.index),
-            ).map(_bool)
-            & np.isfinite(pd.to_numeric(history["residual"], errors="coerce"))
-            & np.isfinite(pd.to_numeric(history["sigma"], errors="coerce"))
-        )
-        if level_admission_sigma_limit is not None:
-            history_residual = pd.to_numeric(history["residual"], errors="coerce")
-            history_sigma = np.maximum(
-                pd.to_numeric(history["sigma"], errors="coerce"),
-                level_admission_sigma_floor_log,
-            )
-            trend_history_mask &= (
-                np.abs(history_residual) < level_admission_sigma_limit * history_sigma
-            )
-        trend_history = _window(
-            history.loc[trend_history_mask],
+        trend_values = history_numeric_window(
+            "residual",
             timestamp,
             -3_600_000,
             0,
+            level_eligible_only=True,
         )
-        trend_values = pd.to_numeric(
-            trend_history.get("residual", pd.Series(dtype=float)),
-            errors="coerce",
-        ).to_numpy(dtype=np.float64)
-        trend_values = trend_values[np.isfinite(trend_values)]
         if level_base_compatible:
             trend_values = np.append(trend_values, residual)
         local_trend = float(np.median(trend_values)) if trend_values.size else float("nan")
@@ -348,15 +451,12 @@ def append_formula_v4_points(
             if level_base_compatible and np.isfinite(local_trend) else float("nan")
         )
 
-        adaptation_history = _window(
-            history, timestamp,
-            -6 * 3_600_000 - exclusion_ms, -exclusion_ms,
+        detrended_values = history_numeric_window(
+            "detrended_residual",
+            timestamp,
+            -6 * 3_600_000 - exclusion_ms,
+            -exclusion_ms,
         )
-        detrended_values = pd.to_numeric(
-            adaptation_history.get("detrended_residual", pd.Series(dtype=float)),
-            errors="coerce",
-        ).to_numpy(dtype=np.float64)
-        detrended_values = detrended_values[np.isfinite(detrended_values)]
         adaptation_scale = (
             1.4826 * float(np.median(np.abs(detrended_values)))
             if detrended_values.size >= 15 else adaptation_scale_floor
@@ -364,32 +464,17 @@ def append_formula_v4_points(
         adaptation_scale = max(adaptation_scale_floor, adaptation_scale)
         winsor_radius = max(level_winsor_radius_floor_log, winsor_clip_scale * adaptation_scale)
 
-        prior_history_mask = (
-            history.get("has_reference", pd.Series(False, index=history.index)).map(_bool)
-            & ~history.get(
-                "seasonal_reference_freeze_active",
-                pd.Series(False, index=history.index),
-            ).map(_bool)
-            & np.isfinite(pd.to_numeric(history["residual"], errors="coerce"))
-            & np.isfinite(pd.to_numeric(history["sigma"], errors="coerce"))
-        )
-        if level_admission_sigma_limit is not None:
-            history_residual = pd.to_numeric(history["residual"], errors="coerce")
-            history_admission_sigma = np.maximum(
-                pd.to_numeric(history["sigma"], errors="coerce"),
-                level_admission_sigma_floor_log,
-            )
-            prior_history_mask &= (
-                np.abs(history_residual)
-                < level_admission_sigma_limit * history_admission_sigma
-            )
-        prior_history = _window(
-            history.loc[prior_history_mask],
+        prior_values = history_numeric_window(
+            "residual",
             timestamp,
             -level_window_ms - exclusion_ms,
             -exclusion_ms,
+            level_eligible_only=True,
         )
-        prior_level = _median_field(prior_history, "residual")
+        prior_level = (
+            float(np.median(prior_values))
+            if prior_values.size else float("nan")
+        )
         level_center_compatible = bool(
             level_base_compatible and np.isfinite(prior_level)
         )
@@ -408,11 +493,16 @@ def append_formula_v4_points(
             preliminary_level = float("nan")
             clean_residual = first_winsorized
         else:
-            preliminary_history = _window(
-                history, timestamp,
-                -level_window_ms - exclusion_ms, -exclusion_ms,
+            preliminary_values = history_numeric_window(
+                "first_winsorized",
+                timestamp,
+                -level_window_ms - exclusion_ms,
+                -exclusion_ms,
             )
-            preliminary_level = _median_field(preliminary_history, "first_winsorized")
+            preliminary_level = (
+                float(np.median(preliminary_values))
+                if preliminary_values.size else float("nan")
+            )
             clean_residual = (
                 float(np.clip(
                     residual,
@@ -421,27 +511,22 @@ def append_formula_v4_points(
                 ))
                 if level_center_compatible and np.isfinite(preliminary_level) else float("nan")
             )
-        level_history = _window(
-            history, timestamp,
-            -level_window_ms - exclusion_ms, -exclusion_ms,
+        clean_values = history_numeric_window(
+            "clean_residual",
+            timestamp,
+            -level_window_ms - exclusion_ms,
+            -exclusion_ms,
         )
-        clean_values = pd.to_numeric(
-            level_history.get("clean_residual", pd.Series(dtype=float)),
-            errors="coerce",
-        ).to_numpy(dtype=np.float64)
-        clean_values = clean_values[np.isfinite(clean_values)]
         level_count = int(clean_values.size)
         level_candidate = float(np.median(clean_values)) if clean_values.size else float("nan")
 
-        cap_history = history.loc[
-            (pd.to_numeric(history["timestamp_ms"], errors="coerce") >= timestamp - 84 * DAY_MS)
-            & (pd.to_numeric(history["timestamp_ms"], errors="coerce") < timestamp)
-        ]
-        cap_values = pd.to_numeric(
-            cap_history.get("level_candidate", pd.Series(dtype=float)),
-            errors="coerce",
-        ).to_numpy(dtype=np.float64)
-        cap_values = cap_values[np.isfinite(cap_values)]
+        cap_values = history_numeric_window(
+            "level_candidate",
+            timestamp,
+            -84 * DAY_MS,
+            -1,
+            not_frozen_only=True,
+        )
         historical_cap = (
             float(np.quantile(np.abs(cap_values), 0.99))
             if cap_values.size >= minimum_level_samples else float("nan")
@@ -451,9 +536,8 @@ def append_formula_v4_points(
             if np.isfinite(historical_cap) else max_level_abs_log
         )
 
-        previous = history.iloc[-1].to_dict()
-        previous_level = _finite(previous.get("level"))
-        previous_update = _finite(previous.get("last_level_update_timestamp_ms"))
+        previous_level = _finite(history_last("level"))
+        previous_update = _finite(history_last("last_level_update_timestamp_ms"))
         level_rate_limited = False
         if (
             seasonal_reference_freeze_active
