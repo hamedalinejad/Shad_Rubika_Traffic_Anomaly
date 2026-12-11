@@ -421,7 +421,7 @@ def build_formula_v3_walk_forward(
         seasonal_reference_floor_log,
     )
     seasonal_reference_score = np.divide(
-        residual,
+        np.abs(residual),
         seasonal_scale,
         out=np.full(n, np.nan, dtype=np.float64),
         where=np.isfinite(residual) & np.isfinite(seasonal_scale) & (seasonal_scale > 0),
@@ -1407,7 +1407,7 @@ def build_formula_v3_walk_forward(
     metadata = {
         "algorithm": "causal_weekly_reference_adaptive_level_hierarchical_error_calibration_v4",
         "algorithm_version": 4,
-        "algorithm_revision": "4.3.5",
+        "algorithm_revision": "4.3.6",
         "level_mask_version": 5,
         "artifact_schema_version": 3,
         "expected_output_scale": "raw",
