@@ -1166,8 +1166,10 @@ def _preview_payload(run_dir: Path, panel_folder: str) -> dict[str, Any]:
 
     model_meta = panel.get("formula_v3") or panel.get("experimental_v3_preview") or {}
     try:
-        expected_is_log1p = int(model_meta.get("artifact_schema_version") or 1) < 2
+        artifact_schema_version = int(model_meta.get("artifact_schema_version") or 1)
+        expected_is_log1p = artifact_schema_version < 2
     except (TypeError, ValueError):
+        artifact_schema_version = 1
         expected_is_log1p = True
 
     tail: deque[dict[str, Any]] = deque(maxlen=600)
@@ -1178,8 +1180,10 @@ def _preview_payload(run_dir: Path, panel_folder: str) -> dict[str, Any]:
                 "timestamp_ms", "value_raw", "expected",
                 "lower_50", "upper_50", "lower_80", "upper_80", "z", "status",
             }
+            if artifact_schema_version >= 3:
+                required.update({"lower_95", "upper_95", "s95"})
             if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
-                raise BaselineStudioError("The selected CSV does not match the Formula v3 chart schema.")
+                raise BaselineStudioError("The selected CSV does not match the declared Formula V4 chart schema.")
             for row in reader:
                 item: dict[str, Any] = {"status": str(row.get("status") or "")}
                 for key in required - {"status"}:
@@ -1326,8 +1330,10 @@ def _formula_candidate_compatibility(
             "Series identity differs",
         ),
         (
-            int(manifest.get("algorithm_version") or 0) == 4
-            and int(manifest.get("artifact_schema_version") or 0) == 3
+            str(manifest.get("algorithm_version") or "")
+                == str(diagnostics.get("algorithm_version") or "")
+            and str(manifest.get("artifact_schema_version") or "")
+                == str(diagnostics.get("artifact_schema_version") or "")
             and str(manifest.get("algorithm_revision") or "")
                 == str(diagnostics.get("algorithm_revision") or ""),
             "Algorithm revision or artifact schema differs",
