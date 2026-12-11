@@ -37,6 +37,9 @@ type FormulaV3Point = {
   upper_50: number | null;
   lower_80: number | null;
   upper_80: number | null;
+  lower_95?: number | null;
+  upper_95?: number | null;
+  s95?: number | null;
   z: number | null;
   base?: number | null;
   level?: number | null;
@@ -90,6 +93,7 @@ type DcnSeries = {
   formula_v3_historical_source?: string | null;
   formula_v3_historical_run_id?: string | null;
   formula_v3_historical_build_metrics?: FormulaV3BuildMetrics | null;
+  formula_v3_historical_compatibility?: Record<string, any> | null;
   formula_v3_frozen_points?: FormulaV3Point[];
   formula_v3_frozen_meta?: Record<string, any> | null;
   formula_v3_status?: string;
@@ -1082,6 +1086,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
             formula_v3_historical_source: formulaV3?.historical_artifact_source || null,
             formula_v3_historical_run_id: formulaV3?.historical_artifact_id || null,
             formula_v3_historical_build_metrics: formulaV3?.historical_build_metrics || null,
+            formula_v3_historical_compatibility: formulaV3?.historical_artifact_compatibility || null,
             formula_v3_frozen_points: formulaV3?.frozen_reference_points || [],
             formula_v3_frozen_meta: formulaV3?.frozen_reference_meta || null,
             formula_v3_status: formulaV3?.status || "shadow_unavailable",
@@ -1293,6 +1298,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
                     formula_v3_historical_source: formulaV4.historical_artifact_source ?? series.formula_v3_historical_source ?? null,
                     formula_v3_historical_run_id: formulaV4.historical_artifact_id ?? series.formula_v3_historical_run_id ?? null,
                     formula_v3_historical_build_metrics: formulaV4.historical_build_metrics ?? series.formula_v3_historical_build_metrics ?? null,
+                    formula_v3_historical_compatibility: formulaV4.historical_artifact_compatibility ?? series.formula_v3_historical_compatibility ?? null,
                     formula_v3_frozen_points: mergeTimestampRows(
                       series.formula_v3_frozen_points || [],
                       formulaV4.frozen_reference_points || [],
@@ -1364,6 +1370,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
                       formula_v3_historical_source: formulaV4.historical_artifact_source ?? series.formula_v3_historical_source ?? null,
                       formula_v3_historical_run_id: formulaV4.historical_artifact_id ?? series.formula_v3_historical_run_id ?? null,
                       formula_v3_historical_build_metrics: formulaV4.historical_build_metrics ?? series.formula_v3_historical_build_metrics ?? null,
+                    formula_v3_historical_compatibility: formulaV4.historical_artifact_compatibility ?? series.formula_v3_historical_compatibility ?? null,
                       formula_v3_frozen_points: mergeTimestampRows(series.formula_v3_frozen_points || [], formulaV4.frozen_reference_points || []),
                       formula_v3_frozen_meta: formulaV4.frozen_reference_meta ?? series.formula_v3_frozen_meta ?? null,
                       formula_v3_status: formulaV4.status || "shadow_unavailable",
