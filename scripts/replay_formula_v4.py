@@ -292,7 +292,20 @@ def profile_config(
 ) -> dict[str, Any]:
     config = dict(base_config)
     profiles = dict(config.get("level_profiles") or {})
+    existing_profile = profiles.get(series_id)
+    preserved_controls = (
+        {
+            key: existing_profile[key]
+            for key in (
+                "level_admission_sigma_limit",
+                "level_admission_sigma_floor_log",
+            )
+            if key in existing_profile
+        }
+        if isinstance(existing_profile, dict) else {}
+    )
     profiles[series_id] = {
+        **preserved_controls,
         "level_window_hours": float(window_hours),
         "level_exclusion_hours": float(exclusion_hours),
         "minimum_level_samples": int(minimum_samples),
@@ -1155,7 +1168,16 @@ def main() -> None:
         stress_report: dict[str, Any] = {}
         data_quality_report: dict[str, Any] = {}
         if chosen is not None:
+            admission_controls = {
+                key: current[key]
+                for key in (
+                    "level_admission_sigma_limit",
+                    "level_admission_sigma_floor_log",
+                )
+                if key in current
+            }
             chosen_profile = {
+                **admission_controls,
                 "level_window_hours": chosen["window_hours"],
                 "level_exclusion_hours": chosen["exclusion_hours"],
                 "minimum_level_samples": chosen["minimum_level_samples"],
