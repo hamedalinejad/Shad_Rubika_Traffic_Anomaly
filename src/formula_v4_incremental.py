@@ -110,6 +110,7 @@ def append_formula_v4_points(
     alert_critical_streak = int(cfg.get("alert_critical_streak", 10))
     alert_critical_score = float(cfg.get("alert_critical_score", 1.5))
     alert_critical_score_streak = int(cfg.get("alert_critical_score_streak", 3))
+    alert_s95_margin = float(cfg.get("alert_s95_margin", 1.05))
     seasonal_reference_sigma_limit = float(cfg.get("seasonal_reference_sigma_limit", 2.5))
     seasonal_reference_min_log_deviation = float(cfg.get("seasonal_reference_min_log_deviation", 0.05))
     seasonal_reference_floor_log = float(cfg.get("seasonal_reference_floor_log", 0.01))
@@ -123,6 +124,8 @@ def append_formula_v4_points(
         raise ValueError("Formula V4 seasonal_reference_floor_log must be finite and positive.")
     if seasonal_reference_freeze_release_samples < 1:
         raise ValueError("Formula V4 seasonal_reference_freeze_release_samples must be positive.")
+    if not np.isfinite(alert_s95_margin) or alert_s95_margin < 1.0:
+        raise ValueError("Formula V4 alert_s95_margin must be finite and at least 1.0.")
 
     required = {
         "timestamp_ms", "value_raw", "value_log1p", "residual", "sigma",
@@ -750,9 +753,13 @@ def append_formula_v4_points(
                 )
             )
 
-        # Seasonal Reference score and freeze were computed before Level and
-        # Calibration from ReferenceSigma alone, matching the batch evaluator.
-        anomaly_evidence = bool(outside_95 or seasonal_reference_break)
+        # Keep the statistical band decision and reported S95 untouched.
+        # Require a small operational margin for the persistence-alert path;
+        # Seasonal Reference breaks remain independent evidence.
+        alert_outside_95 = bool(
+            outside_95 and np.isfinite(s95) and abs(s95) >= alert_s95_margin
+        )
+        anomaly_evidence = bool(alert_outside_95 or seasonal_reference_break)
 
         previous_timestamp = int(history_timestamps[-1])
         streak = int(_number(
@@ -777,7 +784,7 @@ def append_formula_v4_points(
         excursion_count = excursion_duration_ms = warning_start_ms = 0
         next_critical_streak = 0
         if anomaly_evidence:
-            signal = forecast_error if outside_95 and np.isfinite(forecast_error) else residual
+            signal = forecast_error if alert_outside_95 and np.isfinite(forecast_error) else residual
             current_direction = "UP" if signal >= 0 else "DOWN"
             if streak > 0 and current_direction != direction:
                 streak = critical_streak = 0
@@ -789,7 +796,7 @@ def append_formula_v4_points(
             warning_start_ms = start_ms
             next_critical_streak = (
                 min(critical_streak + 1, np.iinfo(np.int16).max)
-                if np.isfinite(s95) and abs(s95) > alert_critical_score else 0
+                if alert_outside_95 and np.isfinite(s95) and abs(s95) > alert_critical_score else 0
             )
             anomaly_direction = current_direction
             if (
@@ -962,6 +969,8 @@ def append_formula_v4_points(
             "forecast_error_valid": forecast_error_valid,
             "calibration_inlier": calibration_inlier,
             "s95": s95,
+            "outside_95": outside_95,
+            "alert_outside_95": alert_outside_95,
             "seasonal_reference_score": seasonal_reference_score,
             "seasonal_reference_break": seasonal_reference_break,
             "seasonal_reference_freeze_active": seasonal_reference_freeze_active,
