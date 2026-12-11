@@ -26,7 +26,9 @@ sys.path.insert(0, str(ROOT / "web-dashboard"))
 
 from collector_v4.baseline_source import load_v4_registry, read_graph_points
 from dashboard_api.web_dashboard_live_formula_v3 import (
+    _active_core_baseline_store,
     _apply_feed_freshness,
+    _attach_active_core_baseline,
     _normalise_observations,
 )
 from src.baseline_v3_model import build_formula_v3_walk_forward
@@ -901,6 +903,9 @@ def main() -> None:
         for item in collector_cfg.get("series") or []
         if isinstance(item, dict) and item.get("series_id")
     }
+    core_baseline_store, core_baseline_signature, core_baseline_store_meta = (
+        _active_core_baseline_store(ROOT, registry, requested)
+    )
 
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     history_start_ms = now_ms - HISTORY_DAYS * DAY_MS
@@ -911,7 +916,8 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
 
     report: dict[str, Any] = {
-        "algorithm_revision": "4.0.2",
+        "algorithm_revision": "4.1.0",
+        "core_baseline_store": core_baseline_store_meta,
         "calibration_quantile_method": "weighted_pooled_empirical_ecdf_global_temporal_sample_cap_512",
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "history_days": HISTORY_DAYS,
@@ -955,6 +961,9 @@ def main() -> None:
         prepared = prepared.copy()
         prepared["series_id"] = series_id
         prepared = prepared.sort_values("baseline_slot_timestamp_ms").reset_index(drop=True)
+        prepared, active_baseline_meta = _attach_active_core_baseline(
+            prepared, series_id, core_baseline_store
+        )
         latest_ms = int(prepared["baseline_slot_timestamp_ms"].iloc[-1])
         if latest_ms - int(prepared["baseline_slot_timestamp_ms"].iloc[0]) < 98 * DAY_MS:
             report["series"][series_id] = {
@@ -1140,6 +1149,8 @@ def main() -> None:
             report["series"][series_id] = {
                 "status": "REPLAY_COMPLETED",
                 "history_rows": len(prepared),
+                "active_core_baseline": active_baseline_meta,
+                "active_core_baseline_signature": core_baseline_signature,
                 "history_start_utc": utc_iso(int(prepared["baseline_slot_timestamp_ms"].iloc[0])),
                 "history_end_utc": utc_iso(latest_ms),
                 "history_span_days": round((latest_ms - int(prepared["baseline_slot_timestamp_ms"].iloc[0])) / DAY_MS, 2),
