@@ -678,17 +678,26 @@ class GraphStore:
 
         phase_ms = interval_ms // 2
 
-        def nearest_slot(timestamp_ms: int) -> int:
+        def first_grid_slot_at_or_after(timestamp_ms: int) -> int:
             delta = int(timestamp_ms) - phase_ms
             quotient, remainder = divmod(delta, interval_ms)
-            # Match _slot(): an exact half-interval tie belongs to the earlier slot.
-            if remainder > interval_ms // 2:
+            if remainder:
                 quotient += 1
             return quotient * interval_ms + phase_ms
 
-        first_slot = nearest_slot(start_ms)
-        last_slot = nearest_slot(end_ms - 1)
-        expected = max(0, (last_slot - first_slot) // interval_ms + 1)
+        first_slot = first_grid_slot_at_or_after(start_ms)
+        expected = (
+            max(0, (end_ms - 1 - first_slot) // interval_ms + 1)
+            if first_slot < end_ms else 0
+        )
+        if expected == 0:
+            return {
+                "expected_points": 0,
+                "observed_points": 0,
+                "missing_points": 0,
+                "coverage_ratio": 1.0,
+            }
+        last_slot = first_slot + (expected - 1) * interval_ms
 
         with self._connect(self.hot_path) as conn:
             conn.execute("ATTACH DATABASE ? AS cold_db", (str(self.cold_path),))
@@ -725,13 +734,15 @@ class GraphStore:
                       AND NOT EXISTS (
                           SELECT 1 FROM cold_db.conflicts c WHERE c.timestamp_ms=cold_db.raw_points.timestamp_ms
                       )
-                )
+                ) AS eligible_slots
+                WHERE slot_index BETWEEN ? AND ?
                 """,
                 (
                     phase_ms, interval_ms, phase_ms, interval_ms, interval_ms // 2,
                     start_ms, end_ms,
                     phase_ms, interval_ms, phase_ms, interval_ms, interval_ms // 2,
                     start_ms, end_ms,
+                    first_slot, last_slot,
                 ),
             ).fetchone()[0] or 0)
         missing = max(0, expected - observed)
@@ -739,8 +750,116 @@ class GraphStore:
             "expected_points": expected,
             "observed_points": observed,
             "missing_points": missing,
-            "coverage_ratio": round(min(1.0, observed / expected), 6) if expected else 0.0,
+            "coverage_ratio": round(min(1.0, observed / expected), 6),
         }
+
+    def audit_initial_ranges_coverage(
+        self,
+        ranges,
+        *,
+        interval_seconds: int = 120,
+    ) -> dict[tuple[int, int], dict]:
+        """Audit every initial chunk in one Hot/Cold range scan."""
+        normalized = [
+            (int(start), int(end))
+            for start, end in ranges
+            if int(end) > int(start)
+        ]
+        if not normalized:
+            return {}
+        base_start = min(start for start, _end in normalized)
+        overall_end = max(end for _start, end in normalized)
+        chunk_ms = max(end - start for start, end in normalized)
+        interval_ms = max(1, int(interval_seconds)) * 1000
+        phase_ms = interval_ms // 2
+
+        def first_grid_slot_at_or_after(timestamp_ms: int) -> int:
+            quotient, remainder = divmod(int(timestamp_ms) - phase_ms, interval_ms)
+            if remainder:
+                quotient += 1
+            return quotient * interval_ms + phase_ms
+
+        first_slot = first_grid_slot_at_or_after(base_start)
+        last_slot = first_slot + max(
+            0, (overall_end - 1 - first_slot) // interval_ms
+        ) * interval_ms
+        slot_counts: dict[int, int] = {}
+        with self._connect(self.hot_path) as conn:
+            conn.execute("ATTACH DATABASE ? AS cold_db", (str(self.cold_path),))
+            rows = conn.execute(
+                """
+                WITH eligible_timestamps AS (
+                    SELECT timestamp_ms
+                    FROM raw_points
+                    WHERE timestamp_ms >= ? AND timestamp_ms < ?
+                      AND grid_status NOT IN ('stale','future_timestamp','conflict','interpolated','invalid')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM conflicts c WHERE c.timestamp_ms=raw_points.timestamp_ms
+                      )
+                    UNION
+                    SELECT timestamp_ms
+                    FROM cold_db.raw_points
+                    WHERE timestamp_ms >= ? AND timestamp_ms < ?
+                      AND grid_status NOT IN ('stale','future_timestamp','conflict','interpolated','invalid')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM cold_db.conflicts c
+                          WHERE c.timestamp_ms=cold_db.raw_points.timestamp_ms
+                      )
+                ),
+                canonical_slots AS (
+                    SELECT CAST(
+                        (timestamp_ms - ?) / ?
+                        + CASE
+                            WHEN (timestamp_ms - ?) % ? > ? THEN 1
+                            ELSE 0
+                          END
+                        AS INTEGER
+                    ) AS slot_index
+                    FROM eligible_timestamps
+                ),
+                chunk_slots AS (
+                    SELECT
+                        CAST(
+                            (slot_index * ? + ? - ?) / ?
+                            AS INTEGER
+                        ) AS chunk_index,
+                        slot_index
+                    FROM canonical_slots
+                    WHERE slot_index BETWEEN ? AND ?
+                )
+                SELECT chunk_index, COUNT(DISTINCT slot_index)
+                FROM chunk_slots
+                GROUP BY chunk_index
+                """,
+                (
+                    base_start, overall_end,
+                    base_start, overall_end,
+                    phase_ms, interval_ms, phase_ms, interval_ms, interval_ms // 2,
+                    interval_ms, phase_ms, base_start, chunk_ms,
+                    first_slot // interval_ms, last_slot // interval_ms,
+                ),
+            ).fetchall()
+            slot_counts = {int(row[0]): int(row[1]) for row in rows}
+
+        result: dict[tuple[int, int], dict] = {}
+        for range_start, range_end in normalized:
+            first = first_grid_slot_at_or_after(range_start)
+            expected = (
+                max(0, (range_end - 1 - first) // interval_ms + 1)
+                if first < range_end else 0
+            )
+            chunk_index = (range_start - base_start) // chunk_ms
+            observed = slot_counts.get(int(chunk_index), 0)
+            missing = max(0, expected - observed)
+            result[(range_start, range_end)] = {
+                "expected_points": expected,
+                "observed_points": observed,
+                "missing_points": missing,
+                "coverage_ratio": (
+                    round(min(1.0, observed / expected), 6) if expected else 1.0
+                ),
+            }
+        return result
 
     def reconcile_initial_chunk_coverage(
         self,
@@ -750,11 +869,12 @@ class GraphStore:
     ) -> list[tuple[int, int]]:
         """Reconcile durable chunk status with the points that still exist in Hot/Cold."""
         incomplete: list[tuple[int, int]] = []
+        audits = self.audit_initial_ranges_coverage(
+            ranges, interval_seconds=interval_seconds
+        )
         for raw_start, raw_end in ranges:
             start_ms, end_ms = int(raw_start), int(raw_end)
-            audit = self.audit_range_coverage(
-                start_ms, end_ms, interval_seconds=interval_seconds
-            )
+            audit = audits[(start_ms, end_ms)]
             with self._connect(self.hot_path) as conn:
                 row = conn.execute(
                     "SELECT status FROM collection_chunks WHERE start_ms=? AND end_ms=?",
