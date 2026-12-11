@@ -197,6 +197,32 @@ def build_formula_v3_walk_forward(
 
     x = np.log1p(y_raw)
     n = len(timestamps)
+
+    def _optional_numeric_column(name: str) -> np.ndarray:
+        if name not in ordered.columns:
+            return np.full(n, np.nan, dtype=np.float64)
+        return pd.to_numeric(
+            ordered.loc[valid, name], errors="coerce"
+        ).to_numpy(dtype=np.float64)
+
+    active_baseline_log1p = _optional_numeric_column("active_baseline_log1p")
+    active_baseline_sigma_log = _optional_numeric_column("active_baseline_sigma_log")
+    active_baseline_count = _optional_numeric_column("active_baseline_count")
+    if "active_baseline_ready" in ordered.columns:
+        active_baseline_ready = (
+            ordered.loc[valid, "active_baseline_ready"]
+            .fillna(False).astype(bool).to_numpy(dtype=bool)
+        )
+    else:
+        active_baseline_ready = np.zeros(n, dtype=bool)
+    active_baseline_mask = (
+        active_baseline_ready
+        & np.isfinite(active_baseline_log1p)
+        & (active_baseline_log1p >= 0.0)
+        & np.isfinite(active_baseline_count)
+        & (active_baseline_count >= 1.0)
+    )
+
     base = np.full(n, np.nan, dtype=np.float64)
     sigma = np.full(n, np.nan, dtype=np.float64)
     reference_count = np.zeros(n, dtype=np.int16)
@@ -282,11 +308,37 @@ def build_formula_v3_walk_forward(
                 assign_reference_chunk(chunk_start, chunk_end, executor)
     reference_compute_seconds = perf_counter() - reference_started
 
+    # A validated Core Baseline active pointer is the preferred seasonal
+    # center. The six-week causal reference remains the fallback for slots
+    # without an active READY Core row. Core values are stored in raw units;
+    # the live Formula V4 model works in log1p space.
+    if np.any(active_baseline_mask):
+        base[active_baseline_mask] = active_baseline_log1p[active_baseline_mask]
+        active_sigma_valid = (
+            active_baseline_mask & np.isfinite(active_baseline_sigma_log)
+        )
+        sigma[active_baseline_mask] = adaptation_scale_floor
+        sigma[active_sigma_valid] = np.maximum(
+            active_baseline_sigma_log[active_sigma_valid],
+            adaptation_scale_floor,
+        )
+
+    seasonal_base_source = np.full(
+        n, "six_week_formula_reference", dtype=object
+    )
+    seasonal_base_source[active_baseline_mask] = "active_core_baseline"
+
     residual = x - base
-    valid_residual = np.isfinite(residual) & np.isfinite(sigma) & (reference_count > 0)
+    valid_reference_support = (reference_count > 0) | active_baseline_mask
+    valid_residual = (
+        np.isfinite(residual) & np.isfinite(sigma) & valid_reference_support
+    )
     qualified_reference = (
-        (reference_count >= minimum_reference_samples)
-        & (reference_week_count >= minimum_reference_weeks)
+        active_baseline_mask
+        | (
+            (reference_count >= minimum_reference_samples)
+            & (reference_week_count >= minimum_reference_weeks)
+        )
     )
     utc_index = pd.to_datetime(timestamps, unit="ms", utc=True)
 
@@ -436,16 +488,24 @@ def build_formula_v3_walk_forward(
         level_staleness_ms[index] = 0.0
     level_compute_seconds = perf_counter() - level_started
 
-    expected_log1p = np.maximum(0.0, base + level)
+    level_is_fresh = (
+        np.isfinite(level)
+        & (level_count >= minimum_level_samples)
+        & np.isfinite(level_staleness_ms)
+        & (level_staleness_ms <= level_staleness_limit_ms)
+    )
+    # Keep the last estimate in "level" for auditability, but do not apply
+    # an expired/frozen estimate to a new forecast. With stale support the
+    # provisional Expected is the seasonal Base (zero adaptive correction).
+    level_applied = np.where(level_is_fresh, level, 0.0)
+    expected_log1p = np.maximum(0.0, base + level_applied)
     with np.errstate(over="ignore", invalid="ignore"):
         expected_raw = np.expm1(expected_log1p)
     forecast_error = x - expected_log1p
     forecast_error_valid = (
         np.isfinite(forecast_error)
         & qualified_reference
-        & (level_count >= minimum_level_samples)
-        & np.isfinite(level_staleness_ms)
-        & (level_staleness_ms <= level_staleness_limit_ms)
+        & level_is_fresh
     )
 
     # Keep abnormal points out of future calibration using a robust local
@@ -736,16 +796,15 @@ def build_formula_v3_walk_forward(
     )
     has_reference = (
         np.isfinite(base)
-        & (reference_count >= minimum_reference_samples)
-        & (reference_week_count >= minimum_reference_weeks)
+        & (
+            active_baseline_mask
+            | (
+                (reference_count >= minimum_reference_samples)
+                & (reference_week_count >= minimum_reference_weeks)
+            )
+        )
     )
-    has_level = (
-        has_reference
-        & np.isfinite(level)
-        & (level_count >= minimum_level_samples)
-        & np.isfinite(level_staleness_ms)
-        & (level_staleness_ms <= level_staleness_limit_ms)
-    )
+    has_level = has_reference & level_is_fresh
     calibrated = (
         has_level & finite_bands & (total_weight > 0)
         & (calibration_effective_n >= calibration_min_effective_samples)
@@ -983,7 +1042,10 @@ def build_formula_v3_walk_forward(
         "adaptation_scale": adaptation_scale,
         "residual": residual,
         "clean_residual": clean_residual,
+        "seasonal_base_source": seasonal_base_source,
+        "active_baseline_sample_count": active_baseline_count,
         "level": level,
+        "level_applied": level_applied,
         "level_sample_count": level_count,
         "last_level_update_timestamp_ms": last_level_update_timestamp_ms,
         "level_staleness_ms": level_staleness_ms,
@@ -1041,6 +1103,18 @@ def build_formula_v3_walk_forward(
     diagnostics = {
         "rows_input": int(n),
         "rows_with_reference": int(has_reference.sum()),
+        "active_core_baseline_points": int(active_baseline_mask.sum()),
+        "active_core_baseline_sample_count_median": (
+            float(np.nanmedian(active_baseline_count[active_baseline_mask]))
+            if np.any(active_baseline_mask) else None
+        ),
+        "seasonal_base_source_counts": {
+            str(key): int(value)
+            for key, value in zip(*np.unique(seasonal_base_source, return_counts=True))
+        },
+        "stale_level_points": int(np.count_nonzero(
+            np.isfinite(level) & ~level_is_fresh
+        )),
         "rows_with_level": int(has_level.sum()),
         "rows_ready": int((status == "READY").sum()),
         "rows_calibration_warmup": int((status == "CALIBRATION_WARMUP").sum()),
@@ -1142,7 +1216,7 @@ def build_formula_v3_walk_forward(
     metadata = {
         "algorithm": "causal_weekly_reference_adaptive_level_hierarchical_error_calibration_v4",
         "algorithm_version": 4,
-        "algorithm_revision": "4.0.2",
+        "algorithm_revision": "4.1.0",
         "level_mask_version": 4,
         "artifact_schema_version": 3,
         "expected_output_scale": "raw",
@@ -1154,9 +1228,9 @@ def build_formula_v3_walk_forward(
         "minimum_reference_weeks": minimum_reference_weeks,
         "minimum_level_samples": minimum_level_samples,
         "readiness_policy_version": 4,
-        "reference_sigma_formula": "1.4826 * MAD of up to 42 six-week references; no fixed floor and not used to size bands",
+        "reference_sigma_formula": "active READY Core Baseline log-scale spread when present; otherwise 1.4826 * MAD of up to 42 six-week references; descriptive only and not used to size bands",
         "adaptation_scale_formula": "max(1.4826 * rolling median absolute residual after local 1h median trend removal, configured per-series floor)",
-        "level_admission_policy": "two causal winsorization stages around prior robust Level; current rolling sample count required; Level freezes and becomes stale when current support is insufficient; no residual/sigma hard rejection",
+        "level_admission_policy": "two causal winsorization stages around prior robust Level; current rolling sample count required; frozen Level remains auditable but its applied correction is zero when support is stale; no residual/sigma hard rejection",
         "level_window": f"[t-{level_window_hours + level_exclusion_hours:g}h, t-{level_exclusion_hours:g}h]",
         "level_limits": {
             "absolute_log_correction": "min(configured hard cap, causal p99 of prior 84-day Level candidates)",
