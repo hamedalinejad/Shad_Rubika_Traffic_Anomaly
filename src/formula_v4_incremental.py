@@ -42,29 +42,6 @@ def _number(row: Mapping[str, Any], key: str, default: float = np.nan) -> float:
     return float(default) if value is None else value
 
 
-def _window(
-    frame: pd.DataFrame,
-    timestamp_ms: int,
-    start_offset_ms: int,
-    end_offset_ms: int,
-) -> pd.DataFrame:
-    timestamps = pd.to_numeric(
-        frame.get("timestamp_ms", pd.Series(dtype=np.int64)),
-        errors="coerce",
-    )
-    lower = int(timestamp_ms) + int(start_offset_ms)
-    upper = int(timestamp_ms) + int(end_offset_ms)
-    return frame.loc[(timestamps >= lower) & (timestamps <= upper)]
-
-
-def _median_field(frame: pd.DataFrame, field: str) -> float:
-    if frame.empty or field not in frame:
-        return float("nan")
-    values = pd.to_numeric(frame[field], errors="coerce").to_numpy(dtype=np.float64)
-    values = values[np.isfinite(values)]
-    return float(np.median(values)) if values.size else float("nan")
-
-
 def _profile_config(config: dict[str, Any], series_id: str) -> dict[str, Any]:
     cfg = dict(config)
     profiles = cfg.get("level_profiles")
@@ -211,17 +188,12 @@ def append_formula_v4_points(
         end_offset_ms: int,
         *,
         level_eligible_only: bool = False,
-        not_frozen_only: bool = False,
     ) -> np.ndarray:
         left, right = history_bounds(timestamp_ms, start_offset_ms, end_offset_ms)
         values = history_columns.get(field, [])[left:right]
         selected: list[float] = []
         for offset, raw in enumerate(values, start=left):
             if level_eligible_only and not history_level_eligible[offset]:
-                continue
-            if not_frozen_only and _bool(
-                history_columns.get("seasonal_reference_freeze_active", [False] * len(history_timestamps))[offset]
-            ):
                 continue
             number = _finite(raw)
             if number is not None:
