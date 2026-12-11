@@ -570,13 +570,88 @@ def create_graph_snapshot(
     graph = registry.get(str(series_id))
     if graph is None:
         raise ValueError(f"Series {series_id!r} is not registered in collector_v4/registry.json")
+    if lower_ms is None or upper_ms is None or int(upper_ms) <= int(lower_ms):
+        raise ValueError("Collector V4 Baseline snapshots require an explicit non-empty time window.")
+
+    project_root = Path(project_root).resolve()
+    baseline_config_path = project_root / "config" / "baseline.json"
+    registry_config_path = project_root / "collector_v4" / "registry.json"
+    try:
+        baseline_config = json.loads(baseline_config_path.read_text(encoding="utf-8-sig"))
+        registry_config = json.loads(registry_config_path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Cannot load Collector V4 snapshot acceptance policy: {exc}") from exc
+    formula_config = (
+        (baseline_config.get("algorithm") or {}).get("formula_v3") or {}
+    )
+    profile_policy = formula_config.get("level_profile_policy") or {}
+    minimum_history_days = int(profile_policy.get("minimum_history_days") or 98)
+    minimum_coverage = float(formula_config.get("minimum_source_coverage_ratio") or 0.98)
+    if minimum_history_days < 98 or int(upper_ms) - int(lower_ms) < minimum_history_days * DAY_MS:
+        raise RuntimeError(
+            f"Collector V4 Snapshot window must contain at least {minimum_history_days} days."
+        )
+    if not math.isfinite(minimum_coverage) or not 0.0 < minimum_coverage <= 1.0:
+        raise RuntimeError("Formula V4 minimum_source_coverage_ratio is invalid.")
+    max_source_lag_ms = max(
+        30 * 60_000,
+        int(registry_config.get("max_source_lag_seconds", 1800)) * 1000,
+    )
+
     rows, audit = read_graph_points(
         graph, project_root=project_root, lower_ms=lower_ms, upper_ms=upper_ms
     )
+    collection_health = (
+        audit.get("collection_health")
+        if isinstance(audit.get("collection_health"), dict) else {}
+    )
+    coverage_ratio = audit.get("requested_window_slot_coverage_ratio")
+    try:
+        coverage_ratio = float(coverage_ratio)
+    except (TypeError, ValueError, OverflowError):
+        coverage_ratio = 0.0
+    first_source_ms = audit.get("source_timestamp_min_ms")
+    last_source_ms = audit.get("source_timestamp_max_ms")
+
     if not rows:
         raise RuntimeError(
             f"No model-eligible Collector V4 rows for {series_id}; audit={audit['rows_excluded_by_reason']}"
         )
+    if (
+        collection_health.get("metadata_available") is not True
+        or str(collection_health.get("initial_collection_status") or "").casefold()
+            not in {"success", "success_with_quality_warnings"}
+    ):
+        raise RuntimeError(
+            f"{series_id}: refusing to publish a snapshot before Initial Backfill is complete."
+        )
+    if (
+        collection_health.get("collection_ledger_available") is not True
+        or collection_health.get("initial_chunk_ledger_complete") is not True
+        or int(collection_health.get("unresolved_chunk_count") or 0) > 0
+    ):
+        raise RuntimeError(
+            f"{series_id}: refusing to publish a snapshot with an incomplete or unresolved Collector ledger."
+        )
+    if coverage_ratio < minimum_coverage:
+        raise RuntimeError(
+            f"{series_id}: requested-window model-eligible coverage {coverage_ratio:.2%} "
+            f"is below the required {minimum_coverage:.2%}; snapshot not published."
+        )
+    try:
+        first_source_ms = int(first_source_ms)
+        last_source_ms = int(last_source_ms)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise RuntimeError(f"{series_id}: snapshot source has no valid first/last timestamp.") from exc
+    if (
+        first_source_ms > int(lower_ms) + max_source_lag_ms
+        or last_source_ms < int(upper_ms) - max_source_lag_ms
+    ):
+        raise RuntimeError(
+            f"{series_id}: source Min/Max do not span the requested snapshot window; "
+            "the incomplete snapshot was not published."
+        )
+
     output_dir = Path(output_dir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     parquet_path = output_dir / f"{graph['graph_id']}_{audit['data_version_id']}.parquet"
