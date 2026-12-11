@@ -199,7 +199,7 @@ function FormulaPreviewChart({ rows }: { rows: Array<Record<string, any>> }) {
         <span><i style={{ display: "inline-block", width: "18px", borderTop: "2px dashed #94a3b8", marginRight: "5px", verticalAlign: "middle" }} />80% calibrated band</span>
         <span><i style={{ display: "inline-block", width: "18px", borderTop: "2px dashed #0ea5e9", marginRight: "5px", verticalAlign: "middle" }} />50% calibrated band</span>
       </div>
-      <svg viewBox="0 0 1000 320" role="img" aria-label="Formula v3 observed traffic, expected value and calibrated bands" style={{ width: "100%", height: "auto", display: "block" }}>
+      <svg viewBox="0 0 1000 320" role="img" aria-label="Formula V4 observed traffic, expected value and calibrated bands" style={{ width: "100%", height: "auto", display: "block" }}>
         {[0, 1, 2, 3].map((step) => {
           const yy = 28 + step * 88;
           return <line key={step} x1="0" x2="1000" y1={yy} y2={yy} stroke="currentColor" opacity="0.12" strokeDasharray="4 6" />;
@@ -212,7 +212,7 @@ function FormulaPreviewChart({ rows }: { rows: Array<Record<string, any>> }) {
         <path d={path("value_raw")} fill="none" stroke="#2563eb" strokeWidth="2" />
       </svg>
       <p style={{ margin: "14px 0 4px", fontWeight: 600, fontSize: "13px" }}>Walk-forward Z-score · display clipped at ±8</p>
-      <svg viewBox="0 0 1000 180" role="img" aria-label="Formula v3 walk-forward Z score" style={{ width: "100%", height: "auto", display: "block" }}>
+      <svg viewBox="0 0 1000 180" role="img" aria-label="Formula V4 walk-forward normalized score" style={{ width: "100%", height: "auto", display: "block" }}>
         <line x1="0" x2="1000" y1={zY(0)} y2={zY(0)} stroke="currentColor" opacity="0.35" />
         <line x1="0" x2="1000" y1={zY(3)} y2={zY(3)} stroke="#d97706" strokeDasharray="5 5" opacity="0.75" />
         <line x1="0" x2="1000" y1={zY(-3)} y2={zY(-3)} stroke="#d97706" strokeDasharray="5 5" opacity="0.75" />
@@ -415,7 +415,7 @@ export function BaselineStudioPage() {
       );
       setPreviewData(result);
     } catch (reason) {
-      setPreviewError(reason instanceof Error ? reason.message : "Unable to load Formula v3 chart data.");
+      setPreviewError(reason instanceof Error ? reason.message : "Unable to load Formula V4 chart data.");
     } finally {
       setPreviewBusy(false);
     }
@@ -693,7 +693,7 @@ export function BaselineStudioPage() {
                 <span>
                   {shownManifest.formula_v4_profile_replay.selection_applied
                     ? "Both Traffic and Sessions passed Replay; selected profiles were saved with a configuration backup."
-                    : "Profile selection was not accepted. The previous profile configuration was preserved; this run is not Live-ready."}
+                    : "Profile selection was not accepted. The previous profile configuration was preserved; visual Baseline preparation continues without changing it."}
                 </span>
                 <small>
                   28-day selection · 7-day Holdout · {shownManifest.formula_v4_profile_replay.minimum_history_days || 98}-day minimum history
@@ -712,15 +712,15 @@ export function BaselineStudioPage() {
             )}
             {shownManifest.formula_v4_live_preparation && (
               <div className="baseline-history-progress">
-                <strong>Formula V4 Live preparation · {shownManifest.formula_v4_live_preparation.status || "UNKNOWN"}</strong>
+                <strong>Formula V4 visual Baseline preparation · {shownManifest.formula_v4_live_preparation.status || "UNKNOWN"}</strong>
                 <span>
-                  {shownManifest.formula_v4_preparation_status === "READY_FOR_LIVE"
-                    ? "Both graph checkpoints and derived Live caches are present for the current dashboard window."
-                    : "Live preparation is incomplete; inspect each graph status before treating this run as ready."}
+                  {shownManifest.formula_v4_preparation_status === "READY_FOR_VISUALS"
+                    ? "Both complete historical Expected curves and durable Checkpoints are prepared. Calibration/alert readiness is shown separately."
+                    : "Visual Baseline preparation is incomplete; inspect each graph status before using the curves."}
                 </span>
                 {Object.entries(shownManifest.formula_v4_live_preparation.series || {}).map(([seriesId, result]: [string, any]) => (
                   <small key={seriesId}>
-                    {seriesId}: {result.status || "—"} · {result.ready_points ?? 0}/{result.requested_points ?? 0} READY ·
+                    {seriesId}: {result.status || "—"} · {result.visual_points ?? 0}/{result.requested_points ?? 0} visual points · {result.ready_points ?? 0} calibrated READY ·
                     {" "}Feed {result.source_feed_status || "UNKNOWN"} · {result.requested_view_feed_scope || "UNKNOWN"} ·
                     {" "}Checkpoint {result.checkpoint_persisted ? "saved" : "missing"} · Cache {result.cache_persisted ? "saved" : "missing"}
                   </small>
@@ -788,7 +788,7 @@ export function BaselineStudioPage() {
                 <th>Window</th>
                 <th>READY rows</th>
                 <th>Model readiness</th>
-                <th>Formula v3 artifact / chart</th>
+                <th>Formula V4 artifact / chart</th>
                 <th>Result / error</th>
               </tr>
             </thead>
@@ -862,7 +862,7 @@ export function BaselineStudioPage() {
         <section className="phase-d-panel">
           <div className="baseline-heading-row">
             <div>
-              <h2>Formula v3 · {previewData.series_id}</h2>
+              <h2>Formula V4 · {previewData.series_id}</h2>
               <p className="baseline-muted">
                 {previewData.panel_title} · {previewData.returned_rows?.toLocaleString()} newest points from {previewData.available_rows?.toLocaleString()} rows
               </p>

@@ -239,13 +239,13 @@ class FormulaV4CollectorTests(unittest.TestCase):
     def test_initial_error_can_be_completed_after_successful_recovery(self):
         self.store.mark_initial_collection_started(1000, 9000, chunk_days=2)
         self.store.record_chunk(
-            1000, 3000, "blocked", historical_backfill=True,
+            0, 9000, "blocked", historical_backfill=True,
             attempts=0, error="missing Grafana credentials",
         )
         self.store.record_run("initial", 1000, 9000, 0, 0, "error")
         self.store.retry_exhausted_chunks()
         self.store.record_chunk(
-            1000, 3000, "success", historical_backfill=True, attempts=1,
+            0, 9000, "success", historical_backfill=True, attempts=1,
             stats={"received": 4, "inserted": 4},
         )
         self.store.record_run("recovery", 1000, 9000, 4, 4, "success")
@@ -278,6 +278,64 @@ class FormulaV4CollectorTests(unittest.TestCase):
         self.assertEqual(
             self.store.pending_chunk_records(limit=10),
             [(1000, 2000, True)],
+        )
+
+    def test_pending_chunk_records_can_prioritize_initial_history_only(self):
+        self.store.record_chunk(
+            1000, 2000, "partial", historical_backfill=False,
+            attempts=1, error="incremental gap",
+        )
+        self.store.record_chunk(
+            3000, 4000, "partial", historical_backfill=True,
+            attempts=1, error="historical gap",
+        )
+        self.assertEqual(
+            self.store.pending_chunk_records(limit=10, historical_backfill=True),
+            [(3000, 4000, True)],
+        )
+        self.assertEqual(self.store.count_pending_chunks(), 2)
+        self.assertEqual(self.store.count_pending_chunks(historical_backfill=True), 1)
+
+    def test_initial_history_completion_ignores_unresolved_incremental_chunks(self):
+        self.store.mark_initial_collection_started(60_000, 300_000, chunk_days=1)
+        self.store.record_chunk(
+            60_000, 300_000, "success", historical_backfill=True,
+            attempts=1, stats={"received": 2},
+        )
+        self.store.record_chunk(
+            400_000, 500_000, "partial", historical_backfill=False,
+            attempts=1, error="independent incremental gap",
+        )
+        self.store.record_run("recovery", 400_000, 500_000, 0, 0, "partial")
+        metadata = json.loads(self.store.metadata_path.read_text(encoding="utf-8"))
+        self.assertEqual(metadata["initial_collection"]["status"], "success")
+        self.assertEqual(self.store.count_unresolved_chunks(), 1)
+        self.assertEqual(self.store.count_unresolved_chunks(historical_backfill=True), 0)
+
+    def test_single_range_coverage_audit_uses_slot_ordinals_not_epoch_milliseconds(self):
+        points = [(60_000 + index * 120_000, 100 + index) for index in range(5)]
+        self.store.insert_points(points, "query", historical_backfill=True)
+        audit = self.store.audit_range_coverage(60_000, 660_000, interval_seconds=120)
+        self.assertEqual(audit["expected_points"], 5)
+        self.assertEqual(audit["observed_points"], 5)
+        self.assertEqual(audit["missing_points"], 0)
+        self.assertEqual(audit["coverage_ratio"], 1.0)
+
+    def test_reconcile_marks_legacy_success_chunk_as_historical(self):
+        points = [(60_000 + index * 120_000, 100 + index) for index in range(5)]
+        self.store.insert_points(points, "query", historical_backfill=True)
+        self.store.record_chunk(
+            60_000, 660_000, "success", historical_backfill=False,
+            attempts=1, stats={"received": 5},
+        )
+        incomplete = self.store.reconcile_initial_chunk_coverage(
+            [(60_000, 660_000)], interval_seconds=120,
+            minimum_coverage_ratio=0.98,
+        )
+        self.assertEqual(incomplete, [])
+        self.assertEqual(
+            self.store.historical_chunk_status_counts([(60_000, 660_000)]),
+            {"success": 1},
         )
 
     def test_initial_backfill_marker_is_persisted_before_network_work(self):
@@ -317,11 +375,8 @@ class FormulaV4CollectorTests(unittest.TestCase):
     def test_recovered_initial_quality_warnings_remain_visible_after_final_chunk(self):
         self.store.mark_initial_collection_started(1000, 9000, chunk_days=2)
         self.store.record_chunk(
-            1000, 3000, "success", historical_backfill=True, attempts=1,
+            0, 9000, "success", historical_backfill=True, attempts=1,
             stats={"received": 4, "inserted": 4, "conflicts": 1},
-        )
-        self.store.record_chunk(
-            3000, 5000, "success", historical_backfill=True, attempts=1,
         )
         self.store.record_run("recovery", 3000, 5000, 0, 0, "success")
         metadata = json.loads(self.store.metadata_path.read_text(encoding="utf-8"))
@@ -497,14 +552,46 @@ class FormulaV4CollectorTests(unittest.TestCase):
         self.assertEqual(summary["received"], 0)
         self.assertEqual(self.store.pending_chunks(limit=10), [])
 
-    def test_initial_partial_status_closes_after_incremental_recovery(self):
-        self.store.record_run("initial", 1000, 5000, 0, 0, "partial_history")
-        self.store.record_chunk(1000, 2000, "failed", attempts=1, error="timeout")
-        self.store.record_chunk(1000, 2000, "success", attempts=1)
-        self.store.record_run("incremental", 4000, 6000, 0, 0, "success")
+    def test_historical_chunk_within_98_percent_policy_is_accepted_not_retried(self):
+        start_ms, end_ms = 60_000, 12_060_000  # 100 canonical 120-second slots
+        points = [
+            (start_ms + index * 120_000, 1000 + index)
+            for index in range(100) if index != 50
+        ]
+        cfg = {
+            "chunk_days": 5,
+            "initial_fetch_workers": 1,
+            "chunk_retries": 0,
+            "fallback_cadence_seconds": 120,
+            "minimum_initial_history_coverage_ratio": 0.98,
+        }
+        with patch.object(collector, "_fetch_chunk", return_value=(points, 0)):
+            summary = collector._fetch(
+                object(), GRAPH, [(start_ms, end_ms)], cfg, self.store,
+                "query-hash", historical_ranges={(start_ms, end_ms)},
+            )
+        self.assertEqual(summary["failed_chunks"], 0)
+        self.assertEqual(summary["missing_points"], 1)
+        self.assertEqual(self.store.pending_chunks(limit=10), [])
+        with sqlite3.connect(self.store.hot_path) as conn:
+            row = conn.execute(
+                "SELECT status,missing_points FROM collection_chunks WHERE start_ms=? AND end_ms=?",
+                (start_ms, end_ms),
+            ).fetchone()
+        self.assertEqual(row, ("success", 1))
+
+    def test_initial_partial_status_does_not_close_from_incremental_only_chunk(self):
+        self.store.mark_initial_collection_started(60_000, 300_000, chunk_days=1)
+        self.store.record_chunk(
+            60_000, 300_000, "partial", historical_backfill=True,
+            attempts=1, error="historical gap",
+        )
+        self.store.record_chunk(
+            400_000, 500_000, "success", historical_backfill=False, attempts=1,
+        )
+        self.store.record_run("incremental", 400_000, 500_000, 0, 0, "success")
         metadata = json.loads(self.store.metadata_path.read_text(encoding="utf-8"))
-        self.assertEqual(metadata["initial_collection"]["status"], "success")
-        self.assertIn("recovered_at_utc", metadata["initial_collection"])
+        self.assertEqual(metadata["initial_collection"]["status"], "initial_backfill")
 
     def test_single_instance_lock_rejects_a_second_lock_for_same_graph(self):
         with self.store.single_instance_lock():

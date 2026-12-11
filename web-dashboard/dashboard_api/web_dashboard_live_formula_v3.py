@@ -16,6 +16,7 @@ import re
 import sqlite3
 import threading
 import time
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -34,11 +35,11 @@ _DAY_MS = 86_400_000
 _WEEK_MS = 7 * _DAY_MS
 _HISTORY_MS = 100 * _DAY_MS
 _CACHE_TAIL_ROWS = 6_000
-_CACHE_MODEL_REVISION = 25
+_CACHE_MODEL_REVISION = 26
 _FORMULA_ALGORITHM_VERSION = 4
 _FORMULA_ALGORITHM_REVISION = "4.3.6"
 _FORMULA_ARTIFACT_SCHEMA_VERSION = 3
-_CHECKPOINT_SCHEMA_VERSION = 4
+_CHECKPOINT_SCHEMA_VERSION = 5
 _CHECKPOINT_RETENTION_MS = 100 * _DAY_MS
 _MAX_INCREMENTAL_APPEND_POINTS = 120
 _CHECKPOINT_REQUIRED_COLUMNS = frozenset({
@@ -731,10 +732,21 @@ def _read_checkpoint(
             and str(stored_revision) != str(source_revision)
         ):
             return None
-        # Checkpoints are stored as compressed-columnar Parquet in the
-        # existing BLOB column. This avoids JSON materialization of every row
-        # and preserves numeric/boolean dtypes across process restarts.
-        frame = pd.read_parquet(io.BytesIO(compressed))
+        # Prefer compressed Parquet when an Arrow engine is installed. The
+        # project must also remain restart-safe on minimal Windows deployments
+        # where pyarrow/fastparquet is not present, so schema-v5 checkpoints
+        # support a tagged zlib+JSON representation as a lossless fallback.
+        # The schema version is bumped so older checkpoint payloads are never
+        # mistaken for the new encoding.
+        json_magic = b"TV4JZ1\x00"
+        if bytes(compressed).startswith(json_magic):
+            payload = zlib.decompress(bytes(compressed)[len(json_magic):])
+            records = json.loads(payload.decode("utf-8"))
+            if not isinstance(records, list):
+                return None
+            frame = pd.DataFrame.from_records(records)
+        else:
+            frame = pd.read_parquet(io.BytesIO(compressed))
         if delta_rows:
             delta_records = [json.loads(item[0]) for item in delta_rows]
             delta_frame = pd.DataFrame.from_records(delta_records)
@@ -814,10 +826,18 @@ def _write_checkpoint(
     )
     now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
-    def parquet_bytes(value: pd.DataFrame) -> bytes:
+    def checkpoint_bytes(value: pd.DataFrame) -> bytes:
         buffer = io.BytesIO()
-        value.to_parquet(buffer, index=False, compression="zstd")
-        return buffer.getvalue()
+        try:
+            value.to_parquet(buffer, index=False, compression="zstd")
+            return buffer.getvalue()
+        except (ImportError, ModuleNotFoundError):
+            payload = value.to_json(
+                orient="records",
+                double_precision=15,
+                force_ascii=False,
+            ).encode("utf-8")
+            return b"TV4JZ1\x00" + zlib.compress(payload, level=6)
 
     with _cache_connection(cache_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -880,7 +900,7 @@ def _write_checkpoint(
             # Compact only after a meaningful batch has accumulated; normal
             # two-minute appends persist just their new rows.
             if delta_count >= 500:
-                base_blob = parquet_bytes(retained)
+                base_blob = checkpoint_bytes(retained)
                 conn.execute(
                     "DELETE FROM formula_v4_live_checkpoint_delta WHERE series_id=?",
                     (series_id,),
@@ -890,7 +910,7 @@ def _write_checkpoint(
         else:
             # A full walk-forward or non-append source mutation replaces the
             # base checkpoint and discards every delta from the old revision.
-            base_blob = parquet_bytes(retained)
+            base_blob = checkpoint_bytes(retained)
             conn.execute(
                 "DELETE FROM formula_v4_live_checkpoint_delta WHERE series_id=?",
                 (series_id,),

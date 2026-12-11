@@ -151,6 +151,16 @@ function mergeTimestampRows<T extends { timestamp_ms: number }>(
   return [...byTimestamp.values()].sort((left, right) => left.timestamp_ms - right.timestamp_ms);
 }
 
+function sourceRevisionSignature(audit: Record<string, any> | null | undefined): string {
+  const revisions = audit?.db_revisions;
+  if (!revisions || typeof revisions !== "object" || Array.isArray(revisions)) return "";
+  return Object.entries(revisions)
+    .map(([key, value]) => [String(key), String(value)] as const)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, value]) => `${key}:${value}`)
+    .join("|");
+}
+
 function queueFormulaTimestamps(
   target: PendingFormulaTimestamps,
   incoming: Record<string, number[]>,
@@ -247,11 +257,11 @@ function percentLabel(value: number): string {
 }
 
 function itemLabelForChart(series: DcnSeries[]): string {
-  const frozen = series.some((item) => item.baseline_id === "Frozen Formula v3 test reference");
-  if (frozen) return "Live telemetry with Frozen Formula v3 test reference overlay";
+  const frozen = series.some((item) => item.baseline_id === "Frozen Formula v4 test reference");
+  if (frozen) return "Live telemetry with frozen Formula V4 test reference overlay";
   const candidate = series.some((item) => item.baseline_display_source === "formula_v3_candidate");
   return candidate
-    ? "Live telemetry with Formula v3 Expected candidate overlay"
+    ? "Live telemetry with Formula V4 Expected overlay"
     : "Live telemetry with Core active Baseline overlay";
 }
 
@@ -271,7 +281,7 @@ function Chart({
   );
   if (!drawable.length) {
     const reasons = [...new Set(series.map((item) => item.reason || item.baseline_reason).filter(Boolean))];
-    return <div className="dcn-empty-chart"><div><strong>No live samples or READY Baseline slots in this window</strong><div>{reasons[0] || "The source is registered, but neither live samples nor a usable active Baseline slot is available."}</div></div></div>;
+    return <div className="dcn-empty-chart"><div><strong>No live samples or visual Baseline values in this window</strong><div>{reasons[0] || "The source is registered, but neither live samples nor a usable historical Baseline value is available."}</div></div></div>;
   }
   const chartSeries = drawable.map((item, index) => ({
     key: item.series_id || item.itemid || item.label,
@@ -445,6 +455,7 @@ function medianNumber(values: number[]): number | null {
 function statusText(series: DcnSeries): string {
   if (series.status === "ready") return "data available";
   if (series.status === "no_data") return "waiting for data";
+  if (series.status === "stale") return "collector data is stale";
   if (series.status === "unregistered") return "not registered";
   if (series.status === "disabled") return "disabled";
   return series.status.replace(/_/g, " ");
@@ -612,17 +623,17 @@ function QueryAnalytics({
         </div>
         <div className="query-analytics-total"><strong>{queryCards.length}</strong><span>UNIQUE LIVE SERIES</span></div>
       </div>
-      <section className="formula-v3-executive" aria-label="Formula v3 executive validation summary">
+      <section className="formula-v3-executive" aria-label="Formula V4 executive validation summary">
         <div className="formula-v3-executive-heading">
           <div>
             <span>MANAGEMENT VIEW · MODEL EVIDENCE</span>
-            <h3>Formula v3 · Live Accuracy &amp; Validation</h3>
-            <p>Per-Series comparison of current observations with the selected rolling READY model or the clearly labelled Frozen V3 test reference. Both are read-only and do not replace Core's active Baseline.</p>
+            <h3>Formula V4 · Live Baseline Diagnostics</h3>
+            <p>Per-Series comparison of current observations with the live Expected curve or a clearly labelled frozen test reference. These diagnostics do not replace Core's active Baseline.</p>
           </div>
-          <div className="formula-v3-executive-source">FORMULA V3 · READ ONLY</div>
+          <div className="formula-v3-executive-source">FORMULA V4 · READ ONLY</div>
         </div>
         <div className="formula-v3-executive-grid">
-          <div><span>FORMULA V3 · MEDIAN WAPE</span><strong>{percentMetric(medianSeriesWape)}</strong><small>Lower is better · {wapeSeries.length} signals with valid denominator</small></div>
+          <div><span>FORMULA V4 · MEDIAN WAPE</span><strong>{percentMetric(medianSeriesWape)}</strong><small>Lower is better · {wapeSeries.length} signals with valid denominator</small></div>
           <div><span>WAPE REDUCTION VS LAST WEEK</span><strong>{percentMetric(medianWapeImprovement)}</strong><small>Positive is better · median across {comparisonSeriesCount} comparable signals</small></div>
           <div><span>OBSERVED INSIDE 80% BAND</span><strong>{percentMetric(coverage80Overall)}</strong><small>Target 80% · {pooledCoverage80Samples.toLocaleString("en-US")} valid intervals</small></div>
           <div><span>OBSERVED INSIDE 50% BAND</span><strong>{percentMetric(coverage50Overall)}</strong><small>Target 50% · {pooledCoverage50Samples.toLocaleString("en-US")} valid intervals</small></div>
@@ -631,7 +642,7 @@ function QueryAnalytics({
         <div className="formula-v3-executive-foot">
           Current dashboard window · every timestamp in the selected historical range is evaluated against the same Collector V4 Hot/Cold history.
           Comparator · same signal and same 2-minute slot one week earlier; only exact prior-week pairs are scored.
-          Positive reduction means lower error than this reference; negative means higher error. Frozen V3 metrics use a fixed historical Level/calibration anchor and are test-only, not rolling operational acceptance. This snapshot does not prove a global minimum error.
+          Positive reduction means lower error than this reference; negative means higher error. Frozen reference metrics are test-only, not rolling operational acceptance. This snapshot does not prove a global minimum error.
         </div>
       </section>
       <div className="query-analytics-summary">
@@ -639,14 +650,14 @@ function QueryAnalytics({
         <div><i className="query-dot query-dot-empty" /><strong>{withNoData}</strong><span>Waiting for data</span></div>
         <div><i className="query-dot query-dot-muted" /><strong>{unavailable}</strong><span>Disabled / Needs attention</span></div>
         <div><i className="query-dot query-dot-baseline" /><strong>{activeBaselineCount}</strong><span>Series with active Baseline</span></div>
-        <div><i className="query-dot query-dot-ready" /><strong>{formulaV3MatchedCount}</strong><span>Formula V3 fully READY</span></div>
-        <div><i className="query-dot query-dot-empty" /><strong>{formulaV3PartialCount}</strong><span>Formula V3 partially READY</span></div>
+        <div><i className="query-dot query-dot-ready" /><strong>{formulaV3MatchedCount}</strong><span>Formula V4 fully READY</span></div>
+        <div><i className="query-dot query-dot-empty" /><strong>{formulaV3PartialCount}</strong><span>Formula V4 partially READY</span></div>
         <small>
           {historical
             ? "Historical window is fixed · Live tail polling is paused while browsing history"
             : refreshIntervalSeconds === 120
-              ? "Latest source tail refreshes every 120 seconds · Formula V4 is updated only for changed source timestamps · Baseline curves are not reloaded during tail polling"
-              : "Latest data auto-refreshes every 30 seconds; historical windows stay fixed · Formula V3 evaluates all selected timestamps (up to 10,000 per series)"}
+              ? "Latest data refreshes every 2 minutes; the full visible Formula V4 curve is reconciled when the Collector revision changes · Historical windows stay fixed"
+              : "Latest data refreshes every 2 minutes; the full visible Formula V4 curve is reconciled when the Collector revision changes · Historical windows stay fixed"}
         </small>
       </div>
       {queryCards.length ? (
@@ -660,7 +671,10 @@ function QueryAnalytics({
             const delta = latest && first ? latest.value - first.value : null;
             const status = series.status === "ready" ? "ready" : series.status === "no_data" ? "waiting" : "attention";
             const formulaCandidatePoints = (series.formula_v3_points || [])
-              .filter((point) => point.status === "READY" && Number.isFinite(point.timestamp_ms) && Number.isFinite(point.expected))
+              // READY is a decision-state gate, not a requirement for drawing
+              // a finite historical Expected curve. Keep the visual Baseline
+              // visible while optional calibration is warming.
+              .filter((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.expected))
               .map((point): BaselinePoint => ({
                 timestamp_ms: point.timestamp_ms,
                 slot_timestamp_ms: point.timestamp_ms,
@@ -692,9 +706,9 @@ function QueryAnalytics({
               : formulaV3FrozenAvailable ? "formula_v3_frozen_reference" : "core_active";
             const baselineSource = baselineSourceBySeries[key] || defaultBaselineSource;
             const displaySeries: DcnSeries = baselineSource === "formula_v3_candidate"
-              ? { ...series, baseline_points: formulaCandidatePoints, baseline_display_source: "formula_v3_candidate", baseline_id: series.formula_v3_run_id || "Formula v3 candidate" }
+              ? { ...series, baseline_points: formulaCandidatePoints, baseline_display_source: "formula_v3_candidate", baseline_id: series.formula_v3_run_id || "Formula V4 Live" }
               : baselineSource === "formula_v3_frozen_reference"
-                ? { ...series, baseline_points: formulaV3FrozenPoints, baseline_display_source: "formula_v3_candidate", baseline_id: "Frozen Formula v3 test reference" }
+                ? { ...series, baseline_points: formulaV3FrozenPoints, baseline_display_source: "formula_v3_candidate", baseline_id: "Frozen Formula v4 test reference" }
                 : { ...series, baseline_display_source: "core_active" };
             const hasInnerQuantiles = (displaySeries.baseline_points || []).some(
               (point) => Number.isFinite(point.inner_low_value) && Number.isFinite(point.inner_high_value),
@@ -731,27 +745,27 @@ function QueryAnalytics({
                 </div>
                 <div className="query-band-controls query-band-controls-card" role="group" aria-label={"Baseline source and visibility controls for " + series.label}>
                   <span className="query-band-controls-label">Source</span>
-                  <button type="button" className={baselineSource === "formula_v3_candidate" ? "is-active" : ""} aria-pressed={baselineSource === "formula_v3_candidate"} disabled={!formulaCandidateAvailable && !(series.formula_v3_points || []).length}
-                    title={formulaCandidateAvailable ? "Select strict rolling live Formula v3 READY expected values and calibrated bands" : (series.formula_v3_points || []).length ? "Live model points exist but none are READY; selecting this source will show the readiness reason, not an expected curve" : "No live Formula v3 points are available"}
-                    onClick={() => setBaselineSourceBySeries((state) => ({ ...state, [key]: "formula_v3_candidate" }))}>{series.formula_v3_source === "historical_artifact" ? "Saved Formula v3" : "Formula v3 Live"}</button>
+                  <button type="button" className={baselineSource === "formula_v3_candidate" ? "is-active" : ""} aria-pressed={baselineSource === "formula_v3_candidate"} disabled={!formulaCandidateAvailable}
+                    title={formulaCandidateAvailable ? "Select the current causal Formula V4 Expected curve; empirical bands are shown wherever calibrated values are available." : "No finite Formula V4 Expected curve is available for this window."}
+                    onClick={() => setBaselineSourceBySeries((state) => ({ ...state, [key]: "formula_v3_candidate" }))}>{series.formula_v3_source === "historical_artifact" ? "Saved Formula V4" : "Formula V4 Live"}</button>
                   <button type="button" className={baselineSource === "formula_v3_frozen_reference" ? "is-active" : ""} aria-pressed={baselineSource === "formula_v3_frozen_reference"} disabled={!formulaV3FrozenAvailable}
-                    title={formulaV3FrozenAvailable ? "Test the saved historical V3 reference against current live telemetry; frozen Level and calibration, not operational READY" : (series.formula_v3_frozen_meta?.reason || "No saved READY V3 anchor is available for this Series")}
-                    onClick={() => setBaselineSourceBySeries((state) => ({ ...state, [key]: "formula_v3_frozen_reference" }))}>Frozen V3 test</button>
+                    title={formulaV3FrozenAvailable ? "Test the saved historical Formula V4 reference against current live telemetry; test-only, not an operational curve." : (series.formula_v3_frozen_meta?.reason || "No saved Formula V4 test reference is available for this Series")}
+                    onClick={() => setBaselineSourceBySeries((state) => ({ ...state, [key]: "formula_v3_frozen_reference" }))}>Frozen V4 test</button>
                   <button type="button" className={baselineSource === "core_active" ? "is-active" : ""} aria-pressed={baselineSource === "core_active"}
                     onClick={() => setBaselineSourceBySeries((state) => ({ ...state, [key]: "core_active" }))}>Core Active</button>
                   {!formulaV3FrozenAvailable && (
                     <small className="query-threshold-help" style={{ flexBasis: "100%" }}>
-                      Frozen V3 test unavailable · {series.formula_v3_frozen_meta?.reason || "No saved READY V3 anchor is available. The live model is recomputed directly from Collector V4."}
+                      Frozen V4 test unavailable · {series.formula_v3_frozen_meta?.reason || "No saved Formula V4 test reference is available. The live model is computed directly from Collector V4."}
                     </small>
                   )}
                   {baselineSource === "formula_v3_candidate" && !formulaCandidateAvailable && (series.formula_v3_points || []).length > 0 && (
                     <small className="query-threshold-help" style={{ flexBasis: "100%" }}>
-                      Formula v3 Live is selected, but the live window has no READY samples yet. Select Frozen V3 test to compare current telemetry against a clearly labelled, fixed historical reference.
+                      Formula V4 Live is selected, but no finite Expected values are available yet. The observed telemetry remains visible independently.
                     </small>
                   )}
                   {baselineSource === "formula_v3_frozen_reference" && (
                     <small className="query-threshold-help" style={{ flexBasis: "100%" }}>
-                      TEST ONLY · Weekly Base/Sigma come from the saved artifact; Level and m50/m80 are frozen at its last READY row. This does not change Core, active baselines or alerts.
+                      TEST ONLY · This saved reference is fixed and is not used to change Core or the live Baseline.
                     </small>
                   )}
                   <span className="query-band-controls-label">Layers</span>
@@ -799,7 +813,7 @@ function QueryAnalytics({
                 <div className="query-chart-plot">
                   <Chart key={key + ":" + chartRangeKey} series={[displaySeries]} bands={bandVisibilityBySeries[key] || DEFAULT_BANDS} thresholds={thresholdValues} />
                 </div>
-                <section aria-label={"Formula v3 shadow analysis for " + series.label} style={{ borderTop: "1px solid var(--line)", paddingTop: 12, marginTop: 12, display: "grid", gap: 8 }}>
+                <section aria-label={"Formula V4 analysis for " + series.label} style={{ borderTop: "1px solid var(--line)", paddingTop: 12, marginTop: 12, display: "grid", gap: 8 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <strong style={{ fontSize: 11, letterSpacing: ".06em" }}>EXPERIMENTAL MODEL · FORMULA V4</strong>
                     <span className={"query-status " + (baselineSource === "formula_v3_frozen_reference" ? "query-status-waiting" : series.formula_v3_status === "shadow_ready" ? "query-status-ready" : "query-status-waiting")}>
@@ -844,13 +858,13 @@ function QueryAnalytics({
                 )}
                 <div className="query-baseline-legend">
                   <span><i className="query-legend-live" /> OBSERVED TELEMETRY</span>
-                  <span><i className="query-legend-baseline" /> {baselineSource === "formula_v3_candidate" ? "FORMULA V3 EXPECTED" : "CORE BASELINE MEDIAN"}</span>
+                  <span><i className="query-legend-baseline" /> {baselineSource === "formula_v3_candidate" ? "FORMULA V4 EXPECTED" : "CORE BASELINE MEDIAN"}</span>
                   <span><i className="query-legend-outer-band" /> {baselineSource === "formula_v3_candidate" ? "CALIBRATED 80% BAND" : "ROBUST ENVELOPE · ±3σ / P10–P90"}</span>
                   <span><i className="query-legend-inner-band" /> {baselineSource === "formula_v3_candidate" ? "CALIBRATED 50% BAND" : "INNER BAND · P25–P75"}</span>
                   {thresholdValues.abovePercent !== null && <span><i className="query-legend-threshold-upper" /> +{percentLabel(thresholdValues.abovePercent)} ABOVE</span>}
                   {thresholdValues.belowPercent !== null && <span><i className="query-legend-threshold-lower" /> −{percentLabel(thresholdValues.belowPercent)} BELOW</span>}
                   <small>{baselineSource === "formula_v3_candidate"
-                    ? `FORMULA V3 · ${series.formula_v3_source === "historical_artifact" ? "SAVED CANDIDATE" : "LIVE RECOMPUTED"} · ${series.formula_v3_run_id || "NO BUILD ID"}`
+                    ? `FORMULA V4 · ${series.formula_v3_source === "historical_artifact" ? "SAVED CANDIDATE" : "LIVE RECOMPUTED"} · ${series.formula_v3_run_id || "NO BUILD ID"}`
                     : series.baseline_status === "active"
                     ? `CORE BASELINE · VERSION ${series.baseline_id || "ACTIVE"}`
                     : series.baseline_status === "active_no_ready_slots"
@@ -1192,7 +1206,19 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
             return !previous || Number(previous.value) !== Number(point.value);
           })
           .map((point) => Number(point.timestamp_ms));
-        if (changedTimestamps.length) formulaUpdates[seriesId] = changedTimestamps;
+        const oldRevision = sourceRevisionSignature(currentSeries.source_audit);
+        const newRevision = sourceRevisionSignature(incoming.source_audit);
+        const sourceRevisionChanged = Boolean(oldRevision && newRevision && oldRevision !== newRevision);
+        if (changedTimestamps.length || sourceRevisionChanged) {
+          // A source revision can contain a correction to an older slot, not
+          // only a new tail point. Re-evaluate the entire visible window so a
+          // historical curve never mixes points from two model/source states.
+          const visiblePoints = mergeTimestampRows(currentSeries.points || [], incoming.points || [])
+            .filter((point) => point.timestamp_ms >= rangeFromMs && point.timestamp_ms <= nowMs);
+          formulaUpdates[seriesId] = visiblePoints
+            .map((point) => Number(point.timestamp_ms))
+            .filter((timestamp) => Number.isSafeInteger(timestamp) && timestamp > 0);
+        }
       }
 
       const updatedPayload: DcnPayload = {
@@ -1212,6 +1238,17 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
               "table_missing",
             ].includes(String(incoming.status || ""));
             const changedFormulaTail = Boolean(formulaUpdates[seriesId]?.length);
+            const previousLatestTimestamp = (series.points || []).reduce(
+              (maximum, point) => Math.max(maximum, Number(point.timestamp_ms) || 0),
+              0,
+            );
+            const latestVisibleTimestamp = incomingPoints.reduce(
+              (maximum, point) => Math.max(maximum, Number(point.timestamp_ms) || 0),
+              previousLatestTimestamp,
+            );
+            const feedIsStale = !incomingPoints.length
+              && latestVisibleTimestamp > 0
+              && nowMs - latestVisibleTimestamp > 7 * 60_000;
             return {
               ...series,
               points: mergeTimestampRows(series.points || [], incomingPoints)
@@ -1220,11 +1257,15 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
                 ? incoming.status
                 : incomingPoints.length
                   ? "ready"
+                  : feedIsStale
+                    ? "stale"
                   : series.status,
               reason: sourceFailed
                 ? incoming.reason || "Collector source tail could not be read."
                 : incomingPoints.length
                   ? null
+                  : feedIsStale
+                    ? "No new Collector V4 observation has arrived within the expected seven-minute freshness window."
                   : series.reason,
               source: incoming.source || series.source,
               source_audit: incoming.source_audit || series.source_audit,

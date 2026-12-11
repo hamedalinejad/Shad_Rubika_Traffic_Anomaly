@@ -628,7 +628,7 @@ def create_graph_snapshot(
     if (
         collection_health.get("collection_ledger_available") is not True
         or collection_health.get("initial_chunk_ledger_complete") is not True
-        or int(collection_health.get("unresolved_chunk_count") or 0) > 0
+        or int(collection_health.get("unresolved_initial_chunk_count") or 0) > 0
     ):
         raise RuntimeError(
             f"{series_id}: refusing to publish a snapshot with an incomplete or unresolved Collector ledger."

@@ -698,6 +698,8 @@ class GraphStore:
                 "coverage_ratio": 1.0,
             }
         last_slot = first_slot + (expected - 1) * interval_ms
+        first_slot_index = (first_slot - phase_ms) // interval_ms
+        last_slot_index = (last_slot - phase_ms) // interval_ms
 
         with self._connect(self.hot_path) as conn:
             conn.execute("ATTACH DATABASE ? AS cold_db", (str(self.cold_path),))
@@ -742,7 +744,7 @@ class GraphStore:
                     start_ms, end_ms,
                     phase_ms, interval_ms, phase_ms, interval_ms, interval_ms // 2,
                     start_ms, end_ms,
-                    first_slot, last_slot,
+                    first_slot_index, last_slot_index,
                 ),
             ).fetchone()[0] or 0)
         missing = max(0, expected - observed)
@@ -783,6 +785,8 @@ class GraphStore:
         last_slot = first_slot + max(
             0, (overall_end - 1 - first_slot) // interval_ms
         ) * interval_ms
+        first_slot_index = (first_slot - phase_ms) // interval_ms
+        last_slot_index = (last_slot - phase_ms) // interval_ms
         slot_counts: dict[int, int] = {}
         with self._connect(self.hot_path) as conn:
             conn.execute("ATTACH DATABASE ? AS cold_db", (str(self.cold_path),))
@@ -835,7 +839,7 @@ class GraphStore:
                     base_start, overall_end,
                     phase_ms, interval_ms, phase_ms, interval_ms, interval_ms // 2,
                     base_start, chunk_ms,
-                    first_slot // interval_ms, last_slot // interval_ms,
+                    first_slot_index, last_slot_index,
                 ),
             ).fetchall()
             slot_counts = {int(row[0]): int(row[1]) for row in rows}
@@ -880,10 +884,11 @@ class GraphStore:
             audit = audits[(start_ms, end_ms)]
             with self._connect(self.hot_path) as conn:
                 row = conn.execute(
-                    "SELECT status FROM collection_chunks WHERE start_ms=? AND end_ms=?",
+                    "SELECT status,historical_backfill FROM collection_chunks WHERE start_ms=? AND end_ms=?",
                     (start_ms, end_ms),
                 ).fetchone()
             previous_status = str(row[0] if row else "").casefold()
+            previous_historical = bool(row[1]) if row else False
 
             if audit["coverage_ratio"] < minimum_coverage_ratio:
                 self.record_chunk(
@@ -901,9 +906,9 @@ class GraphStore:
                     ),
                 )
                 incomplete.append((start_ms, end_ms))
-            elif not previous_status or previous_status != "success":
-                # Recreate absent legacy ledger rows and clear failures once
-                # the exact stored source range is complete.
+            elif previous_status != "success" or not previous_historical:
+                # Recreate absent legacy ledger rows, promote accepted coverage,
+                # and backfill historical provenance for pre-V4.3 ledger rows.
                 self.record_chunk(
                     start_ms,
                     end_ms,
@@ -956,20 +961,73 @@ class GraphStore:
                 counts[status] = counts.get(status, 0) + 1
         return counts
 
-    def pending_chunk_records(self, limit: int = 2) -> list[tuple[int, int, bool]]:
-        """Return retryable transport work and preserve its original fetch intent."""
+    def pending_chunk_records(
+        self,
+        limit: int = 2,
+        *,
+        historical_backfill: bool | None = None,
+    ) -> list[tuple[int, int, bool]]:
+        """Return retryable work, optionally isolating the initial-history queue.
+
+        Initial backfill recovery must not be starved by unrelated incremental
+        tail chunks. The provenance flag is therefore a first-class queue filter.
+        """
         limit = max(1, min(100, int(limit)))
+        clauses = ["status IN ('failed','in_progress','partial')", "attempts < 12"]
+        params: list[object] = []
+        if historical_backfill is not None:
+            clauses.append("historical_backfill = ?")
+            params.append(int(bool(historical_backfill)))
+        params.append(limit)
         with self._connect(self.hot_path) as conn:
             rows = conn.execute(
                 """SELECT start_ms,end_ms,historical_backfill FROM collection_chunks
-                   WHERE status IN ('failed','in_progress','partial') AND attempts < 12
-                   ORDER BY updated_at_utc ASC, start_ms ASC LIMIT ?""",
-                (limit,),
+                   WHERE """ + " AND ".join(clauses) +
+                " ORDER BY updated_at_utc ASC, start_ms ASC LIMIT ?",
+                params,
             ).fetchall()
         return [(int(start), int(end), bool(historical)) for start, end, historical in rows]
 
-    def pending_chunks(self, limit: int = 2) -> list[tuple[int, int]]:
-        return [(start, end) for start, end, _historical in self.pending_chunk_records(limit)]
+    def pending_chunks(
+        self,
+        limit: int = 2,
+        *,
+        historical_backfill: bool | None = None,
+    ) -> list[tuple[int, int]]:
+        return [
+            (start, end)
+            for start, end, _historical in self.pending_chunk_records(
+                limit, historical_backfill=historical_backfill
+            )
+        ]
+
+    def count_pending_chunks(self, *, historical_backfill: bool | None = None) -> int:
+        """Count the full automatic retry queue (not a capped preview)."""
+        clauses = ["status IN ('failed','in_progress','partial')", "attempts < 12"]
+        params: list[object] = []
+        if historical_backfill is not None:
+            clauses.append("historical_backfill = ?")
+            params.append(int(bool(historical_backfill)))
+        with self._connect(self.hot_path) as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM collection_chunks WHERE " + " AND ".join(clauses),
+                params,
+            ).fetchone()
+        return int(row[0] or 0)
+
+    def count_unresolved_chunks(self, *, historical_backfill: bool | None = None) -> int:
+        """Count all non-success ledger rows, including exhausted/blocked work."""
+        clauses = ["status != 'success'"]
+        params: list[object] = []
+        if historical_backfill is not None:
+            clauses.append("historical_backfill = ?")
+            params.append(int(bool(historical_backfill)))
+        with self._connect(self.hot_path) as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM collection_chunks WHERE " + " AND ".join(clauses),
+                params,
+            ).fetchone()
+        return int(row[0] or 0)
 
     def ensure_initial_backfill_chunks(self, ranges) -> int:
         """Fill missing ledger rows for a persisted initial-backfill range."""
@@ -1047,24 +1105,52 @@ class GraphStore:
                 "status": status,
                 "quality": quality or {},
             }
-        elif initial.get("status") in {"partial_history", "initial_backfill", "partial", "error"} and status in {"success", "success_with_quality_warnings"}:
-            # A successful incremental tail does not prove the original
-            # historical import is complete. Promote only when the durable
-            # chunk ledger contains no failed, conflicted or invalid work.
-            with self._connect(self.hot_path) as conn:
-                unresolved = conn.execute(
-                    """SELECT COUNT(*) FROM collection_chunks
-                       WHERE status!='success'"""
-                ).fetchone()[0]
-                chunk_count = conn.execute("SELECT COUNT(*) FROM collection_chunks").fetchone()[0]
-                warning_counts = conn.execute(
-                    "SELECT COALESCE(SUM(conflicts),0),COALESCE(SUM(invalid_points),0),"
-                    "COALESCE(SUM(off_grid_points),0) FROM collection_chunks"
-                ).fetchone()
-            if int(chunk_count or 0) > 0 and int(unresolved or 0) == 0:
-                has_quality_warnings = bool(
-                    warning_counts and any(int(value or 0) > 0 for value in warning_counts)
-                )
+        elif initial.get("status") in {"partial_history", "initial_backfill", "partial", "error"}:
+            # Initial-history completion is determined ONLY by its exact
+            # historical chunk contract. Incremental tail gaps must not keep a
+            # fully imported 100-day history permanently in partial_history.
+            initial_from = initial.get("requested_from_ms")
+            initial_to = initial.get("requested_to_ms")
+            chunk_days = max(1, int(initial.get("chunk_days") or 5))
+            try:
+                initial_from = int(initial_from)
+                initial_to = int(initial_to)
+            except (TypeError, ValueError, OverflowError):
+                initial_from = initial_to = 0
+            expected_ranges: list[tuple[int, int]] = []
+            if initial_to > initial_from:
+                chunk_ms = chunk_days * 86_400_000
+                phase_ms, grid_ms = 60_000, 120_000
+                aligned_start = max(0, initial_from - ((initial_from - phase_ms) % grid_ms))
+                cursor = aligned_start
+                while cursor < initial_to:
+                    expected_ranges.append((cursor, min(initial_to, cursor + chunk_ms)))
+                    cursor += chunk_ms
+
+            historical_statuses: list[tuple[str, int, int, int, int]] = []
+            if expected_ranges:
+                with self._connect(self.hot_path) as conn:
+                    for range_start, range_end in expected_ranges:
+                        row = conn.execute(
+                            """SELECT status,conflicts,invalid_points,off_grid_points,missing_points
+                               FROM collection_chunks
+                               WHERE start_ms=? AND end_ms=? AND historical_backfill=1""",
+                            (range_start, range_end),
+                        ).fetchone()
+                        if row is None:
+                            historical_statuses.append(("missing", 0, 0, 0, 0))
+                        else:
+                            historical_statuses.append((
+                                str(row[0]).casefold(),
+                                int(row[1] or 0), int(row[2] or 0),
+                                int(row[3] or 0), int(row[4] or 0),
+                            ))
+
+            history_complete = bool(expected_ranges) and len(historical_statuses) == len(expected_ranges) and all(
+                item[0] == "success" for item in historical_statuses
+            )
+            if history_complete:
+                has_quality_warnings = any(any(value > 0 for value in item[1:]) for item in historical_statuses)
                 initial["status"] = (
                     "success_with_quality_warnings" if has_quality_warnings else "success"
                 )

@@ -433,19 +433,45 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
                         )
                         totals["failed_chunks"] += 1
                     elif stats.get("audit_mature") and int(stats.get("missing_points", 0)) > 0:
-                        # A successful HTTP response is not a complete historical chunk.
-                        # Keep it in the durable recovery ledger; retrying the same
-                        # source range is safe because inserts are idempotent.
-                        missing = int(stats.get("missing_points", 0))
-                        detail = (
-                            f"Coverage incomplete: {missing}/{int(stats.get('expected_points', 0))} "
-                            "expected 120-second slots are missing."
+                        # Historical chunks use the same explicit 98% policy as
+                        # the Initial Backfill audit. A tiny accepted gap must not
+                        # become an endless retry that can never reach 100%.
+                        # Incremental chunks remain strict because their short
+                        # tail is expected to be fully observed once mature.
+                        try:
+                            historical_minimum = float(
+                                cfg.get("minimum_initial_history_coverage_ratio", 0.98)
+                            )
+                        except (TypeError, ValueError, OverflowError):
+                            historical_minimum = 0.98
+                        chunk_coverage = stats.get("coverage_ratio")
+                        try:
+                            chunk_coverage = float(chunk_coverage)
+                        except (TypeError, ValueError, OverflowError):
+                            chunk_coverage = 0.0
+                        accepted_historical_gap = (
+                            historical_backfill
+                            and math.isfinite(historical_minimum)
+                            and 0.0 < historical_minimum <= 1.0
+                            and chunk_coverage >= historical_minimum
                         )
-                        store.record_chunk(
-                            start, end, "partial", historical_backfill=historical_backfill,
-                            attempts=request_count, stats=stats, error=detail
-                        )
-                        totals["failed_chunks"] += 1
+                        if accepted_historical_gap:
+                            store.record_chunk(
+                                start, end, "success", historical_backfill=True,
+                                attempts=request_count, stats=stats,
+                            )
+                        else:
+                            missing = int(stats.get("missing_points", 0))
+                            detail = (
+                                f"Coverage incomplete: {missing}/{int(stats.get('expected_points', 0))} "
+                                f"expected 120-second slots are missing "
+                                f"(coverage={chunk_coverage:.2%})."
+                            )
+                            store.record_chunk(
+                                start, end, "partial", historical_backfill=historical_backfill,
+                                attempts=request_count, stats=stats, error=detail
+                            )
+                            totals["failed_chunks"] += 1
                     else:
                         # A not-yet-mature live tail is not judged for coverage;
                         # the next overlapping incremental fetch will audit it.
@@ -682,7 +708,13 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
                     )
 
         recovery_limit = max(1, min(100, int(cfg.get("max_recovery_chunks_per_cycle", 2))))
-        recovery_records = store.pending_chunk_records(limit=recovery_limit)
+        # While an Initial Backfill is being established/repaired, recover its
+        # historical chunks first. Old incremental gaps are a separate queue and
+        # must never starve or block the 100-day history contract.
+        recovery_records = store.pending_chunk_records(
+            limit=recovery_limit,
+            historical_backfill=True if mode in {"initial", "recovery"} else None,
+        )
         recovery_ranges = [(start, end) for start, end, _historical in recovery_records]
         ranges = list(dict.fromkeys(recovery_ranges + current_ranges))
         historical_ranges.update(
@@ -717,12 +749,12 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
         cold_moved = store.move_expired(now_ms, refresh=False)
         coverage = store.refresh_metadata()
         ledger_cleanup = store.prune_ledgers(int(cfg.get("ledger_retention_days", 30)))
-        pending_after = len(store.pending_chunks(limit=100))
-        with store._connect(store.hot_path) as ledger:
-            unresolved_after = int(ledger.execute(
-                """SELECT COUNT(*) FROM collection_chunks
-                   WHERE status!='success'"""
-            ).fetchone()[0] or 0)
+        # Report actual queue sizes. The previous len(pending_chunks(limit=100))
+        # silently capped the number at 100 and obscured the real backlog.
+        pending_after = store.count_pending_chunks()
+        pending_initial_after = store.count_pending_chunks(historical_backfill=True)
+        unresolved_after = store.count_unresolved_chunks()
+        unresolved_initial_after = store.count_unresolved_chunks(historical_backfill=True)
 
         quality = {
             "chunks_total": len(ranges),
@@ -731,7 +763,9 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
             "retries_total": summary["retries_total"],
             "recovery_chunks_attempted": len(recovery_ranges),
             "recovery_chunks_pending": pending_after,
+            "recovery_initial_chunks_pending": pending_initial_after,
             "unresolved_chunks": unresolved_after,
+            "unresolved_initial_chunks": unresolved_initial_after,
             "points_received": summary["received"],
             "points_inserted": summary["inserted"],
             "points_already_present": summary["already_present"],
@@ -753,6 +787,25 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
             or pending_after > 0
             or unresolved_after > 0
         )
+        initial_history_incomplete = False
+        if mode in {"initial", "recovery"}:
+            if mode == "initial":
+                initial_ranges_for_status = _chunk_ranges(start_ms, now_ms, chunk_days)
+            elif has_initial_bounds:
+                initial_ranges_for_status = _chunk_ranges(
+                    int(initial["requested_from_ms"]),
+                    int(initial["requested_to_ms"]),
+                    max(1, int(initial.get("chunk_days") or chunk_days)),
+                )
+            else:
+                initial_ranges_for_status = []
+            initial_statuses_for_status = store.historical_chunk_status_counts(
+                initial_ranges_for_status
+            ) if initial_ranges_for_status else {}
+            initial_history_incomplete = (
+                not initial_ranges_for_status
+                or initial_statuses_for_status.get("success", 0) != len(initial_ranges_for_status)
+            )
         quality_warnings = (
             summary["conflicts"] > 0
             or summary["invalid"] > 0
@@ -760,11 +813,17 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
             or summary.get("off_grid_points", 0) > 0
         )
         completed_status = "success_with_quality_warnings" if quality_warnings else "success"
-        status = (
-            ("partial_history" if incomplete else completed_status)
-            if mode in {"initial", "recovery"}
-            else ("partial" if incomplete else completed_status)
-        )
+        if mode in {"initial", "recovery"}:
+            if initial_history_incomplete:
+                status = "partial_history"
+            elif incomplete:
+                # The historical backfill can be complete while a separate
+                # incremental tail chunk still needs repair.
+                status = "partial"
+            else:
+                status = completed_status
+        else:
+            status = "partial" if incomplete else completed_status
         store.record_run(
             mode, start_ms, now_ms, summary["received"], summary["inserted"],
             status, started=started, quality=quality,
@@ -780,6 +839,7 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
             f"batch_duplicates={summary['duplicates_in_batch']} "
             f"retries={summary['retried_chunks']} retry_attempts={summary['retries_total']} "
             f"failed={summary['failed_chunks']} pending_recovery={pending_after} "
+            f"pending_initial={pending_initial_after} unresolved_initial={unresolved_initial_after} "
             f"conflicts={summary['conflicts']} invalid={summary['invalid']} "
             f"cold_moved={cold_moved} status={status} coverage={coverage_text} "
             f"cadence={quality['inferred_cadence_seconds']}s latest={store.latest_timestamp()}"

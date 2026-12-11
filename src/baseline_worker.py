@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -56,6 +57,13 @@ from src.utils import DATA_HISTORICAL, DATA_REPORTS
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _finite_number(value: Any) -> bool:
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
@@ -481,6 +489,12 @@ def _prepare_formula_v4_live_checkpoints() -> dict[str, Any]:
             1 for point in points
             if isinstance(point, dict) and str(point.get("status") or "").upper() == "READY"
         )
+        visual_points = sum(
+            1 for point in points
+            if isinstance(point, dict)
+            and _finite_number(point.get("base"))
+            and _finite_number(point.get("expected"))
+        )
         requested_points = len(requested[series_id])
         matched_points = len(points)
         formula_meta = item.get("formula_v3") if isinstance(item.get("formula_v3"), dict) else {}
@@ -562,24 +576,27 @@ def _prepare_formula_v4_live_checkpoints() -> dict[str, Any]:
         current_slot_match = bool(
             checkpoint and int(checkpoint[4]) == int(expected_latest_slot)
         )
-        complete_ready = (
-            ready_points == requested_points
+        # The Shad/Rubika operator view is a visual comparison of observed
+        # telemetry against the historical seasonal curve. It must not be
+        # blocked by optional alert/calibration readiness: a point is visually
+        # usable when both its causal seasonal Base and Expected are finite.
+        # Feed freshness remains a separate dashboard status and never changes
+        # the historical curve itself.
+        complete_visual = (
+            visual_points == requested_points
             and matched_points == requested_points
             and current_slot_match
             and checkpoint_persisted
             and cache_persisted
-            and source_feed_status == "FRESH"
-            and requested_view_feed_scope == "CURRENT_EDGE"
             and current_revision is not None
         )
         summaries[series_id] = {
             "status": (
-                "READY" if complete_ready
+                "VISUAL_READY" if complete_visual
                 else "SOURCE_REVISION_UNAVAILABLE" if current_revision is None
                 else "CHECKPOINT_SIGNATURE_MISMATCH" if not checkpoint_signature_valid
                 else "CACHE_SIGNATURE_MISMATCH" if not cache_signature_valid
-                else "FEED_NOT_READY" if source_feed_status != "FRESH" or requested_view_feed_scope != "CURRENT_EDGE"
-                else "PARTIAL_READY" if ready_points > 0
+                else "PARTIAL_VISUAL" if visual_points > 0
                 else "WARMUP" if matched_points > 0
                 else "FAILED"
             ),
@@ -590,6 +607,7 @@ def _prepare_formula_v4_live_checkpoints() -> dict[str, Any]:
             "source_feed_limit_seconds": diagnostics.get("source_feed_limit_seconds"),
             "requested_view_feed_scope": requested_view_feed_scope,
             "ready_points": ready_points,
+            "visual_points": visual_points,
             "matched_points": matched_points,
             "requested_points": requested_points,
             "requested_latest_slot_ms": expected_latest_slot,
@@ -619,20 +637,21 @@ def _prepare_formula_v4_live_checkpoints() -> dict[str, Any]:
                     if not checkpoint_signature_valid
                     else "The persisted Live Cache does not match the current Checkpoint fingerprint and signatures."
                     if not cache_signature_valid
-                    else "Collector source feed is not FRESH for the current dashboard edge."
-                    if source_feed_status != "FRESH" or requested_view_feed_scope != "CURRENT_EDGE"
+                    else "The full visible window does not yet have finite seasonal Base and Expected values."
+                    if visual_points != requested_points or matched_points != requested_points
                     else None
                 )
             ),
         }
 
-    prepared = all(item.get("status") == "READY" for item in summaries.values())
+    prepared = all(item.get("status") == "VISUAL_READY" for item in summaries.values())
     checkpoints_exist = all(
         item.get("checkpoint_persisted") and item.get("cache_persisted")
         for item in summaries.values()
     )
     return {
-        "status": "PREPARED" if prepared else ("PARTIALLY_PREPARED" if checkpoints_exist else "FAILED"),
+        "status": "PREPARED_FOR_VISUALS" if prepared else ("PARTIALLY_PREPARED" if checkpoints_exist else "FAILED"),
+        "readiness_scope": "VISUAL_BASELINE_ONLY",
         "prepared_at_utc": _utc_now(),
         "cache_file": str(cache_path.relative_to(ROOT)),
         "window": "latest 180 canonical observations per graph (up to six hours)",
@@ -1721,7 +1740,7 @@ def run_worker(args: argparse.Namespace) -> int:
                     if (
                         collection_health.get("collection_ledger_available") is not True
                         or collection_health.get("initial_chunk_ledger_complete") is not True
-                        or int(collection_health.get("unresolved_chunk_count") or 0) > 0
+                        or int(collection_health.get("unresolved_initial_chunk_count") or 0) > 0
                     ):
                         raise RuntimeError(
                             f"{series_id}: Collector V4 chunk ledger is incomplete or unresolved "
@@ -1782,11 +1801,11 @@ def run_worker(args: argparse.Namespace) -> int:
                 manifest["formula_v4_profile_replay"] = replay_summary
                 profile_replay_applied = replay_summary.get("selection_applied") is True
                 if not profile_replay_applied:
-                    manifest.setdefault("errors", []).append({
+                    manifest.setdefault("warnings", []).append({
                         "stage": "formula_v4_profile_replay",
-                        "error_type": "ProfileReplayBlocked",
+                        "warning_type": "ProfileReplayNotApproved",
                         "message": replay_summary.get("reason") or replay_summary.get("error")
-                            or "The paired Formula V4 profile Replay did not pass.",
+                            or "The paired Formula V4 profile Replay did not approve a new profile; the existing profile is preserved.",
                     })
                 _emit(
                     manifest_path=manifest_path,
@@ -1890,50 +1909,53 @@ def run_worker(args: argparse.Namespace) -> int:
                 if item.get("status") not in {"COMPLETED", "NOT_STARTED", "STOPPED"}
             )
             if collector_v4_mode and manifest["completed_panels"] == len(expected):
-                if profile_replay_applied:
-                    _emit(
-                        manifest_path=manifest_path,
-                        progress_path=progress_path,
-                        manifest=manifest,
-                        stage="preparing_formula_v4_live",
-                        current_panel="SHAD_RUBIKA_TRAFFIC + SHAD_RUBIKA_SESSIONS",
-                    )
-                    try:
-                        live_preparation = _prepare_formula_v4_live_checkpoints()
-                    except Exception as exc:
-                        live_preparation = {
-                            "status": "FAILED",
-                            "error": f"{type(exc).__name__}: {exc}",
-                            "series": {},
-                        }
-                else:
+                _emit(
+                    manifest_path=manifest_path,
+                    progress_path=progress_path,
+                    manifest=manifest,
+                    stage="preparing_formula_v4_visual_baselines",
+                    current_panel="SHAD_RUBIKA_TRAFFIC + SHAD_RUBIKA_SESSIONS",
+                )
+                try:
+                    # The graph baseline is the causal seasonal reference and
+                    # remains useful even when the optional Level-profile
+                    # stress/alert Replay does not approve a new profile.
+                    # Always warm and persist both visual curves; keep Replay
+                    # approval as separate metadata and never silently apply a
+                    # profile that failed its own guardrails.
+                    live_preparation = _prepare_formula_v4_live_checkpoints()
+                except Exception as exc:
                     live_preparation = {
-                        "status": "BLOCKED_PROFILE_REPLAY",
-                        "reason": "Profile Replay did not accept both graph profiles; Live Cache/Checkpoint warming was deliberately skipped.",
+                        "status": "FAILED",
+                        "error": f"{type(exc).__name__}: {exc}",
                         "series": {},
                     }
                 manifest["formula_v4_live_preparation"] = live_preparation
-                if (
-                    profile_replay_applied
-                    and live_preparation.get("status") == "PREPARED"
-                ):
-                    manifest["formula_v4_preparation_status"] = "READY_FOR_LIVE"
-                elif profile_replay_applied:
+                if live_preparation.get("status") == "PREPARED_FOR_VISUALS":
+                    manifest["formula_v4_preparation_status"] = "READY_FOR_VISUALS"
+                    if not profile_replay_applied:
+                        manifest.setdefault("warnings", []).append({
+                            "stage": "formula_v4_profile_replay",
+                            "message": (
+                                "Profile Replay did not approve a new Level profile. "
+                                "The existing safe profile was retained; both historical "
+                                "visual Baseline curves and durable Live Checkpoints are ready."
+                            ),
+                        })
+                else:
                     manifest["formula_v4_preparation_status"] = "PARTIALLY_PREPARED"
                     manifest.setdefault("errors", []).append({
-                        "stage": "preparing_formula_v4_live",
+                        "stage": "preparing_formula_v4_visual_baselines",
                         "error_type": "LivePreparationIncomplete",
                         "message": live_preparation.get("error")
-                            or "Both graph Checkpoints and fully READY cache tails were not confirmed.",
+                            or "Both graph Checkpoints and complete visual Baseline curves were not confirmed.",
                     })
-                else:
-                    manifest["formula_v4_preparation_status"] = "BLOCKED_PROFILE_REPLAY"
             if manifest.get("status") != "stopped":
                 build_completed = manifest["completed_panels"] == len(expected)
                 if collector_v4_mode and build_completed:
                     manifest["status"] = (
                         "completed"
-                        if manifest.get("formula_v4_preparation_status") == "READY_FOR_LIVE"
+                        if manifest.get("formula_v4_preparation_status") == "READY_FOR_VISUALS"
                         else "completed_with_errors"
                     )
                 else:

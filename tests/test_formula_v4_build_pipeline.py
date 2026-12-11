@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,6 +39,148 @@ class FormulaV4BuildPipelineTests(unittest.TestCase):
         self.assertEqual(policy["minimum_evaluation_days"], 28)
         self.assertEqual(policy["holdout_days"], 7)
         self.assertEqual(baseline_worker._formula_v4_minimum_history_days(), 98)
+
+    def test_visual_checkpoint_preparation_does_not_require_alert_or_calibration_ready(self):
+        """Finite seasonal curves must be usable even if alert calibration is not READY."""
+        from collector_v4 import baseline_source
+        dashboard_path = str(ROOT / "web-dashboard")
+        if dashboard_path not in sys.path:
+            sys.path.insert(0, dashboard_path)
+        from dashboard_api import web_dashboard_live_formula_v3 as live_engine
+
+        baseline = json.loads((ROOT / "config" / "baseline.json").read_text(encoding="utf-8"))
+        formula_cfg = baseline["algorithm"]["formula_v3"]
+        formula_hash = hashlib.sha256(
+            json.dumps(
+                formula_cfg,
+                sort_keys=True,
+                separators=(",", ":"),
+                default=str,
+            ).encode("utf-8")
+        ).hexdigest()
+
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary)
+            (project / "config").mkdir(parents=True)
+            (project / "data" / "baseline").mkdir(parents=True)
+            (project / "config" / "baseline.json").write_text(
+                json.dumps(baseline), encoding="utf-8"
+            )
+
+            now_ms = int(time.time() * 1000)
+            latest_slot = ((now_ms - 60_000) // 120_000) * 120_000 + 60_000
+            slots = [latest_slot - (179 - index) * 120_000 for index in range(180)]
+            registry = {
+                series_id: {"series_id": series_id, "graph_id": f"graph-{series_id}"}
+                for series_id in REQUIRED_SERIES
+            }
+
+            def fake_read_graph_points(graph, *, project_root, lower_ms, upper_ms, now_ms):
+                rows = [
+                    {
+                        "timestamp_ms": slot,
+                        "baseline_slot_timestamp_ms": slot,
+                        "value": 1_000_000.0,
+                        "value_raw": 1_000_000.0,
+                    }
+                    for slot in slots
+                ]
+                return rows, {"source_feed_status": "STALE", "db_revisions": {}}
+
+            def fake_build(requested, project_root):
+                cache_path = project_root / "data" / "baseline" / "formula_v3_live_cache.sqlite"
+                with live_engine._cache_connection(cache_path) as conn:
+                    for series_id, timestamps in requested.items():
+                        config_signature = f"config-{series_id}"
+                        fingerprint = f"fingerprint-{series_id}"
+                        diagnostics = {
+                            "checkpoint_config_signature": config_signature,
+                            "checkpoint_source_revision": "revision-1",
+                            "checkpoint_model_revision": live_engine._CACHE_MODEL_REVISION,
+                            "checkpoint_schema_version": live_engine._CHECKPOINT_SCHEMA_VERSION,
+                            "latest_input_timestamp_ms": timestamps[-1],
+                            "collector_v4_revision_token": "revision-1",
+                            "formula_config_sha256": formula_hash,
+                            "algorithm_revision": live_engine._FORMULA_ALGORITHM_REVISION,
+                            "source_feed_status": "STALE",
+                            "requested_view_feed_scope": "HISTORICAL_ONLY",
+                        }
+                        checkpoint_diagnostics = json.dumps(diagnostics)
+                        cache_diagnostics = dict(diagnostics)
+                        cache_diagnostics["live_cache_fingerprint"] = fingerprint
+                        conn.execute(
+                            """INSERT OR REPLACE INTO formula_v4_live_checkpoint(
+                                   series_id,schema_version,model_revision,config_signature,
+                                   source_revision,last_timestamp_ms,history_zlib,
+                                   diagnostics_json,updated_at_utc
+                               ) VALUES(?,?,?,?,?,?,?,?,?)""",
+                            (
+                                series_id,
+                                live_engine._CHECKPOINT_SCHEMA_VERSION,
+                                live_engine._CACHE_MODEL_REVISION,
+                                config_signature,
+                                "revision-1",
+                                timestamps[-1],
+                                b"test-checkpoint",
+                                checkpoint_diagnostics,
+                                "2026-12-12T00:00:00Z",
+                            ),
+                        )
+                        conn.execute(
+                            """INSERT OR REPLACE INTO formula_v3_live_cache(
+                                   series_id,fingerprint,points_json,updated_at_utc,diagnostics_json
+                               ) VALUES(?,?,?,?,?)""",
+                            (
+                                series_id,
+                                fingerprint,
+                                "[]",
+                                "2026-12-12T00:00:00Z",
+                                json.dumps(cache_diagnostics),
+                            ),
+                        )
+                return {
+                    series_id: {
+                        "status": "shadow_partial_ready",
+                        "points": [
+                            {
+                                "timestamp_ms": timestamp,
+                                "base": 14.0,
+                                "expected": 14.0,
+                                "status": "INSUFFICIENT_LEVEL",
+                            }
+                            for timestamp in timestamps
+                        ],
+                        "formula_v3": {"diagnostics": {
+                            "checkpoint_config_signature": f"config-{series_id}",
+                            "checkpoint_source_revision": "revision-1",
+                            "checkpoint_model_revision": live_engine._CACHE_MODEL_REVISION,
+                            "checkpoint_schema_version": live_engine._CHECKPOINT_SCHEMA_VERSION,
+                            "latest_input_timestamp_ms": timestamps[-1],
+                            "collector_v4_revision_token": "revision-1",
+                            "formula_config_sha256": formula_hash,
+                            "algorithm_revision": live_engine._FORMULA_ALGORITHM_REVISION,
+                            "source_feed_status": "STALE",
+                            "requested_view_feed_scope": "HISTORICAL_ONLY",
+                        }},
+                    }
+                    for series_id, timestamps in requested.items()
+                }
+
+            with (
+                patch.object(baseline_worker, "ROOT", project),
+                patch.object(baseline_source, "load_v4_registry", return_value=registry),
+                patch.object(baseline_source, "read_graph_points", side_effect=fake_read_graph_points),
+                patch.object(baseline_source, "read_graph_revision_token", return_value="revision-1"),
+                patch.object(live_engine, "build_live_formula_v3_shadow", side_effect=fake_build),
+            ):
+                result = baseline_worker._prepare_formula_v4_live_checkpoints()
+
+        self.assertEqual(result["status"], "PREPARED_FOR_VISUALS")
+        self.assertEqual(result["readiness_scope"], "VISUAL_BASELINE_ONLY")
+        for series_id in REQUIRED_SERIES:
+            self.assertEqual(result["series"][series_id]["status"], "VISUAL_READY")
+            self.assertEqual(result["series"][series_id]["visual_points"], 180)
+            self.assertEqual(result["series"][series_id]["ready_points"], 0)
 
     def _run_replay_wrapper(self, *, both_pass: bool):
         with tempfile.TemporaryDirectory() as temporary:

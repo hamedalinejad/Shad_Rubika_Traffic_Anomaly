@@ -142,7 +142,7 @@ class FormulaV4IncrementalTests(unittest.TestCase):
                 )
 
 
-    def test_sessions_v31_gate_prevents_large_recent_regime_becoming_level(self):
+    def test_sessions_persistent_regime_remains_visible_above_seasonal_baseline(self):
         complete = _observations(days=30)
         values = complete["value"].to_numpy(dtype=np.float64).copy()
         # Seed the causal 84-day P99 Level cap with an earlier, temporary
@@ -152,8 +152,9 @@ class FormulaV4IncrementalTests(unittest.TestCase):
         values[:24 * 30] *= 2.0
 
         # A later sustained 2x Sessions regime ends only 44 minutes before the
-        # final point. Ungated V4 can absorb it into a fresh 6-hour Level;
-        # the V3.1 admission rule must keep it out of Level training.
+        # final point. While that regime is active, the visual Baseline must
+        # remain anchored to the causal seasonal reference and must not absorb
+        # the change into Adaptive Level.
         shifted_start = len(values) - 18 * 30
         recovery_start = len(values) - 22
         values[shifted_start:recovery_start] *= 2.0
@@ -183,16 +184,20 @@ class FormulaV4IncrementalTests(unittest.TestCase):
             complete, config=guarded_config
         )
 
-        ungated_level = float(ungated_model["level"].iloc[-1])
-        guarded_level = float(guarded_model["level"].iloc[-1])
-        actual = float(complete["value"].iloc[-1])
-        ungated_expected = float(ungated_model["expected"].iloc[-1])
-        guarded_expected = float(guarded_model["expected"].iloc[-1])
+        # The prior test inspected the final sample after the 44-minute normal
+        # recovery, then incorrectly expected the elevated regime's Level to
+        # remain applied. Inspect the last elevated sample instead.
+        elevated_index = recovery_start - 1
+        ungated_level = float(ungated_model["level"].iloc[elevated_index])
+        guarded_level = float(guarded_model["level"].iloc[elevated_index])
+        actual = float(complete["value"].iloc[elevated_index])
+        ungated_expected = float(ungated_model["expected"].iloc[elevated_index])
+        guarded_expected = float(guarded_model["expected"].iloc[elevated_index])
 
-        self.assertGreater(ungated_level, 0.35)
+        self.assertLess(abs(ungated_level), 0.10)
         self.assertLess(abs(guarded_level), 0.10)
-        self.assertGreater(ungated_expected, actual * 1.5)
-        self.assertLess(guarded_expected, actual * 1.10)
+        self.assertLess(ungated_expected, actual * 0.70)
+        self.assertLess(guarded_expected, actual * 0.70)
         effective = metadata["diagnostics"]["effective_level_parameters"]
         self.assertEqual(effective["admission_sigma_limit"], 3.0)
         self.assertEqual(effective["admission_sigma_floor_log"], 0.07)

@@ -21,6 +21,7 @@ import socket
 import sys
 import time
 import sqlite3
+import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -132,7 +133,7 @@ def _collector_v4_startup_readiness() -> tuple[bool, list[str]]:
                 health.get("metadata_available") is True
                 and health.get("collection_ledger_available") is True
                 and health.get("initial_chunk_ledger_complete") is True
-                and int(health.get("unresolved_chunk_count") or 0) == 0
+                and int(health.get("unresolved_initial_chunk_count") or 0) == 0
                 and status in {"success", "success_with_quality_warnings"}
             )
             span_ready = bool(
@@ -161,26 +162,78 @@ def _collector_v4_startup_readiness() -> tuple[bool, list[str]]:
     return not reasons, reasons
 
 
-def _wait_for_collector_v4_backfill() -> None:
-    """Do not bind the dashboard port until both 100-day Collector histories are ready."""
-    print("=" * 64, flush=True)
-    print("TrafficWatch startup gate · Collector V4 Initial Backfill", flush=True)
-    print("Dashboard HTTP listener remains stopped until Traffic and Sessions are ready.", flush=True)
-    print("=" * 64, flush=True)
-    while True:
-        ready, reasons = _collector_v4_startup_readiness()
-        if ready:
+def _start_background_formula_v4_preparation() -> None:
+    """Prepare visual checkpoints after the server is online, never gate HTTP startup."""
+    def worker() -> None:
+        last_reason_signature: tuple[str, ...] | None = None
+        while True:
+            ready, reasons = _collector_v4_startup_readiness()
+            if not ready:
+                signature = tuple(str(item) for item in reasons)
+                if signature != last_reason_signature:
+                    print(
+                        "BACKGROUND WAIT: dashboard is online; Formula V4 historical "
+                        "preparation is waiting for Collector readiness.",
+                        flush=True,
+                    )
+                    for reason in reasons:
+                        print("  - " + str(reason), flush=True)
+                    last_reason_signature = signature
+                time.sleep(60)
+                continue
+
             print(
-                "READY: Shad/Rubika Traffic and Sessions have complete Initial Backfill, "
-                "valid Min/Max and sufficient model-usable coverage.",
+                "BACKGROUND START: Collector history is ready; preparing both Formula V4 "
+                "visual checkpoints without blocking the dashboard.",
                 flush=True,
             )
+            try:
+                from src.baseline_worker import _prepare_formula_v4_live_checkpoints
+                result = _prepare_formula_v4_live_checkpoints()
+            except Exception as exc:
+                result = {
+                    "status": "FAILED",
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "series": {},
+                }
+
+            if str(result.get("status") or "").upper() == "PREPARED_FOR_VISUALS":
+                print(
+                    "BACKGROUND READY: both Traffic and Sessions visual Baselines "
+                    "and Checkpoints are prepared.",
+                    flush=True,
+                )
+                for series_id, item in (result.get("series") or {}).items():
+                    print(
+                        f"  - {series_id}: {item.get('visual_points', 0)}/"
+                        f"{item.get('requested_points', 0)} visual points; "
+                        f"Checkpoint={bool(item.get('checkpoint_persisted'))}; "
+                        f"Cache={bool(item.get('cache_persisted'))}",
+                        flush=True,
+                    )
+            else:
+                print(
+                    "BACKGROUND WARNING: dashboard remains online, but visual "
+                    "Baseline prewarm did not complete.",
+                    flush=True,
+                )
+                if result.get("error"):
+                    print("  - " + str(result["error"]), flush=True)
+                for series_id, item in (result.get("series") or {}).items():
+                    if item.get("status") != "VISUAL_READY":
+                        print(
+                            f"  - {series_id}: {item.get('status') or 'UNKNOWN'} · "
+                            f"{item.get('reason') or 'visual Baseline is incomplete'}",
+                            flush=True,
+                        )
             return
-        print("WAITING: Collector V4 historical data is not yet ready:", flush=True)
-        for reason in reasons:
-            print("  - " + reason, flush=True)
-        print("Rechecking in 60 seconds. The Collector recovery loop must remain running.", flush=True)
-        time.sleep(60)
+
+    thread = threading.Thread(
+        target=worker,
+        name="formula-v4-visual-preparation",
+        daemon=True,
+    )
+    thread.start()
 
 
 def main() -> None:
@@ -240,8 +293,10 @@ def main() -> None:
         print("    npm run build")
         raise SystemExit(2)
 
-    _wait_for_collector_v4_backfill()
-
+    # The dashboard is an operator's visibility surface and must remain
+    # reachable while historical recovery is running. Baseline/Calibration
+    # readiness stays fail-closed inside the model pipeline; only the HTTP
+    # listener is decoupled from that long-running work.
     if not _can_bind(host, port):
         if args.auto_port:
             free = _find_free_port(host, port + 1)
@@ -282,6 +337,13 @@ def main() -> None:
     if host == "127.0.0.1":
         print("  Note    : localhost only. For remote access use --host 0.0.0.0")
     print("=" * 64)
+    print(
+        "Dashboard HTTP startup is independent of Collector V4 history readiness. "
+        "Baseline validation and visual Checkpoint preparation run in the background; "
+        "an incomplete Baseline is never presented as READY.",
+        flush=True,
+    )
+    _start_background_formula_v4_preparation()
 
     import runpy
 
