@@ -205,7 +205,9 @@ class FormulaV4ReplayTests(unittest.TestCase):
                 "SHAD_RUBIKA_SESSIONS": {
                     "level_admission_sigma_limit": 3.0,
                     "level_admission_sigma_floor_log": 0.07,
-                    "selection_status": "v3_1_compatibility_guard_pending_replay",
+                    "level_winsorization_passes": 1,
+                    "level_winsor_radius_floor_log": 0.07,
+                    "selection_status": "single_pass_1h_pending_replay",
                 }
             }
         }
@@ -217,8 +219,19 @@ class FormulaV4ReplayTests(unittest.TestCase):
         )["level_profiles"]["SHAD_RUBIKA_TRAFFIC"]
         self.assertEqual(sessions["level_admission_sigma_limit"], 3.0)
         self.assertEqual(sessions["level_admission_sigma_floor_log"], 0.07)
+        self.assertEqual(sessions["level_winsorization_passes"], 1)
+        self.assertEqual(sessions["level_winsor_radius_floor_log"], 0.07)
         self.assertNotIn("level_admission_sigma_limit", traffic)
         self.assertNotIn("level_admission_sigma_floor_log", traffic)
+        self.assertNotIn("level_winsorization_passes", traffic)
+        self.assertNotIn("level_winsor_radius_floor_log", traffic)
+
+    def test_one_hour_replay_candidate_matches_sessions_profile(self):
+        exclusion, minimum = replay.candidate_level_profile(
+            1.0, current_window=6.0, current_exclusion=0.5, current_minimum=90
+        )
+        self.assertEqual(exclusion, 0.25)
+        self.assertEqual(minimum, 20)
 
     def test_profile_apply_requires_both_series_and_passing_baselines(self):
         def ready_result(baseline_status="candidate_not_activated", coverage=0.91):
