@@ -1,10 +1,9 @@
 """Restart-safe, causal Formula V4 live Shadow evaluator.
 
-The evaluator is intentionally isolated from Core's active Baseline and from
-Collector writes. It reads a causal history window from the read-only Collector
-V4 Hot/Cold SQLite snapshot, recomputes Formula V4, and persists only a small
-derived tail in its own SQLite cache. A cache miss or process restart is safe:
-Collector V4 remains the source of truth and the tail is rebuilt from it.
+The evaluator reads Collector V4 as its immutable observation source and may
+use a validated active Core Baseline as its seasonal center. It never changes
+Core pointers or Collector data. Formula outputs are persisted in a separate
+SQLite cache; a cache miss rebuilds the causal model from source history.
 """
 from __future__ import annotations
 
@@ -33,10 +32,183 @@ _DAY_MS = 86_400_000
 _WEEK_MS = 7 * _DAY_MS
 _HISTORY_MS = 100 * _DAY_MS
 _CACHE_TAIL_ROWS = 6_000
-_CACHE_MODEL_REVISION = 15
+_CACHE_MODEL_REVISION = 16
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LOCK = threading.RLock()
 _ARTIFACT_CACHE: dict[str, tuple[int, int, str, list[dict[str, Any]]]] = {}
+_CORE_BASELINE_STORE_LOCK = threading.RLock()
+_CORE_BASELINE_STORES: dict[str, tuple[Any, tuple]] = {}
+def _active_core_baseline_store(
+    project_root: Path,
+    registry: dict[str, dict[str, Any]],
+    requested_series_ids: list[str],
+) -> tuple[Any | None, tuple, dict[str, Any]]:
+    """Load only validated active Core Baseline pointers for requested series."""
+    try:
+        core_config = _read_json(project_root / "config" / "core.json")
+        baseline_config = core_config.get("baseline") or {}
+        raw_root = str(baseline_config.get("root") or "data/baseline").strip()
+        baseline_root = Path(raw_root)
+        if not baseline_root.is_absolute():
+            baseline_root = project_root / baseline_root
+        baseline_root = baseline_root.resolve()
+
+        panel_map = {
+            series_id: str(registry[series_id].get("baseline_folder") or "").strip()
+            for series_id in requested_series_ids
+            if series_id in registry
+            and str(registry[series_id].get("baseline_folder") or "").strip()
+        }
+        if not panel_map:
+            return None, (), {
+                "status": "unmapped",
+                "reason": "No requested Collector series has a Core baseline_folder mapping.",
+                "root": str(baseline_root),
+                "mapped_series": 0,
+            }
+
+        from core.baseline_store import BaselineStore
+
+        store_key = json.dumps(
+            {"root": str(baseline_root), "panel_map": panel_map},
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        with _CORE_BASELINE_STORE_LOCK:
+            cached = _CORE_BASELINE_STORES.get(store_key)
+            if cached is None:
+                store = BaselineStore(
+                    root=str(baseline_root),
+                    auto_discover=False,
+                    panel_map=panel_map,
+                )
+                store.load()
+                signature = store.active_signature()
+            else:
+                store, previous_signature = cached
+                _changed, signature = store.reload_if_active_changed(
+                    previous=previous_signature
+                )
+            _CORE_BASELINE_STORES[store_key] = (store, signature)
+
+        active_series = [
+            series_id for series_id in panel_map
+            if store.active_pointer_for_series(series_id)
+        ]
+        return store, signature, {
+            "status": "active" if active_series else "not_activated",
+            "reason": None if active_series else (
+                "No validated active.json Baseline pointer exists for the requested series."
+            ),
+            "root": str(baseline_root),
+            "mapped_series": len(panel_map),
+            "active_series": active_series,
+        }
+    except Exception as exc:
+        return None, (), {
+            "status": "unavailable",
+            "reason": f"{type(exc).__name__}: {exc}",
+            "mapped_series": 0,
+        }
+
+
+def _attach_active_core_baseline(
+    frame: pd.DataFrame,
+    series_id: str,
+    store: Any | None,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Attach validated active Core Baseline values in log1p units by Tehran slot."""
+    prepared = frame.copy()
+    row_count = len(prepared)
+    prepared["active_baseline_log1p"] = np.full(row_count, np.nan, dtype=np.float64)
+    prepared["active_baseline_sigma_log"] = np.full(row_count, np.nan, dtype=np.float64)
+    prepared["active_baseline_count"] = np.full(row_count, np.nan, dtype=np.float64)
+    prepared["active_baseline_ready"] = np.zeros(row_count, dtype=bool)
+
+    pointer = store.active_pointer_for_series(series_id) if store is not None else None
+    manifest = store.manifest_for_series(series_id) if store is not None else None
+    if store is None or not pointer:
+        return prepared, {
+            "status": "not_activated" if store is not None else "unavailable",
+            "reason": (
+                "The series has no validated active Core Baseline pointer."
+                if store is not None else "Core Baseline store could not be loaded."
+            ),
+            "baseline_id": None,
+            "matched_ready_slots": 0,
+            "model_input_rows": row_count,
+        }
+
+    from core.features import features_from_nearest_grid_timestamp_ms
+
+    ready_slots = 0
+    timestamps = pd.to_numeric(
+        prepared["baseline_slot_timestamp_ms"], errors="coerce"
+    ).to_numpy(dtype=np.float64)
+    base_values = np.full(row_count, np.nan, dtype=np.float64)
+    sigma_values = np.full(row_count, np.nan, dtype=np.float64)
+    counts = np.full(row_count, np.nan, dtype=np.float64)
+    ready_flags = np.zeros(row_count, dtype=bool)
+
+    for index, raw_timestamp in enumerate(timestamps):
+        if not np.isfinite(raw_timestamp) or raw_timestamp <= 0:
+            continue
+        try:
+            features = features_from_nearest_grid_timestamp_ms(int(raw_timestamp))
+            baseline_row = store.lookup(
+                series_id,
+                int(features["weekday_index"]),
+                int(features["slot_index"]),
+            )
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
+        if not isinstance(baseline_row, dict):
+            continue
+        if str(baseline_row.get("status") or "").strip().upper() != "READY":
+            continue
+
+        median = _finite(baseline_row.get("median"))
+        sample_count = _finite(baseline_row.get("count"))
+        if median is None or median < 0 or sample_count is None or sample_count < 1:
+            continue
+
+        spread = _finite(baseline_row.get("robust_sigma"))
+        if spread is None:
+            spread = _finite(baseline_row.get("sigma"))
+        if spread is None:
+            mad = _finite(baseline_row.get("mad"))
+            spread = 1.4826 * mad if mad is not None else 0.0
+        spread = max(0.0, float(spread))
+
+        base_values[index] = math.log1p(median)
+        sigma_values[index] = max(
+            0.0,
+            math.log1p(median + spread) - math.log1p(median),
+        )
+        counts[index] = sample_count
+        ready_flags[index] = True
+        ready_slots += 1
+
+    prepared["active_baseline_log1p"] = base_values
+    prepared["active_baseline_sigma_log"] = sigma_values
+    prepared["active_baseline_count"] = counts
+    prepared["active_baseline_ready"] = ready_flags
+    return prepared, {
+        "status": "active" if ready_slots else "active_without_ready_slots",
+        "reason": None if ready_slots else (
+            "The active pointer is valid, but no model input timestamp matched a READY baseline slot."
+        ),
+        "baseline_id": pointer.get("baseline_id"),
+        "panel_folder": pointer.get("panel_folder"),
+        "minimum_samples_ready": (
+            manifest.get("_min_samples_ready", manifest.get("min_samples_ready"))
+            if isinstance(manifest, dict) else None
+        ),
+        "matched_ready_slots": ready_slots,
+        "model_input_rows": row_count,
+        "coverage_ratio": round(ready_slots / row_count, 6) if row_count else 0.0,
+    }
+
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -146,11 +318,13 @@ def _safe_point(row: Any) -> dict[str, Any]:
     string_keys = {
         "status", "anomaly_status", "anomaly_direction",
         "calibration_source", "confidence", "data_quality_status",
+        "seasonal_base_source",
     }
     boolean_keys = {"level_winsorized", "level_rate_limited", "seasonal_reference_break"}
     integer_keys = {
         "timestamp_ms", "reference_count", "reference_week_count",
-        "level_sample_count", "last_level_update_timestamp_ms", "level_staleness_ms",
+        "active_baseline_sample_count", "level_sample_count",
+        "last_level_update_timestamp_ms", "level_staleness_ms",
         "calibration_sample_count",
         "calibration_primary_count", "calibration_secondary_count",
         "calibration_coverage_sample_count_14d",
@@ -160,6 +334,7 @@ def _safe_point(row: Any) -> dict[str, Any]:
     point_keys = (
         "timestamp_ms", "expected", "lower_50", "upper_50", "lower_80",
         "upper_80", "lower_95", "upper_95", "s95", "base", "level",
+        "level_applied", "seasonal_base_source", "active_baseline_sample_count",
         "sigma", "reference_sigma", "adaptation_scale", "level_absolute_cap_log", "residual",
         "clean_residual", "expected_log1p", "value_log1p", "forecast_error",
         "seasonal_reference_score", "calibration_q025", "calibration_q10",
@@ -736,6 +911,13 @@ def build_live_formula_v3_shadow(
             sid: {"status": "live_disabled", "reason": "Formula v3 is disabled in baseline.json.", "points": []}
             for sid in requested
         }
+    core_baseline_store, core_baseline_signature, core_baseline_store_meta = (
+        _active_core_baseline_store(
+            project_root,
+            registry,
+            sorted(str(series_id) for series_id in requested),
+        )
+    )
     cache_path = project_root / "data" / "baseline" / "formula_v3_live_cache.sqlite"
     results: dict[str, dict[str, Any]] = {}
     with _LOCK:
@@ -766,8 +948,17 @@ def build_live_formula_v3_shadow(
                 "not_operational_ready": True,
             }
             try:
+                config_signature_payload = {
+                    "formula_config": formula_cfg,
+                    "active_core_baseline_signature": core_baseline_signature,
+                }
                 config_signature = hashlib.sha256(
-                    json.dumps(formula_cfg, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+                    json.dumps(
+                        config_signature_payload,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        default=str,
+                    ).encode("utf-8")
                 ).hexdigest()
                 revision_token = read_graph_revision_token(item, project_root=project_root)
                 revision_fingerprint = None
@@ -964,8 +1155,13 @@ def build_live_formula_v3_shadow(
                     continue
                 frame["series_id"] = series_id
                 frame = frame.sort_values("baseline_slot_timestamp_ms").reset_index(drop=True)
+                frame, active_baseline_meta = _attach_active_core_baseline(
+                    frame, series_id, core_baseline_store
+                )
                 model, metadata = build_formula_v3_walk_forward(frame, config=formula_cfg)
                 diagnostics = dict(metadata.get("diagnostics") or {})
+                diagnostics["active_core_baseline"] = active_baseline_meta
+                diagnostics["active_core_baseline_store"] = core_baseline_store_meta
                 diagnostics.update({
                     "series_id": metadata.get("series_id") or series_id,
                     "algorithm_revision": metadata.get("algorithm_revision"),
