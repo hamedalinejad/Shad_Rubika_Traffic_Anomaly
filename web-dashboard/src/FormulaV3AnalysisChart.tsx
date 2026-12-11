@@ -608,6 +608,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => {
         const info = original();
         if (!info) return null;
+        if (!info.priceRange) return info;
         return {
           ...info,
           priceRange: {
@@ -628,6 +629,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => {
         const info = original();
         if (!info) return null;
+        if (!info.priceRange) return info;
         return {
           ...info,
           priceRange: {
