@@ -145,23 +145,36 @@ class FormulaV4IncrementalTests(unittest.TestCase):
     def test_sessions_v31_gate_prevents_large_recent_regime_becoming_level(self):
         complete = _observations(days=30)
         values = complete["value"].to_numpy(dtype=np.float64).copy()
-        # Simulate a recent 2x Sessions regime followed by a return to the
-        # seasonal baseline. The V3.1 3-sigma rule rejects shifted residuals
-        # from Level training; unguarded V4 can absorb the uplift.
-        shifted_start = len(values) - 6 * 30
+        # Seed the causal 84-day P99 Level cap with an earlier, temporary
+        # elevated regime, then provide enough normal history to return Level
+        # to the Seasonal Base. This reproduces the elevated historical cap
+        # observed in the operational Sessions diagnostics.
+        values[:24 * 30] *= 2.0
+
+        # A later sustained 2x Sessions regime ends only 44 minutes before the
+        # final point. Ungated V4 can absorb it into a fresh 6-hour Level;
+        # the V3.1 admission rule must keep it out of Level training.
+        shifted_start = len(values) - 18 * 30
         recovery_start = len(values) - 22
         values[shifted_start:recovery_start] *= 2.0
         complete["value"] = values
 
+        shared_profile = {
+            "level_window_hours": 6,
+            "level_exclusion_hours": 0.5,
+            "minimum_level_samples": 90,
+        }
+        ungated_config = _config()
+        ungated_config["level_profiles"] = {
+            "SHAD_RUBIKA_SESSIONS": dict(shared_profile)
+        }
         ungated_model, _ = build_formula_v3_walk_forward(
-            complete, config=_config()
+            complete, config=ungated_config
         )
         guarded_config = _config()
         guarded_config["level_profiles"] = {
             "SHAD_RUBIKA_SESSIONS": {
-                "level_window_hours": 6,
-                "level_exclusion_hours": 0.5,
-                "minimum_level_samples": 90,
+                **shared_profile,
                 "level_admission_sigma_limit": 3.0,
                 "level_admission_sigma_floor_log": 0.07,
             }
