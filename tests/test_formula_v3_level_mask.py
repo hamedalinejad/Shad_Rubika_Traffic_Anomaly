@@ -155,6 +155,41 @@ class FormulaV4LevelMaskTests(unittest.TestCase):
             float(before["level"]),
             places=12,
         )
+        # The historical Level remains visible for diagnosis, but it must not
+        # shift Expected while its current sample support is insufficient.
+        self.assertAlmostEqual(float(resumed["level_applied"]), 0.0, places=12)
+        self.assertAlmostEqual(
+            float(resumed["expected_log1p"]),
+            float(resumed["base"]),
+            places=12,
+        )
+
+    def test_active_core_baseline_is_used_as_the_seasonal_center(self):
+        values = np.full(1_200, 1_000.0, dtype=np.float64)
+        frame = build_frame(values, "SHAD_RUBIKA_SESSIONS")
+        active_base = float(np.log1p(1_250.0))
+        frame["active_baseline_log1p"] = active_base
+        frame["active_baseline_sigma_log"] = 0.08
+        frame["active_baseline_count"] = 140
+        frame["active_baseline_ready"] = True
+
+        result, metadata = build_formula_v3_walk_forward(
+            frame,
+            config=formula_config(),
+        )
+
+        np.testing.assert_allclose(
+            result["base"].to_numpy(dtype=np.float64),
+            active_base,
+            rtol=0.0,
+            atol=1e-12,
+        )
+        self.assertTrue(result["seasonal_base_source"].eq("active_core_baseline").all())
+        self.assertTrue(result["active_baseline_sample_count"].eq(140).all())
+        self.assertEqual(
+            metadata["diagnostics"]["active_core_baseline_points"],
+            len(result),
+        )
 
     def test_weighted_empirical_quantile_preserves_opposing_tails(self):
         values = np.asarray([-1.0, -0.9, 0.9, 1.0], dtype=np.float64)
