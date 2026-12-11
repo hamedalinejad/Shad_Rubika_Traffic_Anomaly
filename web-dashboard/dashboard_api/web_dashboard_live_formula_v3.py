@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import io
 import json
 import math
 import re
 import sqlite3
 import threading
 import time
-import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -38,7 +38,7 @@ _CACHE_MODEL_REVISION = 19
 _FORMULA_ALGORITHM_VERSION = 4
 _FORMULA_ALGORITHM_REVISION = "4.3.0"
 _FORMULA_ARTIFACT_SCHEMA_VERSION = 3
-_CHECKPOINT_SCHEMA_VERSION = 1
+_CHECKPOINT_SCHEMA_VERSION = 2
 _CHECKPOINT_RETENTION_MS = 100 * _DAY_MS
 _MAX_INCREMENTAL_APPEND_POINTS = 120
 _CHECKPOINT_REQUIRED_COLUMNS = frozenset({
@@ -718,15 +718,15 @@ def _read_checkpoint(
             and str(stored_revision) != str(source_revision)
         ):
             return None
-        payload = zlib.decompress(compressed)
-        records = json.loads(payload.decode("utf-8"))
+        # Checkpoints are stored as compressed-columnar Parquet in the
+        # existing BLOB column. This avoids JSON materialization of every row
+        # and preserves numeric/boolean dtypes across process restarts.
+        frame = pd.read_parquet(io.BytesIO(compressed))
         diagnostics = json.loads(diagnostics_raw or "{}")
-        frame = pd.DataFrame.from_records(records)
         expected_last_timestamp = int(last_ms)
-    except (
-        OSError, ValueError, TypeError, OverflowError, UnicodeError,
-        zlib.error, json.JSONDecodeError,
-    ):
+    except Exception:
+        # A corrupt or legacy-encoded checkpoint is a cache miss, never a
+        # reason to compromise the authoritative Collector V4 rebuild path.
         return None
     if (
         not isinstance(diagnostics, dict)
@@ -769,10 +769,13 @@ def _write_checkpoint(
         retained, series_id=series_id, last_timestamp_ms=newest
     ):
         raise ValueError("Refusing to persist an invalid Formula V4 checkpoint.")
-    raw = retained.to_json(
-        orient="records", double_precision=15, force_ascii=False
-    ).encode("utf-8")
-    compressed = zlib.compress(raw, level=6)
+    checkpoint_buffer = io.BytesIO()
+    retained.to_parquet(
+        checkpoint_buffer,
+        index=False,
+        compression="zstd",
+    )
+    compressed = checkpoint_buffer.getvalue()
     diagnostics_payload = json.dumps(
         diagnostics, ensure_ascii=False, separators=(",", ":"), default=str
     )
