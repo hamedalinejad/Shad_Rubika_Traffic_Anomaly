@@ -251,6 +251,22 @@ class FormulaV4IncrementalTests(unittest.TestCase):
         ok, _, _ = _checkpoint_prefix_is_unchanged(late_checkpoint, complete)
         self.assertFalse(ok)
 
+    def test_checkpoint_accepts_normal_sliding_history_retention(self):
+        complete = _observations(days=2)
+        checkpoint_source = complete.iloc[:-2].copy()
+        checkpoint = pd.DataFrame({
+            "timestamp_ms": checkpoint_source["baseline_slot_timestamp_ms"].to_numpy(),
+            "value_raw": checkpoint_source["value"].to_numpy(),
+        })
+        # Old rows which precede the new causal context are no longer required.
+        sliding = complete.iloc[3:].reset_index(drop=True)
+        ok, new_rows, count = _checkpoint_prefix_is_unchanged(
+            checkpoint, sliding
+        )
+        self.assertTrue(ok)
+        self.assertEqual(count, 2)
+        self.assertEqual(len(new_rows), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
