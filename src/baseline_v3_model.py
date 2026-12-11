@@ -538,7 +538,12 @@ def build_formula_v3_walk_forward(
     # configured ceiling remains in force; when history is not yet sufficient,
     # the hard ceiling is used until the rolling evidence becomes available.
     level_candidate_abs = pd.Series(
-        np.abs(level_candidate), index=utc_index
+        np.where(
+            seasonal_reference_freeze_active,
+            np.nan,
+            np.abs(level_candidate),
+        ),
+        index=utc_index,
     )
     historical_level_cap = level_candidate_abs.rolling(
         "84D", min_periods=minimum_level_samples, closed="left"
