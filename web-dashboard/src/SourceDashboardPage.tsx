@@ -801,7 +801,7 @@ function QueryAnalytics({
                 </div>
                 <section aria-label={"Formula v3 shadow analysis for " + series.label} style={{ borderTop: "1px solid var(--line)", paddingTop: 12, marginTop: 12, display: "grid", gap: 8 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <strong style={{ fontSize: 11, letterSpacing: ".06em" }}>EXPERIMENTAL MODEL · FORMULA V3</strong>
+                    <strong style={{ fontSize: 11, letterSpacing: ".06em" }}>EXPERIMENTAL MODEL · FORMULA V4</strong>
                     <span className={"query-status " + (baselineSource === "formula_v3_frozen_reference" ? "query-status-waiting" : series.formula_v3_status === "shadow_ready" ? "query-status-ready" : "query-status-waiting")}>
                       {baselineSource === "formula_v3_frozen_reference"
                         ? "FROZEN TEST · NOT OPERATIONAL"
@@ -823,7 +823,16 @@ function QueryAnalytics({
                     </span>
                   </div>
                   <FormulaV3AnalysisChart series={series} mode={baselineSource === "formula_v3_frozen_reference" ? "frozen" : "live"} />
-                  <small style={{ color: "var(--muted)", fontSize: 9 }}>Read-only comparison · model points are calculated for the selected historical window from Collector V4. Formula v3 does not change active Baseline, alerts, Core decisions or Collector behavior.</small>
+                  {series.formula_v3_historical_run_id && series.formula_v3_historical_compatibility && (
+                    <small className="query-threshold-help">
+                      STUDIO CANDIDATE · {series.formula_v3_historical_compatibility.compatible
+                        ? series.formula_v3_historical_compatibility.used_for_live_gap_fill
+                          ? `provenance matched · ${Number(series.formula_v3_historical_compatibility.gap_fill_rows || 0)} missing timestamps filled`
+                          : "provenance matched · Live points retained"
+                        : "kept separate from Live"} · {String(series.formula_v3_historical_compatibility.reason || "")}
+                    </small>
+                  )}
+                  <small style={{ color: "var(--muted)", fontSize: 9 }}>Read-only comparison · Live Formula V4 uses the validated Core Baseline or its own causal six-week reference. Studio CSV remains a separate candidate unless its source and configuration signatures match exactly.</small>
                 </section>
                 {hasThresholdInput && !hasBaselineMedian && (
                   <p className="query-threshold-notice">Threshold values are saved for this query, but no active READY Baseline median points are available to draw the lines.</p>
