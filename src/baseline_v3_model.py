@@ -100,6 +100,8 @@ def build_formula_v3_walk_forward(
         "minimum_level_samples",
         "level_admission_sigma_limit",
         "level_admission_sigma_floor_log",
+        "level_winsorization_passes",
+        "level_winsor_radius_floor_log",
         "selection_status",
         "selected_at_utc",
         "validation_score",
@@ -433,8 +435,8 @@ def build_formula_v3_walk_forward(
     )
 
     # V4's default path uses causal Winsorization without a hard ReferenceSigma
-    # rejection. Sessions opts into the V3.1-compatible two-stage 3-sigma gate:
-    # first against Seasonal Base, then against the prior Level.
+    # rejection. A series may opt into V3.1-compatible admission gates against
+    # both Seasonal Base and the causal prior Level, independently of pass count.
     prior_level = _rolling_median(
         residual_source, f"{level_window_hours:g}h"
     )
