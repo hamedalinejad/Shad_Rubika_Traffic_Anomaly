@@ -1346,7 +1346,7 @@ def build_formula_v3_walk_forward(
         "readiness_policy_version": 4,
         "reference_sigma_formula": "active READY or fully validated candidate Core Baseline log-scale spread when present; otherwise 1.4826 * MAD of up to 42 six-week references; descriptive only and not used to size bands",
         "adaptation_scale_formula": "max(1.4826 * rolling median absolute residual after local 1h median trend removal, configured per-series floor)",
-        "level_admission_policy": "per-series causal residual admission; optional base-relative and prior-Level sigma gates; current rolling sample count and fresh update required",
+        "level_admission_policy": "per-series causal residual admission and configurable 1- or 2-pass Winsorization; optional base-relative and prior-Level sigma gates; current rolling sample count and fresh update required",
         "level_winsorization_passes": level_winsorization_passes,
         "level_winsor_radius_floor_log": level_winsor_radius_floor_log,
         "level_window": f"[t-{level_window_hours + level_exclusion_hours:g}h, t-{level_exclusion_hours:g}h]",
