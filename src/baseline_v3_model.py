@@ -1390,6 +1390,13 @@ def build_formula_v3_walk_forward(
         "minimum_level_samples": minimum_level_samples,
         "readiness_policy_version": 4,
         "reference_sigma_formula": "active READY or fully validated candidate Core Baseline log-scale spread when present; otherwise 1.4826 * MAD of up to 42 six-week references; descriptive only and not used to size bands",
+        "seasonal_reference_score_formula": "abs(actual_log1p - seasonal_base_log1p) / max(reference_sigma_log, seasonal_reference_floor_log); adaptation_scale is deliberately excluded",
+        "seasonal_reference_floor_log": seasonal_reference_floor_log,
+        "seasonal_reference_freeze_policy": (
+            "A qualified Seasonal Reference break freezes Level updates and excludes samples from "
+            "Level and Calibration learning; freeze releases only after "
+            f"{seasonal_reference_freeze_release_samples} consecutive qualified non-break samples."
+        ),
         "adaptation_scale_formula": "max(1.4826 * rolling median absolute residual after local 1h median trend removal, configured per-series floor)",
         "level_admission_policy": "per-series causal residual admission and configurable 1- or 2-pass Winsorization; optional base-relative and prior-Level sigma gates; current rolling sample count and fresh update required",
         "level_winsorization_passes": level_winsorization_passes,
