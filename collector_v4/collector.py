@@ -497,8 +497,15 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
     now_ms = int(time.time() * 1000)
     started = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     mode = "initial"
-    start_ms = max(0, now_ms - int(cfg.get("initial_history_days", 100)) * 86400000)
+    initial_days = max(1, int(cfg.get("initial_history_days", 100)))
+    chunk_days = max(1, int(cfg.get("chunk_days", 5)))
+    start_ms = max(0, now_ms - initial_days * 86400000)
     try:
+        # Refresh the inexpensive SQL-side storage estimate before trusting any
+        # previous metadata success marker. A deleted/re-created SQLite store can
+        # otherwise inherit initial_collection.status="success".
+        stored_coverage = store.refresh_metadata()
+        first = store.first_timestamp()
         last = store.latest_timestamp()
         metadata = json.loads(store.metadata_path.read_text(encoding="utf-8"))
         initial = metadata.get("initial_collection") or {}
@@ -507,73 +514,122 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
         has_initial_bounds = (
             initial.get("requested_from_ms") is not None
             and initial.get("requested_to_ms") is not None
+            and int(initial.get("requested_to_ms") or 0) > int(initial.get("requested_from_ms") or 0)
         )
         initial_in_progress = (
             initial_status in {"initial_backfill", "partial_history", "partial"}
             or (initial_status == "error" and has_initial_bounds)
         )
         has_chunk_history = store.has_chunk_history()
-        if initial_in_progress or (has_chunk_history and not initial_complete and last is None):
+
+        interval_seconds = max(
+            1,
+            int(
+                graph.get(
+                    "collection_interval_seconds",
+                    cfg.get("collection_interval_seconds", 120),
+                )
+                or 120
+            ),
+        )
+        interval_ms = interval_seconds * 1000
+        max_source_lag_ms = max(
+            interval_ms * 3,
+            int(cfg.get("max_source_lag_seconds", 1800)) * 1000,
+        )
+        minimum_storage_coverage = float(
+            cfg.get("minimum_initial_history_coverage_ratio", 0.98)
+        )
+        if not math.isfinite(minimum_storage_coverage) or not 0.0 < minimum_storage_coverage <= 1.0:
+            raise ValueError(
+                "minimum_initial_history_coverage_ratio must be between 0 and 1."
+            )
+
+        initial_window_healthy = False
+        if initial_complete and has_initial_bounds:
+            requested_from = int(initial["requested_from_ms"])
+            requested_to = int(initial["requested_to_ms"])
+            first_is_present = first is not None and int(first) <= requested_from + max(interval_ms * 3, 300_000)
+            last_is_present = last is not None and int(last) >= requested_to - max_source_lag_ms
+            ratio = float(stored_coverage.get("coverage_ratio") or 0.0)
+            initial_window_healthy = (
+                first_is_present
+                and last_is_present
+                and ratio >= minimum_storage_coverage
+            )
+
+        if initial_in_progress:
             mode = "recovery"
-        elif last is not None or initial_complete:
+        elif initial_complete and not initial_window_healthy:
+            # A success marker is historical metadata, not proof that the
+            # current Hot/Cold stores still contain the imported history.
+            if not has_initial_bounds:
+                mode = "initial"
+            elif last is None and not has_chunk_history:
+                mode = "initial"
+            else:
+                mode = "recovery"
+        elif last is not None:
             mode = "incremental"
         else:
+            # Empty or recreated stores always receive the configured initial
+            # history window; never substitute the short incremental overlap.
             mode = "initial"
 
-        if last is None and mode == "initial":
-            start_ms = max(0, now_ms - int(cfg.get("initial_history_days", 100)) * 86400000)
-        elif last is None:
-            # A fully successful but empty initial history must not cause the
-            # Collector to re-request 100 days on every two-minute cycle.
-            start_ms = max(0, now_ms - max(60, int(cfg.get("incremental_overlap_seconds", 900))) * 1000)
-        else:
-            # Small overlap catches delayed writes and boundary jitter without
-            # downloading two days of already stored observations every cycle.
-            overlap_seconds = max(60, int(
-                graph.get("incremental_overlap_seconds", cfg.get("incremental_overlap_seconds", 900))
-            ))
-            start_ms = max(0, last - overlap_seconds * 1000)
-
         if mode == "initial":
+            start_ms = max(0, now_ms - initial_days * 86400000)
             store.mark_initial_collection_started(
-                start_ms, now_ms, chunk_days=int(cfg.get("chunk_days", 5))
+                start_ms, now_ms, chunk_days=chunk_days
             )
-        current_ranges = _chunk_ranges(
-            start_ms, now_ms, int(cfg.get("chunk_days", 5))
-        )
-        # Reconstruct any chunk ledger rows missing because the process was
-        # interrupted while recording the original range list. Existing success
-        # and failure rows are preserved; only absent ranges are inserted.
-        initial = metadata.get("initial_collection") or {}
-        initial_start = initial.get("requested_from_ms")
-        initial_end = initial.get("requested_to_ms")
-        initial_chunk_days = initial.get("chunk_days")
-        if (
-            mode == "recovery"
-            and initial_in_progress
-            and initial_start is not None
-            and initial_end is not None
-            and initial_chunk_days is not None
-            and int(initial_end) > int(initial_start)
-        ):
+        elif last is None:
+            start_ms = max(
+                0,
+                now_ms - max(60, int(cfg.get("incremental_overlap_seconds", 900))) * 1000,
+            )
+        else:
+            overlap_seconds = max(
+                60,
+                int(graph.get("incremental_overlap_seconds", cfg.get("incremental_overlap_seconds", 900))),
+            )
+            start_ms = max(0, int(last) - overlap_seconds * 1000)
+
+        current_ranges = _chunk_ranges(start_ms, now_ms, chunk_days)
+        historical_ranges: set[tuple[int, int]] = set()
+
+        if mode == "recovery" and has_initial_bounds:
+            initial_start = int(initial["requested_from_ms"])
+            initial_end = int(initial["requested_to_ms"])
+            initial_chunk_days = max(
+                1, int(initial.get("chunk_days") or chunk_days)
+            )
             expected_initial_ranges = _chunk_ranges(
-                int(initial_start), int(initial_end), int(initial_chunk_days)
+                initial_start, initial_end, initial_chunk_days
             )
-            repaired_rows = store.ensure_initial_backfill_chunks(expected_initial_ranges)
-            if repaired_rows:
-                print(
-                    f"{graph['graph_id']}: reconstructed {repaired_rows} missing initial-backfill ledger range(s)"
+
+            # Rebuild the recovery ledger from the actual Hot/Cold rows when a
+            # formerly completed history has lost data. This repairs successful
+            # ledger rows that no longer describe the contents of SQLite.
+            if initial_complete or float(stored_coverage.get("coverage_ratio") or 0.0) < minimum_storage_coverage:
+                if initial_complete:
+                    store.mark_initial_collection_incomplete(
+                        "Stored Hot/Cold coverage or original history bounds no longer match the completed initial collection."
+                    )
+                incomplete_ranges = store.reconcile_initial_chunk_coverage(
+                    expected_initial_ranges,
+                    interval_seconds=interval_seconds,
                 )
-            has_chunk_history = store.has_chunk_history()
-        recovery_limit = max(1, min(100, int(cfg.get("max_recovery_chunks_per_cycle", 2))))
-        recovery_records = store.pending_chunk_records(limit=recovery_limit)
-        recovery_ranges = [(start, end) for start, end, _historical in recovery_records]
-        ranges = list(dict.fromkeys(recovery_ranges + current_ranges))
-        historical_ranges = {
-            (start, end) for start, end, historical in recovery_records if historical
-        }
-        if mode == "initial":
-            historical_ranges.update(current_ranges)
+                if incomplete_ranges:
+                    print(
+                        f"{graph['graph_id']}: stored-history audit re-queued "
+                        f"{len(incomplete_ranges)} incomplete historical chunk(s)"
+                    )
+                    historical_ranges.update(incomplete_ranges)
+            elif initial_in_progress:
+                repaired_rows = store.ensure_initial_backfill_chunks(expected_initial_ranges)
+                if repaired_rows:
+                    print(
+                        f"{graph['graph_id']}: reconstructed {repaired_rows} missing initial-backfill ledger range(s)"
+                    )
         # Preflight local query/configuration and credentials only after the
         # initial-backfill bounds are durable. These failures are permanent until
         # an operator corrects configuration, so block the affected ranges rather
