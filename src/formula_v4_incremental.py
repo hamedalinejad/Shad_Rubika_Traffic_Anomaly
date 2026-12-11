@@ -459,7 +459,6 @@ def append_formula_v4_points(
                 )
                 if not seasonal_reference_freeze_active:
                     seasonal_reference_freeze_release_count = 0
-                else:
             else:
                 # Don't let a brief sub-threshold dip end a sustained event.
                 seasonal_reference_freeze_active = True
