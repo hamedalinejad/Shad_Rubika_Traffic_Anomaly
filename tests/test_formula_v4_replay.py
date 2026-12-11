@@ -199,6 +199,74 @@ class FormulaV4ReplayTests(unittest.TestCase):
         sparse = replay.calculate_metrics(frame.iloc[:20].copy())
         self.assertEqual(sparse["coverage_95_2h_windows"], 0)
 
+    def test_profile_apply_requires_both_series_and_passing_baselines(self):
+        def ready_result(baseline_status="candidate_not_activated", coverage=0.91):
+            return {
+                "status": "REPLAY_COMPLETED",
+                "active_core_baseline": {
+                    "status": baseline_status,
+                    "coverage_ratio": coverage,
+                },
+                "best_selection_candidate": 1.0,
+                "replay_acceptance": {"passed": True},
+                "selected_profile": {
+                    "level_window_hours": 1.0,
+                    "level_exclusion_hours": 0.25,
+                    "minimum_level_samples": 20,
+                },
+            }
+
+        required = [
+            "SHAD_RUBIKA_SESSIONS",
+            "SHAD_RUBIKA_TRAFFIC",
+        ]
+        report = {
+            series_id: ready_result()
+            for series_id in required
+        }
+        failures = replay.validate_profile_apply_readiness(
+            required, set(required), report
+        )
+        self.assertEqual(failures, [])
+
+        failures = replay.validate_profile_apply_readiness(
+            ["SHAD_RUBIKA_SESSIONS"],
+            set(required),
+            report,
+        )
+        self.assertTrue(any("missing: SHAD_RUBIKA_TRAFFIC" in item for item in failures))
+
+    def test_profile_apply_fails_closed_on_missing_baseline_coverage_or_replay(self):
+        required = [
+            "SHAD_RUBIKA_SESSIONS",
+            "SHAD_RUBIKA_TRAFFIC",
+        ]
+        def ready_result():
+            return {
+                "status": "REPLAY_COMPLETED",
+                "active_core_baseline": {
+                    "status": "not_activated",
+                    "coverage_ratio": 0.32,
+                },
+                "best_selection_candidate": None,
+                "replay_acceptance": {"passed": False},
+                "selected_profile": {
+                    "level_window_hours": 1.0,
+                    "level_exclusion_hours": 0.25,
+                    "minimum_level_samples": 20,
+                },
+            }
+        report = {series_id: ready_result() for series_id in required}
+        failures = replay.validate_profile_apply_readiness(
+            required, set(required), report
+        )
+        self.assertEqual(len(failures), 8)
+        self.assertTrue(any("no validated active or unactivated Core Baseline" in item for item in failures))
+        self.assertTrue(any("coverage must be at least 80%" in item for item in failures))
+        self.assertTrue(any("guardrails did not pass" in item for item in failures))
+        self.assertTrue(any("no candidate had sufficient READY coverage" in item for item in failures))
+
+
     def test_counterfactual_does_not_attribute_natural_post_event_warning(self):
         start = 1_700_000_000_000
         timestamps = start + np.arange(6, dtype=np.int64) * 120_000
