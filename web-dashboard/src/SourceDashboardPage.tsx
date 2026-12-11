@@ -1251,6 +1251,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
     if (dashboardType !== "shad-rubika") return;
     if (refreshInFlight.current || liveTailRefreshInFlight.current || formulaPollInFlight.current) return;
 
+    const requestVersion = requestSequence.current;
     formulaPollInFlight.current = true;
     try {
       const calculationId = activeFormulaCalculationId.current;
@@ -1258,7 +1259,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
         const activeTimestamps = activeFormulaTimestamps.current;
         const seriesIds = Object.keys(activeTimestamps);
         const status = await fetchFormulaV3ShadowCurvesStatus(seriesIds, calculationId);
-        if (!componentMounted.current) return;
+        if (!componentMounted.current || requestVersion !== requestSequence.current) return;
 
         if (String(status.calculation_status || "") === "shadow_processing") return;
         if (String(status.calculation_status || "") === "completed") {
@@ -1330,6 +1331,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
             const batchEntries = entries.slice(start, start + 250);
             const batch = Object.fromEntries(batchEntries);
             const response = await fetchFormulaV3ShadowCurves(batch);
+            if (!componentMounted.current || requestVersion !== requestSequence.current) return;
             Object.assign(combined, response?.items || {});
             if (response?.calculation_id && String(response.calculation_status || "") === "shadow_processing") {
               activeFormulaCalculationId.current = String(response.calculation_id);
