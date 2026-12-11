@@ -73,7 +73,8 @@ def _profile_config(config: dict[str, Any], series_id: str) -> dict[str, Any]:
             if key in {
                 "level_window_hours", "level_exclusion_hours",
                 "minimum_level_samples", "level_admission_sigma_limit",
-                "level_admission_sigma_floor_log",
+                "level_admission_sigma_floor_log", "level_winsorization_passes",
+                "level_winsor_radius_floor_log",
             }
         })
     return cfg
@@ -111,6 +112,14 @@ def append_formula_v4_points(
     level_admission_sigma_floor_log = float(
         cfg.get("level_admission_sigma_floor_log", 0.07)
     )
+    level_winsorization_passes = int(cfg.get("level_winsorization_passes", 2))
+    level_winsor_radius_floor_log = float(
+        cfg.get("level_winsor_radius_floor_log", adaptation_scale_floor)
+    )
+    if level_winsorization_passes not in {1, 2}:
+        raise ValueError("Formula V4 level_winsorization_passes must be 1 or 2.")
+    if not np.isfinite(level_winsor_radius_floor_log) or level_winsor_radius_floor_log <= 0:
+        raise ValueError("Formula V4 level_winsor_radius_floor_log must be finite and positive.")
     calibration_primary_days = float(cfg.get("calibration_primary_days", 56))
     calibration_fallback_days = float(cfg.get("calibration_fallback_days", 14))
     calibration_min_primary_samples = int(cfg.get("calibration_min_primary_samples", 4))
@@ -308,7 +317,7 @@ def append_formula_v4_points(
             if detrended_values.size >= 15 else adaptation_scale_floor
         )
         adaptation_scale = max(adaptation_scale_floor, adaptation_scale)
-        winsor_radius = max(adaptation_scale_floor, winsor_clip_scale * adaptation_scale)
+        winsor_radius = max(level_winsor_radius_floor_log, winsor_clip_scale * adaptation_scale)
 
         prior_history_mask = (
             history.get("has_reference", pd.Series(False, index=history.index)).map(_bool)
@@ -344,19 +353,25 @@ def append_formula_v4_points(
             float(np.clip(residual, prior_level - winsor_radius, prior_level + winsor_radius))
             if level_center_compatible else float("nan")
         )
-        preliminary_history = _window(
-            history, timestamp,
-            -level_window_ms - exclusion_ms, -exclusion_ms,
-        )
-        preliminary_level = _median_field(preliminary_history, "first_winsorized")
-        clean_residual = (
-            float(np.clip(
-                residual,
-                preliminary_level - winsor_radius,
-                preliminary_level + winsor_radius,
-            ))
-            if level_center_compatible and np.isfinite(preliminary_level) else float("nan")
-        )
+        if level_winsorization_passes == 1:
+            # Match the full rebuild path: one clip around Prior Level, then
+            # the final rolling Level median. Do not add an intermediate median.
+            preliminary_level = float("nan")
+            clean_residual = first_winsorized
+        else:
+            preliminary_history = _window(
+                history, timestamp,
+                -level_window_ms - exclusion_ms, -exclusion_ms,
+            )
+            preliminary_level = _median_field(preliminary_history, "first_winsorized")
+            clean_residual = (
+                float(np.clip(
+                    residual,
+                    preliminary_level - winsor_radius,
+                    preliminary_level + winsor_radius,
+                ))
+                if level_center_compatible and np.isfinite(preliminary_level) else float("nan")
+            )
         level_history = _window(
             history, timestamp,
             -level_window_ms - exclusion_ms, -exclusion_ms,
