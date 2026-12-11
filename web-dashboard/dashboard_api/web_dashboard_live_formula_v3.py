@@ -15,6 +15,7 @@ import re
 import sqlite3
 import threading
 import time
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ import numpy as np
 import pandas as pd
 
 from src.baseline_v3_model import build_formula_v3_walk_forward
+from src.formula_v4_incremental import append_formula_v4_points
 
 _GRID_MS = 120_000
 _GRID_PHASE_MS = 60_000
@@ -32,7 +34,9 @@ _DAY_MS = 86_400_000
 _WEEK_MS = 7 * _DAY_MS
 _HISTORY_MS = 100 * _DAY_MS
 _CACHE_TAIL_ROWS = 6_000
-_CACHE_MODEL_REVISION = 16
+_CACHE_MODEL_REVISION = 17
+_CHECKPOINT_SCHEMA_VERSION = 1
+_CHECKPOINT_RETENTION_MS = 100 * _DAY_MS
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LOCK = threading.RLock()
 _ARTIFACT_CACHE: dict[str, tuple[int, int, str, list[dict[str, Any]]]] = {}
@@ -569,11 +573,230 @@ def _cache_connection(path: Path) -> sqlite3.Connection:
             diagnostics_json TEXT NOT NULL DEFAULT '{}'
         )
     """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS formula_v4_live_checkpoint (
+            series_id TEXT PRIMARY KEY,
+            schema_version INTEGER NOT NULL,
+            model_revision INTEGER NOT NULL,
+            config_signature TEXT NOT NULL,
+            source_revision TEXT NOT NULL,
+            last_timestamp_ms INTEGER NOT NULL,
+            history_zlib BLOB NOT NULL,
+            diagnostics_json TEXT NOT NULL DEFAULT '{}',
+            updated_at_utc TEXT NOT NULL
+        )
+    """)
     # Restart-safe migration for cache databases created by earlier V3 builds.
     columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(formula_v3_live_cache)")}
     if "diagnostics_json" not in columns:
         conn.execute("ALTER TABLE formula_v3_live_cache ADD COLUMN diagnostics_json TEXT NOT NULL DEFAULT '{}'")
     return conn
+
+
+def _revision_token_from_audit(graph: dict[str, Any], audit: dict[str, Any]) -> str | None:
+    revisions = audit.get("db_revisions")
+    if not isinstance(revisions, dict) or not revisions or any(
+        value is None for value in revisions.values()
+    ):
+        return None
+    identity = {
+        "graph_id": graph.get("graph_id"),
+        "series_id": graph.get("series_id"),
+        "revisions": revisions,
+    }
+    return hashlib.sha256(
+        json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _read_checkpoint(
+    cache_path: Path,
+    series_id: str,
+    config_signature: str,
+    source_revision: str | None = None,
+) -> tuple[pd.DataFrame, dict[str, Any]] | None:
+    if not cache_path.is_file():
+        return None
+    with _cache_connection(cache_path) as conn:
+        row = conn.execute(
+            """
+            SELECT schema_version, model_revision, config_signature,
+                   source_revision, last_timestamp_ms, history_zlib,
+                   diagnostics_json
+            FROM formula_v4_live_checkpoint
+            WHERE series_id = ?
+            """,
+            (series_id,),
+        ).fetchone()
+    if not row:
+        return None
+    schema_version, model_revision, stored_config, stored_revision, last_ms, compressed, diagnostics_raw = row
+    if (
+        int(schema_version) != _CHECKPOINT_SCHEMA_VERSION
+        or int(model_revision) != _CACHE_MODEL_REVISION
+        or str(stored_config) != config_signature
+    ):
+        return None
+    if source_revision is not None and str(stored_revision) != str(source_revision):
+        return None
+    try:
+        payload = zlib.decompress(compressed)
+        records = json.loads(payload.decode("utf-8"))
+        diagnostics = json.loads(diagnostics_raw or "{}")
+        frame = pd.DataFrame.from_records(records)
+    except (OSError, ValueError, TypeError, zlib.error, json.JSONDecodeError):
+        return None
+    if frame.empty or not isinstance(diagnostics, dict):
+        return None
+    if int(pd.to_numeric(frame["timestamp_ms"], errors="coerce").iloc[-1]) != int(last_ms):
+        return None
+    return frame, diagnostics
+
+
+def _write_checkpoint(
+    cache_path: Path,
+    series_id: str,
+    config_signature: str,
+    source_revision: str,
+    frame: pd.DataFrame,
+    diagnostics: dict[str, Any],
+) -> None:
+    if frame is None or frame.empty:
+        return
+    newest = int(pd.to_numeric(frame["timestamp_ms"], errors="coerce").iloc[-1])
+    retained = frame.loc[
+        pd.to_numeric(frame["timestamp_ms"], errors="coerce")
+        >= newest - _CHECKPOINT_RETENTION_MS
+    ].reset_index(drop=True)
+    raw = retained.to_json(
+        orient="records", double_precision=15, force_ascii=False
+    ).encode("utf-8")
+    compressed = zlib.compress(raw, level=6)
+    diagnostics_payload = json.dumps(
+        diagnostics, ensure_ascii=False, separators=(",", ":"), default=str
+    )
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    with _cache_connection(cache_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO formula_v4_live_checkpoint(
+                series_id, schema_version, model_revision, config_signature,
+                source_revision, last_timestamp_ms, history_zlib,
+                diagnostics_json, updated_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(series_id) DO UPDATE SET
+                schema_version=excluded.schema_version,
+                model_revision=excluded.model_revision,
+                config_signature=excluded.config_signature,
+                source_revision=excluded.source_revision,
+                last_timestamp_ms=excluded.last_timestamp_ms,
+                history_zlib=excluded.history_zlib,
+                diagnostics_json=excluded.diagnostics_json,
+                updated_at_utc=excluded.updated_at_utc
+            """,
+            (
+                series_id, _CHECKPOINT_SCHEMA_VERSION, _CACHE_MODEL_REVISION,
+                config_signature, source_revision, newest, compressed,
+                diagnostics_payload, now,
+            ),
+        )
+
+
+def _checkpoint_prefix_is_unchanged(
+    checkpoint: pd.DataFrame,
+    current_frame: pd.DataFrame,
+) -> tuple[bool, pd.DataFrame, int]:
+    """Verify append-only source history and return genuinely new input rows.
+
+    A changed or deleted old canonical observation rejects incremental reuse.
+    """
+    if checkpoint.empty or current_frame.empty:
+        return False, pd.DataFrame(), 0
+    old = checkpoint[["timestamp_ms", "value_raw"]].copy()
+    old["timestamp_ms"] = pd.to_numeric(old["timestamp_ms"], errors="coerce").astype("Int64")
+    old["value_raw"] = pd.to_numeric(old["value_raw"], errors="coerce")
+    current = current_frame[["baseline_slot_timestamp_ms", "value"]].copy()
+    current.columns = ["timestamp_ms", "value_raw"]
+    current["timestamp_ms"] = pd.to_numeric(current["timestamp_ms"], errors="coerce").astype("Int64")
+    current["value_raw"] = pd.to_numeric(current["value_raw"], errors="coerce")
+    old = old.dropna(subset=["timestamp_ms", "value_raw"])
+    current = current.dropna(subset=["timestamp_ms", "value_raw"])
+    if old.empty or current.empty:
+        return False, pd.DataFrame(), 0
+
+    current_first = int(current["timestamp_ms"].iloc[0])
+    current_last = int(current["timestamp_ms"].iloc[-1])
+    old_last = int(old["timestamp_ms"].iloc[-1])
+    if current_first > old_last:
+        return False, pd.DataFrame(), 0
+
+    old_overlap = old.loc[
+        (old["timestamp_ms"] >= current_first)
+        & (old["timestamp_ms"] <= current_last)
+    ]
+    current_map = {
+        int(ts): float(value)
+        for ts, value in zip(current["timestamp_ms"], current["value_raw"])
+    }
+    old_map = {
+        int(ts): float(value)
+        for ts, value in zip(old_overlap["timestamp_ms"], old_overlap["value_raw"])
+    }
+    for timestamp, old_value in old_map.items():
+        new_value = current_map.get(timestamp)
+        if new_value is None or not math.isclose(
+            old_value, new_value, rel_tol=1e-12, abs_tol=1e-12
+        ):
+            return False, pd.DataFrame(), 0
+
+    old_timestamps = set(int(value) for value in old["timestamp_ms"])
+    late_rows = [
+        int(ts) for ts in current["timestamp_ms"]
+        if int(ts) <= old_last and int(ts) not in old_timestamps
+    ]
+    if late_rows:
+        return False, pd.DataFrame(), 0
+
+    new_rows = current_frame.loc[
+        pd.to_numeric(current_frame["baseline_slot_timestamp_ms"], errors="coerce") > old_last
+    ].copy()
+    return True, new_rows.reset_index(drop=True), len(new_rows)
+
+
+def _checkpoint_points(
+    checkpoint: pd.DataFrame,
+    requested: list[int],
+) -> list[dict[str, Any]] | None:
+    if checkpoint is None or checkpoint.empty:
+        return None
+    indexed = {
+        int(row["timestamp_ms"]): row
+        for row in checkpoint.to_dict(orient="records")
+    }
+    points: list[dict[str, Any]] = []
+    for timestamp in requested:
+        slot = _slot(timestamp)
+        row = indexed.get(slot)
+        if row is None:
+            return None
+        point = _safe_point(row)
+        point["timestamp_ms"] = int(timestamp)
+        point["baseline_slot_timestamp_ms"] = slot
+        points.append(point)
+    return points
+
+
+def _checkpoint_cache_tail(checkpoint: pd.DataFrame) -> list[dict[str, Any]]:
+    if checkpoint is None or checkpoint.empty:
+        return []
+    points = []
+    for row in checkpoint.tail(_CACHE_TAIL_ROWS).to_dict(orient="records"):
+        point = _safe_point(row)
+        point["timestamp_ms"] = int(row["timestamp_ms"])
+        point["baseline_slot_timestamp_ms"] = int(row["timestamp_ms"])
+        points.append(point)
+    return points
+
 
 def _bus_rows(
     conn: sqlite3.Connection,
