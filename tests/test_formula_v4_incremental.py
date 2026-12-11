@@ -210,11 +210,13 @@ class FormulaV4IncrementalTests(unittest.TestCase):
         config = _config()
         config["level_profiles"] = {
             "SHAD_RUBIKA_SESSIONS": {
-                "level_window_hours": 6,
-                "level_exclusion_hours": 0.5,
-                "minimum_level_samples": 90,
+                "level_window_hours": 1,
+                "level_exclusion_hours": 0.25,
+                "minimum_level_samples": 20,
                 "level_admission_sigma_limit": 3.0,
                 "level_admission_sigma_floor_log": 0.07,
+                "level_winsorization_passes": 1,
+                "level_winsor_radius_floor_log": 0.07,
             }
         }
         split = len(complete) - 6
@@ -252,6 +254,49 @@ class FormulaV4IncrementalTests(unittest.TestCase):
                     equal_nan=True,
                 )
         self.assertEqual(actual["status"].astype(str).tolist(), expected["status"].astype(str).tolist())
+
+
+    def test_sessions_single_winsor_pass_and_traffic_two_pass_default(self):
+        sessions_frame = _observations(days=30)
+        sessions_config = _config()
+        sessions_config["level_profiles"] = {
+            "SHAD_RUBIKA_SESSIONS": {
+                "level_window_hours": 1,
+                "level_exclusion_hours": 0.25,
+                "minimum_level_samples": 20,
+                "level_admission_sigma_limit": 3.0,
+                "level_admission_sigma_floor_log": 0.07,
+                "level_winsorization_passes": 1,
+                "level_winsor_radius_floor_log": 0.07,
+            }
+        }
+        sessions_model, sessions_meta = build_formula_v3_walk_forward(
+            sessions_frame, config=sessions_config
+        )
+        sessions_params = sessions_meta["diagnostics"]["effective_level_parameters"]
+        self.assertEqual(sessions_params["window_hours"], 1.0)
+        self.assertEqual(sessions_params["exclusion_hours"], 0.25)
+        self.assertEqual(sessions_params["minimum_samples"], 20)
+        self.assertEqual(sessions_params["winsorization_passes"], 1)
+        self.assertEqual(sessions_params["winsor_radius_floor_log"], 0.07)
+        self.assertTrue(sessions_model["preliminary_level"].isna().all())
+        np.testing.assert_allclose(
+            sessions_model["clean_residual"].to_numpy(dtype=float),
+            sessions_model["first_winsorized"].to_numpy(dtype=float),
+            rtol=0.0,
+            atol=0.0,
+            equal_nan=True,
+        )
+
+        traffic_frame = sessions_frame.copy()
+        traffic_frame["series_id"] = "SHAD_RUBIKA_TRAFFIC"
+        traffic_model, traffic_meta = build_formula_v3_walk_forward(
+            traffic_frame, config=_config()
+        )
+        traffic_params = traffic_meta["diagnostics"]["effective_level_parameters"]
+        self.assertEqual(traffic_params["winsorization_passes"], 2)
+        self.assertEqual(traffic_params["winsor_radius_floor_log"], 0.01)
+        self.assertTrue(traffic_model["preliminary_level"].notna().any())
 
     def test_valid_unactivated_baseline_is_attached_as_preview_not_core_activation(self):
         series_id = "SHAD_RUBIKA_SESSIONS"
