@@ -761,7 +761,11 @@ def append_formula_v4_points(
             "band_efficiency_score": band_efficiency_score,
             "model_stability_score": model_stability_score,
             "level_rate_limited_fraction_24h": level_rate_limited_fraction_24h,
-            "benchmark_last_week": last_week if np.isfinite(last_week) else None,
+            "benchmark_last_week": (
+                float(last_week)
+                if last_week is not None and np.isfinite(last_week)
+                else None
+            ),
             "seasonal_base_source": base_source,
             "status": status,
         })
