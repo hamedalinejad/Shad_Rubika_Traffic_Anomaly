@@ -379,7 +379,7 @@ def append_formula_v4_points(
 
         local_time = pd.to_datetime(timestamp, unit="ms", utc=True).tz_convert("Asia/Tehran")
         half_hour = (int(local_time.hour) * 60 + int(local_time.minute)) // 30
-        primary_bucket = int(local_time.dayofweek) * 48 + half_hour
+        primary_bucket = int(local_time.day_of_week) * 48 + half_hour
         secondary_bucket = half_hour
         eligible_errors = history.loc[
             history.get("calibration_inlier", pd.Series(False, index=history.index)).map(_bool)
@@ -395,7 +395,7 @@ def append_formula_v4_points(
             history_local.hour.to_numpy(dtype=np.int16) * 60
             + history_local.minute.to_numpy(dtype=np.int16)
         ) // 30
-        history_primary = history_local.dayofweek.to_numpy(dtype=np.int16) * 48 + history_half_hour
+        history_primary = history_local.day_of_week.to_numpy(dtype=np.int16) * 48 + history_half_hour
         errors = pd.to_numeric(
             eligible_errors["forecast_error"], errors="coerce"
         ).to_numpy(dtype=np.float64)
@@ -763,6 +763,7 @@ def append_formula_v4_points(
             "level_rate_limited_fraction_24h": level_rate_limited_fraction_24h,
             "benchmark_last_week": last_week if np.isfinite(last_week) else None,
             "seasonal_base_source": base_source,
+            "status": status,
         })
         history = pd.concat([history, pd.DataFrame([output[-1]])], ignore_index=True)
 
