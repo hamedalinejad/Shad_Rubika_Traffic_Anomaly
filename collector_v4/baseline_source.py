@@ -150,6 +150,12 @@ def read_graph_points(
     conflicts: set[int] = set()
     duplicate_hot_cold = 0
     cross_store_mismatch = 0
+    collection_health: dict[str, Any] = {
+        "collection_ledger_available": False,
+        "unresolved_chunk_count": None,
+        "chunk_status_counts": {},
+        "initial_collection_status": "not_started",
+    }
 
     with store.data_snapshot_lock(wait_seconds=60):
         connections: list[sqlite3.Connection] = []
@@ -235,6 +241,57 @@ def read_graph_points(
                     else:
                         bound_params = []
                     conflicts.update(int(row[0]) for row in conn.execute(conflict_query, bound_params))
+
+            # Keep collection-control metadata beside the data snapshot so
+            # Baseline preparation can reject a nominally complete but damaged
+            # history without confusing it with Formula READY coverage.
+            try:
+                metadata = json.loads(store.metadata_path.read_text(encoding="utf-8"))
+                initial_meta = metadata.get("initial_collection") if isinstance(metadata, dict) else {}
+                collection_health["initial_collection_status"] = str(
+                    (initial_meta or {}).get("status") or "not_started"
+                ).casefold()
+                collection_health["initial_requested_from_ms"] = (initial_meta or {}).get("requested_from_ms")
+                collection_health["initial_requested_to_ms"] = (initial_meta or {}).get("requested_to_ms")
+                collection_health["last_collection_status"] = str(
+                    metadata.get("last_collection_status") or "unknown"
+                ).casefold()
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                collection_health["metadata_available"] = False
+            else:
+                collection_health["metadata_available"] = True
+
+            if connections:
+                hot_conn = connections[0]
+                has_chunk_ledger = hot_conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='collection_chunks'"
+                ).fetchone() is not None
+                if has_chunk_ledger:
+                    ledger_clauses: list[str] = []
+                    ledger_params: list[int] = []
+                    if lower_ms is not None:
+                        ledger_clauses.append("end_ms > ?")
+                        ledger_params.append(int(lower_ms))
+                    if upper_ms is not None:
+                        ledger_clauses.append("start_ms < ?")
+                        ledger_params.append(int(upper_ms))
+                    ledger_where = (
+                        " WHERE " + " AND ".join(ledger_clauses)
+                        if ledger_clauses else ""
+                    )
+                    status_rows = hot_conn.execute(
+                        "SELECT status,COUNT(*) FROM collection_chunks"
+                        + ledger_where + " GROUP BY status",
+                        ledger_params,
+                    ).fetchall()
+                    collection_health["collection_ledger_available"] = True
+                    collection_health["chunk_status_counts"] = {
+                        str(row[0]).casefold(): int(row[1]) for row in status_rows
+                    }
+                    collection_health["unresolved_chunk_count"] = sum(
+                        int(row[1]) for row in status_rows
+                        if str(row[0]).casefold() != "success"
+                    )
         finally:
             for conn in connections:
                 try:
@@ -366,6 +423,7 @@ def read_graph_points(
         "rows_included": len(accepted),
         "rows_included_by_quality": dict(sorted(included_quality.items())),
         "rows_excluded_by_reason": dict(sorted(excluded.items())),
+        "collection_health": collection_health,
         "source_timestamp_min_ms": first_ts,
         "source_timestamp_max_ms": last_ts,
         "mapped_slot_min_ms": first_slot,
