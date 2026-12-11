@@ -430,8 +430,18 @@ def read_graph_points(
     requested_first_slot: int | None = None
     requested_last_slot: int | None = None
     if lower_ms is not None and upper_ms is not None and int(upper_ms) >= int(lower_ms):
-        requested_first_slot, _ = _slot(int(lower_ms))
-        requested_last_slot, _ = _slot(int(upper_ms))
+        # Coverage is measured against canonical model slots that actually
+        # fall inside the requested interval. Nearest-slot mapping is only for
+        # observations; it must not pull a slot from before/after the window
+        # into the expected denominator.
+        requested_lower = int(lower_ms) - GRID_PHASE_MS
+        lower_quotient, lower_remainder = divmod(requested_lower, GRID_MS)
+        if lower_remainder:
+            lower_quotient += 1
+        requested_first_slot = lower_quotient * GRID_MS + GRID_PHASE_MS
+        requested_upper = int(upper_ms) - GRID_PHASE_MS
+        upper_quotient, _upper_remainder = divmod(requested_upper, GRID_MS)
+        requested_last_slot = upper_quotient * GRID_MS + GRID_PHASE_MS
         if requested_last_slot >= requested_first_slot:
             requested_window_expected_slots = (
                 (requested_last_slot - requested_first_slot) // GRID_MS
@@ -447,6 +457,11 @@ def read_graph_points(
                 min(1.0, requested_window_observed_slots / requested_window_expected_slots)
                 if requested_window_expected_slots else 0.0
             )
+        else:
+            requested_window_expected_slots = 0
+            requested_window_observed_slots = 0
+            requested_window_missing_slots = 0
+            requested_window_coverage_ratio = 1.0
 
     ingest_lags: list[float] = []
     for row in accepted:
@@ -525,9 +540,13 @@ def read_graph_points(
     version_identity = {
         key: identity[key]
         for key in (
-            "graph_id", "series_id", "db_revisions", "rows_in_union",
-            "duplicate_hot_cold_rows", "cross_store_value_mismatches",
-            "conflict_timestamps", "rows_included", "rows_included_by_quality",
+            "graph_id", "series_id", "db_revisions",
+            # Physical copies in Hot and Cold are deliberately excluded from
+            # logical data identity. A crash between Cold commit and Hot
+            # deletion may temporarily leave an identical duplicate; that does
+            # not change the model input and must not invalidate the cache.
+            "cross_store_value_mismatches", "conflict_timestamps",
+            "rows_included", "rows_included_by_quality",
             "rows_excluded_by_reason",
             "source_timestamp_min_ms", "source_timestamp_max_ms",
             "mapped_slot_min_ms", "mapped_slot_max_ms", "rows_sha256",
