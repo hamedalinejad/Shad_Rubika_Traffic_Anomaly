@@ -546,16 +546,44 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
             )
 
         initial_window_healthy = False
+        initial_chunk_status: dict[str, int] = {}
+        expected_initial_chunk_count = 0
         if initial_complete and has_initial_bounds:
             requested_from = int(initial["requested_from_ms"])
             requested_to = int(initial["requested_to_ms"])
-            first_is_present = first is not None and int(first) <= requested_from + max(interval_ms * 3, 300_000)
-            last_is_present = last is not None and int(last) >= requested_to - max_source_lag_ms
+            first_is_present = (
+                first is not None
+                and int(first) <= requested_from + max(interval_ms * 3, 300_000)
+            )
+            last_is_present = (
+                last is not None
+                and int(last) >= requested_to - max_source_lag_ms
+            )
             ratio = float(stored_coverage.get("coverage_ratio") or 0.0)
+            initial_chunk_days = max(1, int(initial.get("chunk_days") or chunk_days))
+            expected_initial_chunk_count = len(
+                _chunk_ranges(requested_from, requested_to, initial_chunk_days)
+            )
+            initial_chunk_status = store.chunk_status_counts(
+                requested_from,
+                requested_to,
+                historical_backfill=True,
+            )
+            initial_chunk_count = sum(initial_chunk_status.values())
+            unresolved_initial_chunks = sum(
+                count for status_name, count in initial_chunk_status.items()
+                if status_name != "success"
+            )
+            initial_ledger_complete = (
+                initial_chunk_count == expected_initial_chunk_count
+                and initial_chunk_status.get("success", 0) == expected_initial_chunk_count
+                and unresolved_initial_chunks == 0
+            )
             initial_window_healthy = (
                 first_is_present
                 and last_is_present
                 and ratio >= minimum_storage_coverage
+                and initial_ledger_complete
             )
 
         if initial_in_progress:
@@ -594,6 +622,13 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
             start_ms = max(0, int(last) - overlap_seconds * 1000)
 
         current_ranges = _chunk_ranges(start_ms, now_ms, chunk_days)
+        if initial_complete and not initial_window_healthy:
+            print(
+                f"{graph['graph_id']}: completed initial-history marker rejected; "
+                f"first={first} last={last} stored_coverage={stored_coverage.get('coverage_ratio')} "
+                f"historical_chunks={sum(initial_chunk_status.values())}/{expected_initial_chunk_count} "
+                f"chunk_status={initial_chunk_status}"
+            )
         historical_ranges: set[tuple[int, int]] = set()
 
         if mode == "recovery" and has_initial_bounds:
