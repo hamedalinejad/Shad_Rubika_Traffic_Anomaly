@@ -586,37 +586,30 @@ def append_formula_v4_points(
         half_hour = (int(local_time.hour) * 60 + int(local_time.minute)) // 30
         primary_bucket = int(local_time.day_of_week) * 48 + half_hour
         secondary_bucket = half_hour
-        eligible_errors = history.loc[
-            history.get("calibration_inlier", pd.Series(False, index=history.index)).map(_bool)
-            & np.isfinite(pd.to_numeric(history["forecast_error"], errors="coerce"))
-        ]
-        history_times = pd.to_numeric(
-            eligible_errors["timestamp_ms"], errors="coerce"
-        ).to_numpy(dtype=np.int64)
-        history_local = pd.to_datetime(
-            history_times, unit="ms", utc=True
-        ).tz_convert("Asia/Tehran")
-        history_half_hour = (
-            history_local.hour.to_numpy(dtype=np.int16) * 60
-            + history_local.minute.to_numpy(dtype=np.int16)
-        ) // 30
-        history_primary = history_local.day_of_week.to_numpy(dtype=np.int16) * 48 + history_half_hour
-        errors = pd.to_numeric(
-            eligible_errors["forecast_error"], errors="coerce"
-        ).to_numpy(dtype=np.float64)
-        prior_time = history_times < timestamp
-        primary_mask = (
-            prior_time & (history_times >= timestamp - primary_window_ms)
-            & (history_primary == primary_bucket)
+        # Calibration pools are maintained by their Tehran seasonal bucket.
+        # Only the active 14/56-day tails are visited for each new sample.
+        global_cutoff = timestamp - secondary_window_ms
+        while calibration_global and calibration_global[0][0] < global_cutoff:
+            calibration_global.popleft()
+        primary_queue = calibration_primary[primary_bucket]
+        while primary_queue and primary_queue[0][0] < timestamp - primary_window_ms:
+            primary_queue.popleft()
+        secondary_queue = calibration_secondary[secondary_bucket]
+        while secondary_queue and secondary_queue[0][0] < global_cutoff:
+            secondary_queue.popleft()
+
+        primary_values = np.fromiter(
+            (value for _sample_time, value in primary_queue),
+            dtype=np.float64,
         )
-        secondary_mask = (
-            prior_time & (history_times >= timestamp - secondary_window_ms)
-            & (history_half_hour == secondary_bucket)
+        secondary_values = np.fromiter(
+            (value for _sample_time, value in secondary_queue),
+            dtype=np.float64,
         )
-        global_mask = prior_time & (history_times >= timestamp - secondary_window_ms)
-        primary_values = errors[primary_mask]
-        secondary_values = errors[secondary_mask]
-        global_values = errors[global_mask]
+        global_values = np.fromiter(
+            (value for _sample_time, value in calibration_global),
+            dtype=np.float64,
+        )
         primary_count = int(primary_values.size)
         secondary_count = int(secondary_values.size)
         global_count = int(global_values.size)
@@ -714,12 +707,20 @@ def append_formula_v4_points(
         # Calibration from ReferenceSigma alone, matching the batch evaluator.
         anomaly_evidence = bool(outside_95 or seasonal_reference_break)
 
-        previous = history.iloc[-1].to_dict()
-        previous_timestamp = int(previous["timestamp_ms"])
-        streak = int(_number(previous, "anomaly_streak", 0))
-        critical_streak = int(_number(previous, "critical_score_streak", 0))
-        direction = str(previous.get("anomaly_direction") or "NONE")
-        start_ms = int(_number(previous, "warning_start_ms", 0))
+        previous_timestamp = int(history_timestamps[-1])
+        streak = int(_number(
+            {"anomaly_streak": history_last("anomaly_streak", 0)},
+            "anomaly_streak", 0,
+        ))
+        critical_streak = int(_number(
+            {"critical_score_streak": history_last("critical_score_streak", 0)},
+            "critical_score_streak", 0,
+        ))
+        direction = str(history_last("anomaly_direction", "NONE") or "NONE")
+        start_ms = int(_number(
+            {"warning_start_ms": history_last("warning_start_ms", 0)},
+            "warning_start_ms", 0,
+        ))
         if timestamp - previous_timestamp > GRID_MS * 1.5:
             streak = critical_streak = 0
             direction = "NONE"
@@ -752,11 +753,17 @@ def append_formula_v4_points(
             elif excursion_count >= alert_warning_streak:
                 anomaly_status = "WARNING"
 
-        previous_value = _number(previous, "value_raw")
+        previous_value = _finite(history_last("value_raw"))
         elapsed = timestamp - previous_timestamp
         timestamp_gap_ms = max(0, elapsed - GRID_MS) if elapsed > GRID_MS * 1.5 else 0
-        flatline_start = int(_number(previous, "flatline_start_ms", previous_timestamp))
-        flatline_transitions = int(_number(previous, "flatline_transitions", 0))
+        flatline_start = int(_number(
+            {"flatline_start_ms": history_last("flatline_start_ms", previous_timestamp)},
+            "flatline_start_ms", previous_timestamp,
+        ))
+        flatline_transitions = int(_number(
+            {"flatline_transitions": history_last("flatline_transitions", 0)},
+            "flatline_transitions", 0,
+        ))
         flatline_duration = 0
         if elapsed > GRID_MS * 1.5:
             data_quality_status = "DATA_GAP"
@@ -773,10 +780,10 @@ def append_formula_v4_points(
             flatline_transitions = 0
             data_quality_status = "OK"
 
-        observed_history = history.loc[
-            pd.to_numeric(history["timestamp_ms"], errors="coerce") >= timestamp - 6 * 3_600_000
-        ]
-        observed_6h = len(observed_history) + 1
+        observed_left, observed_right = history_bounds(
+            timestamp, -6 * 3_600_000, -1
+        )
+        observed_6h = (observed_right - observed_left) + 1
         data_quality_score = (
             min(1.0, observed_6h / 180.0) * min(1.0, reference_count / 42.0)
         )
@@ -785,17 +792,22 @@ def append_formula_v4_points(
             else 0.65 if data_quality_status == "DATA_GAP" else 0.40
         )
 
-        prior_14d = history.loc[
-            pd.to_numeric(history["timestamp_ms"], errors="coerce") >= timestamp - secondary_window_ms
-        ]
-        calibrated_history = prior_14d.get(
-            "calibrated", pd.Series(False, index=prior_14d.index)
-        ).map(_bool).to_numpy(dtype=bool)
-        outside_history = prior_14d.get(
-            "outside_95", pd.Series(False, index=prior_14d.index)
-        ).map(_bool).to_numpy(dtype=bool)
+        calibrated_history = np.asarray(
+            history_bool_window(
+                "calibrated", timestamp, -secondary_window_ms, -1
+            ),
+            dtype=bool,
+        )
+        outside_history = np.asarray(
+            history_bool_window(
+                "outside_95", timestamp, -secondary_window_ms, -1
+            ),
+            dtype=bool,
+        )
         calibration_evaluated_14d = int(calibrated_history.sum())
-        calibration_hits_14d = int((calibrated_history & ~outside_history).sum())
+        calibration_hits_14d = int(
+            (calibrated_history & ~outside_history).sum()
+        )
         coverage_14d = (
             calibration_hits_14d / calibration_evaluated_14d
             if calibration_evaluated_14d >= 30 else float("nan")
@@ -814,7 +826,7 @@ def append_formula_v4_points(
             1.0 / (1.0 + max(width_relative, 0.0))
             if np.isfinite(width_relative) else 0.0
         )
-        previous_level_step = _finite(previous.get("level"))
+        previous_level_step = _finite(history_last("level"))
         level_step = (
             abs(level - previous_level_step)
             if previous_level_step is not None and np.isfinite(level) else float("nan")
@@ -823,14 +835,9 @@ def append_formula_v4_points(
             level_step / max_level_step_log_per_sample
             if np.isfinite(level_step) else 0.0
         )
-        limited_history = history.loc[
-            pd.to_numeric(history["timestamp_ms"], errors="coerce") >= timestamp - DAY_MS
-        ]
-        limited = [
-            _bool(value) for value in limited_history.get(
-                "level_rate_limited", pd.Series(dtype=bool)
-            ).tolist()
-        ]
+        limited = history_bool_window(
+            "level_rate_limited", timestamp, -DAY_MS, -1
+        )
         limited.append(level_rate_limited)
         level_rate_limited_fraction_24h = float(np.mean(limited)) if limited else 0.0
         model_stability_score = float(np.clip(
