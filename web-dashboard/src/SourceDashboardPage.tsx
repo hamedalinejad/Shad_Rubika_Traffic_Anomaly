@@ -721,6 +721,8 @@ function QueryAnalytics({ panels, search, historical = false, chartRangeKey = "d
                     <span className={"query-status " + (baselineSource === "formula_v3_frozen_reference" ? "query-status-waiting" : series.formula_v3_status === "shadow_ready" ? "query-status-ready" : "query-status-waiting")}>
                       {baselineSource === "formula_v3_frozen_reference"
                         ? "FROZEN TEST · NOT OPERATIONAL"
+                        : series.formula_v3_status === "shadow_processing"
+                          ? "LIVE · MODEL CALCULATING"
                         : series.formula_v3_source === "collector_v4_sqlite_recomputed" || series.formula_v3_source === "collector_v4_sqlite" || series.formula_v3_source === "saved_artifact_warm_started" || series.formula_v3_source === "saved_artifact_live_continuation"
                         ? series.formula_v3_status === "shadow_ready"
                           ? historical ? "HISTORICAL · FULLY READY" : (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "LIVE FULLY READY · SAVED BUILD AVAILABLE" : "LIVE FULLY READY"
@@ -821,12 +823,16 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
   const refreshPending = useRef(false);
   const refreshCallback = useRef<(() => Promise<void>) | null>(null);
   const componentMounted = useRef(true);
+  const formulaV4Pending = dashboardType === "shad-rubika" && (data?.panels || []).some(
+    (panel) => (panel.series || []).some((series) => series.formula_v3_status === "shadow_processing"),
+  );
 
   useEffect(() => {
     componentMounted.current = true;
     return () => {
       componentMounted.current = false;
       refreshPending.current = false;
+      requestSequence.current += 1;
     };
   }, []);
 
@@ -877,6 +883,13 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
             );
       if (requestId !== requestSequence.current) return;
       if (result.status !== "ok") throw new Error(result.error || "Source dashboard data is unavailable.");
+
+      // Publish the Collector snapshot before awaiting the experimental Formula V4
+      // request. The source telemetry chart must never depend on model readiness or
+      // on the duration of the 100-day walk-forward calculation.
+      setData({ ...result, panels: (result.panels || []) as DcnPanel[] } as DcnPayload);
+      setLastUpdatedAt(Date.now());
+      setError("");
 
       const seriesTimestamps: Record<string, number[]> = {};
       for (const panel of (result.panels || []) as DcnPanel[]) {
@@ -978,16 +991,20 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
 
   useEffect(() => {
     void refresh();
-    // Freeze historical windows: do not repeatedly rebuild the same 84-day
-    // causal model every 30 seconds while the user is browsing the past.
+  }, [refresh]);
+
+  useEffect(() => {
+    // Keep normal source refreshes at 30 seconds. While Formula V4 is queued or
+    // running, poll its background result at 15 seconds without restarting the
+    // source refresh effect or invalidating an in-flight request. Historical
+    // windows stay frozen and are never continuously recomputed.
     const timer = dashboardType === "shad-rubika" && rangeEndMs !== null
       ? null
-      : window.setInterval(() => void refresh(), 30000);
+      : window.setInterval(() => void refresh(), formulaV4Pending ? 15000 : 30000);
     return () => {
       if (timer !== null) window.clearInterval(timer);
-      requestSequence.current += 1;
     };
-  }, [refresh, dashboardType, rangeEndMs]);
+  }, [refresh, dashboardType, rangeEndMs, formulaV4Pending]);
 
   const filteredPanels = useMemo(() => (data?.panels || []).filter((panel) =>
     !search.trim() || panel.title.toLowerCase().includes(search.trim().toLowerCase()) ||
@@ -1016,7 +1033,6 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       trafficOnly: trafficSlots.size - common,
     };
   }, [data?.panels]);
-
   return (
     <div className={"dcn-dashboard" + (dashboardType === "shad-rubika" ? " dcn-dashboard-shad-rubika" : "")}>
       <div className="phase-d-panel">

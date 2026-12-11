@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+from concurrent.futures import Future, ThreadPoolExecutor
 import json
 import math
 import os
@@ -32,6 +33,11 @@ _SHADOW_CACHE_LOCK = threading.RLock()
 _SHADOW_ARTIFACT_CACHE: OrderedDict[str, tuple[int, int, dict[int, dict[str, Any]]]] = OrderedDict()
 _SHADOW_ARTIFACT_CACHE_MAX = 256
 _SHADOW_ARTIFACT_CACHE_ROWS = 240
+# Formula V4's first 100-day walk-forward build is CPU-heavy. Keep it off the
+# HTTP request thread; subsequent identical requests poll this process-local job.
+_SHADOW_BACKGROUND_LOCK = threading.RLock()
+_SHADOW_BACKGROUND_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="formula-v4-shadow")
+_SHADOW_BACKGROUND_JOBS: dict[str, dict[str, Any]] = {}
 MAX_BODY_BYTES = 16 * 1024
 MAX_WINDOW_DAYS = 3650
 
@@ -45,6 +51,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 from process_utils import is_process_alive
 from dashboard_api.web_dashboard_live_formula_v3 import build_live_formula_v3_shadow
+from collector_v4.baseline_source import load_v4_registry, read_graph_revision_token
 
 
 class BaselineStudioError(RuntimeError):
@@ -1702,6 +1709,151 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
     )
     return {"ok": True, "mode": mode, "items": items}
 
+def _shadow_background_identity(payload: dict[str, Any]) -> tuple[str, str, list[str]]:
+    requested = payload.get("series_timestamps")
+    if not isinstance(requested, dict):
+        raise BaselineStudioError("series_timestamps must be a non-empty object.")
+    series_ids = sorted(str(key).strip() for key, value in requested.items() if str(key).strip() and isinstance(value, list) and value)
+    if not series_ids:
+        raise BaselineStudioError("series_timestamps must be a non-empty object.")
+    group_key = hashlib.sha256("|".join(series_ids).encode("utf-8")).hexdigest()
+    payload_text = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    revision_tokens: dict[str, Any] = {}
+    try:
+        registry = load_v4_registry(PROJECT_ROOT)
+        for series_id in series_ids:
+            item = registry.get(series_id)
+            revision_tokens[series_id] = (
+                read_graph_revision_token(item, project_root=PROJECT_ROOT) if item else None
+            )
+    except Exception:
+        # The worker remains authoritative; a missing fast revision token only
+        # reduces request de-duplication, never changes the source data contract.
+        revision_tokens = {}
+    identity = hashlib.sha256(
+        (payload_text + "|" + json.dumps(revision_tokens, sort_keys=True, default=str)).encode("utf-8")
+    ).hexdigest()
+    return group_key, identity, series_ids
+
+
+def _shadow_processing_payload(series_ids: list[str]) -> dict[str, Any]:
+    return {
+        "ok": True,
+        "mode": "shadow_only",
+        "items": {
+            series_id: {
+                "status": "shadow_processing",
+                "reason": "Formula V4 is calculating in the background from Collector V4 Hot/Cold SQLite. Observed telemetry remains available while the model curve is prepared.",
+                "source": "collector_v4_background",
+                "points": [],
+                "formula_v3": {
+                    "algorithm": "causal_weekly_reference_adaptive_level_hierarchical_error_calibration_v4",
+                    "algorithm_version": 4,
+                    "diagnostics": {"calculation_state": "BACKGROUND_RUNNING"},
+                },
+            }
+            for series_id in series_ids
+        },
+    }
+
+
+def _shadow_previous_revision_preview(
+    completed: dict[str, Any] | None,
+    payload: dict[str, Any],
+    series_ids: list[str],
+) -> dict[str, Any]:
+    """Keep the last completed causal curve visible, but never call it READY."""
+    response = _shadow_processing_payload(series_ids)
+    if not isinstance(completed, dict):
+        return response
+    requested = payload.get("series_timestamps") or {}
+    completed_items = completed.get("items") or {}
+    for series_id in series_ids:
+        previous = completed_items.get(series_id)
+        if not isinstance(previous, dict):
+            continue
+        allowed: set[int] = set()
+        for value in requested.get(series_id, []):
+            try:
+                allowed.add(int(value))
+            except (TypeError, ValueError, OverflowError):
+                continue
+        points = []
+        for raw_point in previous.get("points") or []:
+            if not isinstance(raw_point, dict):
+                continue
+            timestamp = raw_point.get("timestamp_ms")
+            try:
+                timestamp = int(timestamp)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if timestamp not in allowed:
+                continue
+            point = dict(raw_point)
+            point["status"] = "STALE_CACHE"
+            point["anomaly_status"] = "NO_ALERT"
+            point["anomaly_direction"] = "NONE"
+            points.append(point)
+        item = {
+            **previous,
+            "status": "shadow_processing",
+            "reason": "Showing the last completed causal curve as a provisional preview while the newest Collector revision is recalculated. These points are not READY and cannot issue alerts.",
+            "source": "collector_v4_previous_revision_preview",
+            "points": points,
+        }
+        formula = dict(item.get("formula_v3") or {})
+        diagnostics = dict(formula.get("diagnostics") or {})
+        diagnostics["calculation_state"] = "BACKGROUND_RUNNING_WITH_PREVIOUS_PREVIEW"
+        diagnostics["preview_not_ready"] = True
+        formula["diagnostics"] = diagnostics
+        item["formula_v3"] = formula
+        response["items"][series_id] = item
+    return response
+
+
+def _shadow_curves_background(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Start/poll the expensive walk-forward build without blocking the HTTP worker."""
+    group_key, identity, series_ids = _shadow_background_identity(payload)
+    with _SHADOW_BACKGROUND_LOCK:
+        state = _SHADOW_BACKGROUND_JOBS.get(group_key)
+        if state is not None:
+            future: Future = state["future"]
+            if not future.done():
+                preview = _shadow_previous_revision_preview(
+                    state.get("last_completed_result"), payload, series_ids
+                )
+                return 202, preview
+            try:
+                completed = future.result()
+            except Exception as exc:
+                _SHADOW_BACKGROUND_JOBS.pop(group_key, None)
+                raise BaselineStudioError(
+                    f"Background Formula V4 calculation failed: {type(exc).__name__}: {exc}"
+                ) from exc
+            if state.get("identity") == identity:
+                state["last_completed_result"] = completed
+                return 200, completed
+            # The source revision/window moved while the previous build was
+            # running. Preserve its overlapping causal points as a non-READY
+            # preview, then queue one build for the newest request.
+            future = _SHADOW_BACKGROUND_EXECUTOR.submit(_shadow_curves_payload, payload)
+            _SHADOW_BACKGROUND_JOBS[group_key] = {
+                "identity": identity,
+                "future": future,
+                "last_completed_result": completed,
+                "started_at_monotonic": time.monotonic(),
+            }
+            return 202, _shadow_previous_revision_preview(completed, payload, series_ids)
+        future = _SHADOW_BACKGROUND_EXECUTOR.submit(_shadow_curves_payload, payload)
+        _SHADOW_BACKGROUND_JOBS[group_key] = {
+            "identity": identity,
+            "future": future,
+            "last_completed_result": None,
+            "started_at_monotonic": time.monotonic(),
+        }
+        return 202, _shadow_processing_payload(series_ids)
+
+
 def handle_baseline_builder_get(handler, path: str, parsed, services: dict | None = None) -> bool:
     if path == "/api/baselines/builder/info":
         try:
@@ -1771,7 +1923,8 @@ def handle_baseline_builder_post(handler, path: str, parsed, services: dict | No
     if path == "/api/baselines/builder/shadow-curves":
         try:
             payload = _body(handler, max_bytes=2 * 1024 * 1024)
-            handler.send_json(200, _shadow_curves_payload(payload))
+            status_code, response = _shadow_curves_background(payload)
+            handler.send_json(status_code, response)
         except BaselineStudioError as exc:
             handler.send_json(400, {"ok": False, "error": str(exc)})
         except Exception as exc:

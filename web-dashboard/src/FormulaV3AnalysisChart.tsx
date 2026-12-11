@@ -529,19 +529,19 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const livePoints = (series.formula_v3_points || [])
     .filter((point) => Number.isFinite(point.timestamp_ms))
     .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
-  const liveReadyPoints = livePoints.filter((point) => point.status === "READY" && finite(point.expected));
-  const historicalPoints = (series.formula_v3_historical_points || [])
-    .filter((point) => Number.isFinite(point.timestamp_ms))
-    .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
-  const useHistoricalArtifact = !frozenMode && historicalPoints.length > 0 && liveReadyPoints.length === 0;
-  const points = frozenMode ? frozenPoints : useHistoricalArtifact ? historicalPoints : livePoints;
+  // The live dashboard must never substitute a saved historical artifact when
+  // Formula V4 is pending or has no READY points. Keep all live model rows for
+  // provisional Expected visualization; only READY rows qualify for metrics/alerts.
+  const points = frozenMode ? frozenPoints : livePoints;
   const drawable = points.filter((point) =>
-    (frozenMode ? point.status === "FROZEN_TEST" : point.status === "READY") && finite(point.expected));
+    (frozenMode ? point.status === "FROZEN_TEST" : finite(point.expected)) && finite(point.expected));
+  const readyPoints = points.filter((point) => point.status === "READY" && finite(point.expected));
   const diagnostics = frozenMode
     ? series.formula_v3_frozen_meta || {}
-    : useHistoricalArtifact
-      ? (series.formula_v3_meta?.diagnostics as Record<string, unknown> | undefined) || {}
-      : (series.formula_v3_live_meta?.diagnostics as Record<string, unknown> | undefined) || {};  const levelParameters = diagnostics.effective_level_parameters as Record<string, unknown> | undefined;
+    : (series.formula_v3_live_meta?.diagnostics as Record<string, unknown> | undefined)
+      || (series.formula_v3_meta?.diagnostics as Record<string, unknown> | undefined)
+      || {};
+  const levelParameters = diagnostics.effective_level_parameters as Record<string, unknown> | undefined;
   const levelProfileText = levelParameters &&
     finite(levelParameters.window_hours) &&
     finite(levelParameters.exclusion_hours) &&
@@ -559,8 +559,15 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     actual: liveByTime.get(point.timestamp_ms) ?? (finite(point.actual) ? point.actual : null),
     time: toChartTime(point.timestamp_ms),
   })), [drawable, liveByTime]);
-  const latest = drawable.length ? drawable[drawable.length - 1] : points[points.length - 1];
-  const latestTimestamp = latest?.timestamp_ms ?? 0;
+  const observedRows = useMemo(() => (series.points || [])
+    .filter((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value))
+    .slice()
+    .sort((a, b) => a.timestamp_ms - b.timestamp_ms)
+    .map((point) => ({ timestamp_ms: point.timestamp_ms, time: toChartTime(point.timestamp_ms), value: point.value })),
+  [series.points]);
+  const latestObserved = observedRows[observedRows.length - 1] ?? null;
+  const latest = points.length ? points[points.length - 1] : null;
+  const latestTimestamp = latest?.timestamp_ms ?? latestObserved?.timestamp_ms ?? 0;
   const chartInput = useMemo(() => ({
     bands: chartRows.map(({ point, time }) => ({
       time,
@@ -573,23 +580,24 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       upper95: point.upper_95 ?? null,
     })),
     expected: chartRows.map(({ point, time }) => ({ time, value: point.expected as number })),
-    observed: chartRows.filter((row) => finite(row.actual))
-      .map((row) => ({ time: row.time, value: row.actual as number })),
-    score: chartRows.filter((row) => finite(row.point.s95)).map(({ point, time }) => ({
+    // Observed telemetry is independent of model readiness and is always drawn
+    // from Collector V4, even while the Formula V4 calculation is pending.
+    observed: observedRows.map((row) => ({ time: row.time, value: row.value })),
+    score: chartRows.filter((row) => row.point.status === "READY" && finite(row.point.s95)).map(({ point, time }) => ({
       time,
       value: Math.max(-8, Math.min(8, point.s95 as number)),
     })),
-    scoreBandUpperData: chartRows.filter((row) => finite(row.point.s95))
+    scoreBandUpperData: chartRows.filter((row) => row.point.status === "READY" && finite(row.point.s95))
       .map(({ time }) => ({ time, value: 1 })),
-    scoreBandLowerData: chartRows.filter((row) => finite(row.point.s95))
+    scoreBandLowerData: chartRows.filter((row) => row.point.status === "READY" && finite(row.point.s95))
       .map(({ time }) => ({ time, value: -1 })),
-    scoreCriticalUpperData: chartRows.filter((row) => finite(row.point.s95))
+    scoreCriticalUpperData: chartRows.filter((row) => row.point.status === "READY" && finite(row.point.s95))
       .map(({ time }) => ({ time, value: 1.5 })),
-    scoreCriticalLowerData: chartRows.filter((row) => finite(row.point.s95))
+    scoreCriticalLowerData: chartRows.filter((row) => row.point.status === "READY" && finite(row.point.s95))
       .map(({ time }) => ({ time, value: -1.5 })),
-    firstTime: chartRows[0]?.time ?? null,
-    lastTime: chartRows[chartRows.length - 1]?.time ?? null,
-  }), [chartRows]);
+    firstTime: observedRows[0]?.time ?? chartRows[0]?.time ?? null,
+    lastTime: observedRows[observedRows.length - 1]?.time ?? chartRows[chartRows.length - 1]?.time ?? null,
+  }), [chartRows, observedRows]);
 
   const chartYValues = [
     ...chartInput.expected.map(point => point.value),
@@ -615,8 +623,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const bandPrimitiveRef = useRef<PredictionBandPrimitive | null>(null);
   const dataByTimeRef = useRef<Map<number, ModelPoint>>(new Map());
   const latestPointRef = useRef<ModelPoint | null>(latest ?? null);
+  const latestTimestampRef = useRef<number>(latestTimestamp);
   const fitModeRef = useRef(true);
   const [selectedPoint, setSelectedPoint] = useState<ModelPoint | null>(latest ?? null);
+  const [selectedTimestampMs, setSelectedTimestampMs] = useState<number | null>(latestTimestamp > 0 ? latestTimestamp : null);
   const [showObserved, setShowObserved] = useState(true);
   const [showExpected, setShowExpected] = useState(true);
   const [show50, setShow50] = useState(true);
@@ -637,10 +647,12 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   }, [logScale]);
 
   useEffect(() => {
-    dataByTimeRef.current = new Map(chartRows.map(({ point }) => [Number(toChartTime(point.timestamp_ms)), point]));
+    dataByTimeRef.current = new Map(points.map((point) => [Number(toChartTime(point.timestamp_ms)), point]));
     latestPointRef.current = latest ?? null;
-    if (latest) setSelectedPoint(latest);
-  }, [chartRows, latest, latestTimestamp]);
+    latestTimestampRef.current = latestTimestamp;
+    setSelectedPoint(latest ?? null);
+    setSelectedTimestampMs(latestTimestamp > 0 ? latestTimestamp : null);
+  }, [points, latest, latestTimestamp]);
 
   useEffect(() => {
     const mainNode = mainContainerRef.current;
@@ -820,11 +832,14 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       if (crosshairSync) return;
       if (typeof param.time !== "number") {
         setSelectedPoint(latestPointRef.current);
+        setSelectedTimestampMs(latestTimestampRef.current > 0 ? latestTimestampRef.current : null);
         zChart.clearCrosshairPosition();
         return;
       }
+      const timestampMs = Math.round(Number(param.time) * 1000);
+      setSelectedTimestampMs(timestampMs);
       const point = dataByTimeRef.current.get(Number(param.time));
-      if (!point) return;
+      if (!point) { setSelectedPoint(null); zChart.clearCrosshairPosition(); return; }
       setSelectedPoint(point);
       if (finite(point.s95)) {
         crosshairSync = true;
@@ -838,11 +853,14 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       if (crosshairSync) return;
       if (typeof param.time !== "number") {
         setSelectedPoint(latestPointRef.current);
+        setSelectedTimestampMs(latestTimestampRef.current > 0 ? latestTimestampRef.current : null);
         main.clearCrosshairPosition();
         return;
       }
+      const timestampMs = Math.round(Number(param.time) * 1000);
+      setSelectedTimestampMs(timestampMs);
       const point = dataByTimeRef.current.get(Number(param.time));
-      if (!point) return;
+      if (!point) { setSelectedPoint(null); main.clearCrosshairPosition(); return; }
       setSelectedPoint(point);
       if (finite(point.expected)) {
         crosshairSync = true;
@@ -945,10 +963,11 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   }, [showObserved, showExpected, show50, show80, show95]);
 
   const selected = selectedPoint || latest || null;
-  const selectedActual = selected
-    ? liveByTime.get(selected.timestamp_ms) ?? (finite(selected.actual) ? selected.actual : null)
+  const selectedTimestamp = selectedTimestampMs ?? selected?.timestamp_ms ?? latestObserved?.timestamp_ms ?? null;
+  const selectedActual = selectedTimestamp !== null
+    ? liveByTime.get(selectedTimestamp) ?? (selected?.timestamp_ms === selectedTimestamp && finite(selected.actual) ? selected.actual : null)
     : null;
-  const matched = chartRows.filter((row) => row.actual !== null);
+  const matched = chartRows.filter((row) => row.actual !== null && (row.point.status === "READY" || row.point.status === "FROZEN_TEST"));
   let absoluteErrorSum = 0;
   let squaredErrorSum = 0;
   let errorSum = 0;
@@ -1060,20 +1079,28 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const score95ParityLabel = score95ParityChecked
     ? (score95ParityChecked - score95ParityMismatches) + "/" + score95ParityChecked + " MATCH"
     : "—";
-  const medianScore = median(chartRows.map((row) => row.point.s95).filter(finite));
+  const medianScore = median(matched.map((row) => row.point.s95).filter(finite));
   const absScore95 = quantile(scoreValues.map(Math.abs), 0.95);
   const medianCalibrationEffectiveN = median(calibrationEffectiveValues);
   const segments = buildSegmentStats(drawable, liveByTime);
-  const latestDirection = selectedActual === null || !selected
+  const selectedHasCalibrated95 = Boolean(
+    selected
+    && selected.status === "READY"
+    && finite(selected.s95)
+    && finite(selected.lower_95)
+    && finite(selected.upper_95)
+    && selected.lower_95 <= selected.upper_95,
+  );
+  const latestDirection = selectedActual === null
     ? "NO LIVE MATCH"
-    : finite(selected.upper_95) && selectedActual > selected.upper_95
-      ? "ABOVE 95% BAND"
-      : finite(selected.lower_95) && selectedActual < selected.lower_95
-        ? "BELOW 95% BAND"
-        : selected.seasonal_reference_break
-          ? "SEASONAL REFERENCE BREAK"
+    : !selectedHasCalibrated95
+      ? "CALIBRATION UNAVAILABLE"
+      : selectedActual > (selected?.upper_95 as number)
+        ? "ABOVE 95% BAND"
+        : selectedActual < (selected?.lower_95 as number)
+          ? "BELOW 95% BAND"
           : "WITHIN 95% BAND";
-  const selectedBandStatus = selected && finite(selected.s95)
+  const selectedBandStatus = selectedHasCalibrated95 && selected && finite(selected.s95)
     ? selected.s95 > 1.5
       ? "ABOVE CRITICAL THRESHOLD"
       : selected.s95 < -1.5
@@ -1192,29 +1219,31 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   };
 
   const modelRows = points.length;
+  const readyCount = frozenMode ? drawable.length : readyPoints.length;
+  const plottedCount = drawable.length;
   const historyDays = typeof diagnostics.history_context_days === "number" ? Number(diagnostics.history_context_days) : 100;
   const historyRows = typeof diagnostics.historical_context_rows === "number"
     ? Number(diagnostics.historical_context_rows)
     : typeof diagnostics.rows_input === "number" ? Number(diagnostics.rows_input) : null;
   const cacheHit = diagnostics.cache_hit === true;
-  const offlineBuild = useHistoricalArtifact
-    ? series.formula_v3_historical_build_metrics || series.formula_v3_build_metrics || null
-    : series.formula_v3_build_metrics || null;
+  const offlineBuild = series.formula_v3_build_metrics || null;
 
   return (
     <div className="formula-v3-analysis">
       <div className="formula-v3-analysis-heading">
         <div>
-          <strong>{frozenMode ? "FROZEN HISTORICAL V4 · LIVE TEST" : useHistoricalArtifact ? "SAVED FORMULA V4 · HISTORICAL ARTIFACT" : "FORMULA V4 · LIVE WALK-FORWARD"}</strong>
-          <span>{modelRows.toLocaleString("en-US")} matched · {drawable.length.toLocaleString("en-US")} {frozenMode ? "test points" : "READY predictions"}</span>
+          <strong>{frozenMode ? "FROZEN HISTORICAL V4 · LIVE TEST" : "FORMULA V4 · LIVE WALK-FORWARD"}</strong>
+          <span>{modelRows.toLocaleString("en-US")} matched · {readyCount.toLocaleString("en-US")} READY · {plottedCount.toLocaleString("en-US")} Expected points</span>
         </div>
-        <div className={"formula-v3-analysis-status " + (drawable.length ? "is-ready" : "is-empty")}>{drawable.length ? "MODEL POINTS READY" : "NO READY POINTS"}</div>
+        <div className={"formula-v3-analysis-status " + (readyCount ? "is-ready" : "is-empty")}>
+          {frozenMode ? (plottedCount ? "FROZEN TEST CURVE" : "NO FROZEN TEST POINTS") : readyCount ? "MODEL POINTS READY" : plottedCount ? "PROVISIONAL CURVE · NOT READY" : series.formula_v3_status === "shadow_processing" ? "MODEL CALCULATION RUNNING" : "NO MODEL CURVE"}
+        </div>
       </div>
 
-      {!drawable.length && (
+      {readyCount === 0 && (
         <div className="formula-v3-analysis-empty">
-          <strong>{useHistoricalArtifact ? "Saved Formula V4 artifact has no READY rows in this window" : "Formula V4 has no READY predictions in this window"}</strong>
-          <span>{series.formula_v3_reason || "The selected source window does not contain enough causal reference, Level evidence, or empirical calibration."}</span>
+          <strong>{plottedCount ? "Live Expected curve is provisional; calibrated decisions remain unavailable" : "Observed telemetry is shown independently; Formula V4 model points are not available yet"}</strong>
+          <span>{series.formula_v3_reason || (series.formula_v3_status === "shadow_processing" ? "Formula V4 is calculating in the background from Collector V4 history." : "No live Formula V4 point with a finite Expected value is available for this window.")}</span>
           {historyRows !== null && <small>Live history context: {historyRows.toLocaleString("en-US")} rows · {historyDays} days</small>}
         </div>
       )}
@@ -1287,8 +1316,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
 
       <section className="formula-v3-crosshair-tooltip" aria-live="polite">
         <div className="formula-v3-crosshair-time">
-          <strong>{selected ? formatTime(selected.timestamp_ms) + " IRAN" : "Move the crosshair over either chart"}</strong>
-          <span>{selected?.status || "UNKNOWN"} · {selected?.anomaly_status || "NO ALERT"} · {latestDirection}</span>
+          <strong>{selectedTimestamp !== null ? formatTime(selectedTimestamp) + " IRAN" : "Move the crosshair over either chart"}</strong>
+          <span>{selected?.status || (latestObserved ? "LIVE TELEMETRY ONLY" : "UNKNOWN")} · {selected?.anomaly_status || "NO ALERT"} · {latestDirection}</span>
         </div>
         <div><span>OBSERVED</span><strong>{formatMetric(selectedActual, series.unit)}</strong></div>
         <div><span>EXPECTED</span><strong>{formatMetric(selected?.expected, series.unit)}</strong></div>
@@ -1320,8 +1349,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <div><span>LAST-WEEK ACTUAL</span><strong>{formatMetric(selected?.benchmark_last_week, series.unit)}</strong></div>
       </section>
 
-      {!useHistoricalArtifact && (
-        <>
+      <>
           <section className="formula-v3-validation" aria-label={"Formula V4 walk-forward evidence for " + series.label}>
             <div className="formula-v3-validation-heading">
               <div><strong>WALK-FORWARD VALIDATION</strong><span>READY predictions compared with actual samples at the same timestamps</span></div>
@@ -1371,8 +1399,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
             </div>
             <small className="formula-v3-calibration-note">The 50%, 80%, and 95% intervals use separate lower/upper empirical forecast-error quantiles. ReferenceSigma does not determine interval width. Effective sample count is a block-based estimate, not a formal independence guarantee.</small>
           </section>
-        </>
-      )}
+      </>
       <div className="formula-v3-history-meta">
         <span>History source: <b>Collector V4 Hot/Cold SQLite</b></span>
         <span>Level profile: <b>{levelProfileText}</b></span>
@@ -1380,7 +1407,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         {finite(diagnostics.source_feed_age_seconds as number) && <span>Feed age: <b>{formatDurationHours(Number(diagnostics.source_feed_age_seconds) / 3600)}</b> · Limit: <b>{finite(diagnostics.source_feed_limit_seconds as number) ? formatDurationHours(Number(diagnostics.source_feed_limit_seconds) / 3600) : "—"}</b></span>}
         <span>Live causal context: <b>{historyDays} days</b></span>
         <span>Live history rows: <b>{historyRows === null ? "—" : historyRows.toLocaleString("en-US")}</b></span>
-        <span>Cache: <b>{cacheHit ? "HIT · diagnostics restored" : "RECOMPUTED"}</b></span>
+        <span>Cache: <b>{series.formula_v3_status === "shadow_processing" ? "BACKGROUND RUNNING" : cacheHit ? "HIT · diagnostics restored" : "RECOMPUTED"}</b></span>
         {offlineBuild?.window_start && offlineBuild?.window_end && (
           <span>Offline build window: <b>{offlineBuild.window_start} — {offlineBuild.window_end}</b></span>
         )}
@@ -1392,7 +1419,6 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         {typeof diagnostics.level_staleness_ms_max === "number" && <span>Max Level staleness: <b>{formatDurationHours(Number(diagnostics.level_staleness_ms_max) / 3_600_000)}</b></span>}
         {typeof diagnostics.calibration_sample_count_median === "number" && <span>Calibration median: <b>{Number(diagnostics.calibration_sample_count_median).toFixed(1)}</b></span>}
         {typeof diagnostics.reference_compute_seconds === "number" && <span>Reference compute: <b>{Number(diagnostics.reference_compute_seconds).toFixed(2)}s</b></span>}
-        {useHistoricalArtifact && series.formula_v3_historical_run_id && <span>Saved run: <b>{series.formula_v3_historical_run_id}</b></span>}
       </div>
 
       <div className="formula-v3-how-it-works">
