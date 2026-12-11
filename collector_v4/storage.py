@@ -155,24 +155,54 @@ class GraphStore:
             conn.execute(
                 "INSERT OR IGNORE INTO raw_data_revision(id,revision) VALUES(1,0)"
             )
-            for event in ("INSERT", "DELETE"):
-                trigger_name = f"trg_raw_points_revision_{event.casefold()}"
-                conn.execute(
-                    f"""CREATE TRIGGER IF NOT EXISTS {trigger_name}
-                        AFTER {event} ON raw_points
-                        BEGIN
-                          UPDATE raw_data_revision SET revision=revision+1 WHERE id=1;
-                        END"""
-                )
-            old_update_trigger = "trg_raw_points_revision_update"
-            if conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name=?",
-                (old_update_trigger,),
-            ).fetchone():
-                conn.execute(f"DROP TRIGGER {old_update_trigger}")
+            # Moving the same row from Hot to Cold is a storage-layout change,
+            # not a logical source mutation. Both databases use this transaction-
+            # scoped switch to suppress their raw_points triggers during transfer.
             conn.execute(
-                """CREATE TRIGGER IF NOT EXISTS trg_raw_points_revision_update_v2
+                """CREATE TABLE IF NOT EXISTS raw_revision_control(
+                    id INTEGER PRIMARY KEY CHECK(id=1),
+                    suppress_raw_revision INTEGER NOT NULL DEFAULT 0
+                )"""
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO raw_revision_control(id,suppress_raw_revision) VALUES(1,0)"
+            )
+            conn.execute(
+                "UPDATE raw_revision_control SET suppress_raw_revision=0 WHERE id=1"
+            )
+            for trigger_name in (
+                "trg_raw_points_revision_insert",
+                "trg_raw_points_revision_delete",
+                "trg_raw_points_revision_update",
+                "trg_raw_points_revision_update_v2",
+            ):
+                conn.execute(f"DROP TRIGGER IF EXISTS {trigger_name}")
+            conn.execute(
+                """CREATE TRIGGER trg_raw_points_revision_insert
+                   AFTER INSERT ON raw_points
+                   WHEN COALESCE(
+                       (SELECT suppress_raw_revision FROM raw_revision_control WHERE id=1),0
+                   )=0
+                   BEGIN
+                     UPDATE raw_data_revision SET revision=revision+1 WHERE id=1;
+                   END"""
+            )
+            conn.execute(
+                """CREATE TRIGGER trg_raw_points_revision_delete
+                   AFTER DELETE ON raw_points
+                   WHEN COALESCE(
+                       (SELECT suppress_raw_revision FROM raw_revision_control WHERE id=1),0
+                   )=0
+                   BEGIN
+                     UPDATE raw_data_revision SET revision=revision+1 WHERE id=1;
+                   END"""
+            )
+            conn.execute(
+                """CREATE TRIGGER trg_raw_points_revision_update_v2
                    AFTER UPDATE OF timestamp_ms,value,value_raw,grid_status ON raw_points
+                   WHEN COALESCE(
+                       (SELECT suppress_raw_revision FROM raw_revision_control WHERE id=1),0
+                   )=0
                    BEGIN
                      UPDATE raw_data_revision SET revision=revision+1 WHERE id=1;
                    END"""
@@ -1061,6 +1091,9 @@ class GraphStore:
             timestamps = [int(row[0]) for row in rows]
             with self._connect(self.cold_path) as cold:
                 cold.execute("BEGIN IMMEDIATE")
+                cold.execute(
+                    "UPDATE raw_revision_control SET suppress_raw_revision=1 WHERE id=1"
+                )
                 cold.executemany(
                     "INSERT OR IGNORE INTO raw_points("
                     "timestamp_ms,value,collected_at_utc,source_lag_seconds,grid_status,query_hash,value_raw"
@@ -1102,11 +1135,17 @@ class GraphStore:
                     if not exact_match:
                         cold.rollback()
                         raise RuntimeError("Cold-store full-row verification failed; Hot rows retained")
+                cold.execute(
+                    "UPDATE raw_revision_control SET suppress_raw_revision=0 WHERE id=1"
+                )
                 cold.commit()
 
             # Delete only after the verified Cold transaction has committed.
             with self._connect(self.hot_path) as hot:
                 hot.execute("BEGIN IMMEDIATE")
+                hot.execute(
+                    "UPDATE raw_revision_control SET suppress_raw_revision=1 WHERE id=1"
+                )
                 hot.executemany(
                     "DELETE FROM raw_points WHERE timestamp_ms=?",
                     ((timestamp_ms,) for timestamp_ms in timestamps),
@@ -1116,6 +1155,9 @@ class GraphStore:
                          first_timestamp_ms=(SELECT MIN(timestamp_ms) FROM raw_points WHERE grid_status!='future_timestamp'),
                          last_timestamp_ms=(SELECT MAX(timestamp_ms) FROM raw_points WHERE grid_status!='future_timestamp')
                        WHERE id=1"""
+                )
+                hot.execute(
+                    "UPDATE raw_revision_control SET suppress_raw_revision=0 WHERE id=1"
                 )
                 hot.commit()
             moved_total += len(rows)
