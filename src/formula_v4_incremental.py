@@ -150,7 +150,6 @@ def append_formula_v4_points(
         "active_baseline_ready",
         "seasonal_reference_freeze_active",
         "seasonal_reference_freeze_release_count",
-        "seasonal_reference_freeze_break_streak",
     }
     missing = sorted(required - set(checkpoint.columns))
     if missing:
@@ -443,14 +442,9 @@ def append_formula_v4_points(
             history_last("seasonal_reference_freeze_release_count", 0)
         )
         previous_release_count = max(0, int(previous_release_raw or 0))
-        previous_break_raw = _finite(
-            history_last("seasonal_reference_freeze_break_streak", 0)
-        )
-        previous_break_streak = max(0, int(previous_break_raw or 0))
         if seasonal_reference_break:
             seasonal_reference_freeze_active = True
             seasonal_reference_freeze_release_count = 0
-            seasonal_reference_freeze_break_streak = previous_break_streak + 1
         elif previous_freeze_active and has_reference:
             release_qualified = bool(
                 np.isfinite(seasonal_reference_score)
@@ -465,22 +459,17 @@ def append_formula_v4_points(
                 )
                 if not seasonal_reference_freeze_active:
                     seasonal_reference_freeze_release_count = 0
-                    seasonal_reference_freeze_break_streak = 0
                 else:
-                    seasonal_reference_freeze_break_streak = previous_break_streak
             else:
                 # Don't let a brief sub-threshold dip end a sustained event.
                 seasonal_reference_freeze_active = True
                 seasonal_reference_freeze_release_count = 0
-                seasonal_reference_freeze_break_streak = previous_break_streak
         elif previous_freeze_active:
             seasonal_reference_freeze_active = True
             seasonal_reference_freeze_release_count = previous_release_count
-            seasonal_reference_freeze_break_streak = previous_break_streak
         else:
             seasonal_reference_freeze_active = False
             seasonal_reference_freeze_release_count = 0
-            seasonal_reference_freeze_break_streak = 0
 
         eligible = bool(valid_residual and has_reference)
         admission_sigma = (
@@ -991,7 +980,6 @@ def append_formula_v4_points(
             "seasonal_reference_break": seasonal_reference_break,
             "seasonal_reference_freeze_active": seasonal_reference_freeze_active,
             "seasonal_reference_freeze_release_count": seasonal_reference_freeze_release_count,
-            "seasonal_reference_freeze_break_streak": seasonal_reference_freeze_break_streak,
             "calibration_q025": q["q025"],
             "calibration_q10": q["q10"],
             "calibration_q25": q["q25"],
