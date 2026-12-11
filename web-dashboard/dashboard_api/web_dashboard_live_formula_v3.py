@@ -38,6 +38,17 @@ _CACHE_MODEL_REVISION = 18
 _CHECKPOINT_SCHEMA_VERSION = 1
 _CHECKPOINT_RETENTION_MS = 100 * _DAY_MS
 _MAX_INCREMENTAL_APPEND_POINTS = 120
+_CHECKPOINT_REQUIRED_COLUMNS = frozenset({
+    "timestamp_ms", "value_raw", "value_log1p", "residual", "sigma",
+    "has_reference", "first_winsorized", "clean_residual",
+    "detrended_residual", "level_candidate", "level",
+    "last_level_update_timestamp_ms", "forecast_error",
+    "calibration_inlier", "calibrated", "outside_95",
+    "anomaly_status", "anomaly_direction", "anomaly_streak",
+    "warning_start_ms", "critical_score_streak", "data_quality_status",
+    "flatline_start_ms", "flatline_transitions", "level_rate_limited",
+    "active_baseline_ready",
+})
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LOCK = threading.RLock()
 _ARTIFACT_CACHE: dict[str, tuple[int, int, str, list[dict[str, Any]]]] = {}
@@ -610,6 +621,64 @@ def _revision_token_from_audit(graph: dict[str, Any], audit: dict[str, Any]) -> 
     ).hexdigest()
 
 
+
+
+def _checkpoint_frame_is_valid(
+    frame: pd.DataFrame,
+    *,
+    series_id: str,
+    last_timestamp_ms: int,
+) -> bool:
+    """Fail closed unless a durable checkpoint contains complete causal state."""
+    if frame is None or frame.empty:
+        return False
+    if not _CHECKPOINT_REQUIRED_COLUMNS.issubset(frame.columns):
+        return False
+
+    try:
+        timestamps = pd.to_numeric(
+            frame["timestamp_ms"], errors="coerce"
+        ).to_numpy(dtype=np.float64)
+        raw_values = pd.to_numeric(
+            frame["value_raw"], errors="coerce"
+        ).to_numpy(dtype=np.float64)
+        log_values = pd.to_numeric(
+            frame["value_log1p"], errors="coerce"
+        ).to_numpy(dtype=np.float64)
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+    if (
+        timestamps.size == 0
+        or np.any(~np.isfinite(timestamps))
+        or np.any(timestamps != np.floor(timestamps))
+        or np.any((timestamps.astype(np.int64) % _GRID_MS) != _GRID_PHASE_MS)
+        or np.any(np.diff(timestamps) <= 0)
+        or int(timestamps[-1]) != int(last_timestamp_ms)
+        or np.any(~np.isfinite(raw_values))
+        or np.any(raw_values <= -1.0)
+        or np.any(~np.isfinite(log_values))
+    ):
+        return False
+
+    with np.errstate(invalid="ignore", divide="ignore"):
+        expected_log_values = np.log1p(raw_values)
+    if not np.allclose(
+        log_values, expected_log_values, rtol=1e-10, atol=1e-10
+    ):
+        return False
+
+    if "series_id" in frame.columns:
+        ids = {
+            str(value).strip()
+            for value in frame["series_id"].dropna().unique()
+            if str(value).strip()
+        }
+        if ids and ids != {str(series_id)}:
+            return False
+    return True
+
+
 def _read_checkpoint(
     cache_path: Path,
     series_id: str,
@@ -647,9 +716,18 @@ def _read_checkpoint(
         frame = pd.DataFrame.from_records(records)
     except (OSError, ValueError, TypeError, zlib.error, json.JSONDecodeError):
         return None
-    if frame.empty or not isinstance(diagnostics, dict):
+    if (
+        not isinstance(diagnostics, dict)
+        or not _checkpoint_frame_is_valid(
+            frame, series_id=series_id, last_timestamp_ms=int(last_ms)
+        )
+    ):
         return None
-    if int(pd.to_numeric(frame["timestamp_ms"], errors="coerce").iloc[-1]) != int(last_ms):
+    diagnostic_timestamp = _finite(diagnostics.get("latest_input_timestamp_ms"))
+    if (
+        diagnostic_timestamp is not None
+        and int(diagnostic_timestamp) != int(last_ms)
+    ):
         return None
     return frame, diagnostics
 
@@ -664,11 +742,21 @@ def _write_checkpoint(
 ) -> None:
     if frame is None or frame.empty:
         return
+    if not _CHECKPOINT_REQUIRED_COLUMNS.issubset(frame.columns):
+        raise ValueError(
+            "Refusing to persist an incomplete Formula V4 checkpoint; "
+            "missing state columns: "
+            + ", ".join(sorted(_CHECKPOINT_REQUIRED_COLUMNS - set(frame.columns)))
+        )
     newest = int(pd.to_numeric(frame["timestamp_ms"], errors="coerce").iloc[-1])
     retained = frame.loc[
         pd.to_numeric(frame["timestamp_ms"], errors="coerce")
         >= newest - _CHECKPOINT_RETENTION_MS
     ].reset_index(drop=True)
+    if not _checkpoint_frame_is_valid(
+        retained, series_id=series_id, last_timestamp_ms=newest
+    ):
+        raise ValueError("Refusing to persist an invalid Formula V4 checkpoint.")
     raw = retained.to_json(
         orient="records", double_precision=15, force_ascii=False
     ).encode("utf-8")
