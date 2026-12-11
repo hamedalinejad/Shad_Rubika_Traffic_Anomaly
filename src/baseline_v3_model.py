@@ -160,6 +160,10 @@ def build_formula_v3_walk_forward(
     alert_critical_score_streak = int(cfg.get("alert_critical_score_streak", 3))
     seasonal_reference_sigma_limit = float(cfg.get("seasonal_reference_sigma_limit", 3.0))
     seasonal_reference_min_log_deviation = float(cfg.get("seasonal_reference_min_log_deviation", 0.05))
+    seasonal_reference_floor_log = float(cfg.get("seasonal_reference_floor_log", 0.01))
+    seasonal_reference_freeze_release_samples = int(
+        cfg.get("seasonal_reference_freeze_release_samples", 3)
+    )
     reference_chunk_rows = int(cfg.get("reference_chunk_rows", 50_000))
 
     if weeks != 6 or radius != 3:
@@ -213,6 +217,10 @@ def build_formula_v3_walk_forward(
         raise ValueError("Formula V4 alert score thresholds must be positive and critical score must exceed one.")
     if seasonal_reference_min_log_deviation < 0:
         raise ValueError("Formula V4 seasonal reference minimum deviation cannot be negative.")
+    if not np.isfinite(seasonal_reference_floor_log) or seasonal_reference_floor_log <= 0:
+        raise ValueError("Formula V4 seasonal_reference_floor_log must be finite and positive.")
+    if seasonal_reference_freeze_release_samples < 1:
+        raise ValueError("Formula V4 seasonal reference freeze release samples must be positive.")
 
     ordered = frame.sort_values("baseline_slot_timestamp_ms").reset_index(drop=True)
     ts_raw = pd.to_numeric(ordered["baseline_slot_timestamp_ms"], errors="coerce").to_numpy(dtype=np.float64)
@@ -394,11 +402,48 @@ def build_formula_v3_walk_forward(
     # It never sizes prediction bands. A per-series compatibility guard may
     # use max(ReferenceSigma, 0.07) only to decide which residuals can train Level.
     reference_sigma = sigma.copy()
+    seasonal_scale = np.maximum(
+        np.where(np.isfinite(reference_sigma), reference_sigma, 0.0),
+        seasonal_reference_floor_log,
+    )
+    seasonal_reference_score = np.divide(
+        residual,
+        seasonal_scale,
+        out=np.full(n, np.nan, dtype=np.float64),
+        where=np.isfinite(residual) & np.isfinite(seasonal_scale) & (seasonal_scale > 0),
+    )
+    seasonal_reference_break = (
+        qualified_reference
+        & (np.abs(seasonal_reference_score) >= seasonal_reference_sigma_limit)
+        & (np.abs(residual) >= seasonal_reference_min_log_deviation)
+    )
+
+    # A reference break freezes both Level admission and Calibration learning.
+    # Three consecutive non-break observations are required to release the
+    # freeze, preventing a one-sample dip from re-admitting a persistent shift.
+    seasonal_reference_freeze_active = np.zeros(n, dtype=bool)
+    seasonal_reference_freeze_release_count = np.zeros(n, dtype=np.int16)
+    freeze_active = False
+    release_count = 0
+    for index in range(n):
+        if seasonal_reference_break[index]:
+            freeze_active = True
+            release_count = 0
+        elif freeze_active:
+            release_count += 1
+            if release_count >= seasonal_reference_freeze_release_samples:
+                freeze_active = False
+                release_count = 0
+        seasonal_reference_freeze_active[index] = freeze_active
+        seasonal_reference_freeze_release_count[index] = release_count
+
     level_admission_sigma = (
         np.maximum(reference_sigma, level_admission_sigma_floor_log)
         if level_admission_sigma_limit is not None else None
     )
-    level_admission_mask = valid_residual & qualified_reference
+    level_admission_mask = (
+        valid_residual & qualified_reference & ~seasonal_reference_freeze_active
+    )
     if level_admission_sigma_limit is not None:
         level_admission_mask &= (
             np.isfinite(level_admission_sigma)
@@ -530,7 +575,11 @@ def build_formula_v3_walk_forward(
     )
     for index, candidate in enumerate(level_candidate):
         enough_current_samples = int(level_count[index]) >= minimum_level_samples
-        if not np.isfinite(candidate) or not enough_current_samples:
+        if (
+            seasonal_reference_freeze_active[index]
+            or not np.isfinite(candidate)
+            or not enough_current_samples
+        ):
             level[index] = previous_level
             if np.isfinite(previous_level_update_timestamp_ms):
                 last_level_update_timestamp_ms[index] = previous_level_update_timestamp_ms
@@ -586,6 +635,7 @@ def build_formula_v3_walk_forward(
     )
     calibration_inlier = (
         forecast_error_valid
+        & ~seasonal_reference_freeze_active
         & (np.abs(forecast_error) <= calibration_limit)
     )
     calibration_errors = np.where(
@@ -899,22 +949,8 @@ def build_formula_v3_walk_forward(
         (forecast_error < calibrated_quantiles["q025"])
         | (forecast_error > calibrated_quantiles["q975"])
     )
-    seasonal_scale = np.maximum(
-        np.maximum(reference_sigma, adaptation_scale),
-        adaptation_scale_floor,
-    )
-    seasonal_reference_score = np.divide(
-        residual, seasonal_scale,
-        out=np.full(n, np.nan, dtype=np.float64),
-        where=np.isfinite(seasonal_scale) & (seasonal_scale > 0),
-    )
-    seasonal_reference_break = (
-        has_reference
-        & (
-            (np.abs(seasonal_reference_score) >= seasonal_reference_sigma_limit)
-            & (np.abs(residual) >= seasonal_reference_min_log_deviation)
-        )
-    )
+    # Seasonal Reference breach was determined before Level/Calibration
+    # using ReferenceSigma alone; adaptive noise cannot conceal a reference break.
     anomaly_evidence = outside_95 | seasonal_reference_break
     anomaly_status = np.full(n, "NONE", dtype=object)
     anomaly_direction = np.full(n, "NONE", dtype=object)
@@ -1159,6 +1195,8 @@ def build_formula_v3_walk_forward(
         "s95": s95,
         "seasonal_reference_score": seasonal_reference_score,
         "seasonal_reference_break": seasonal_reference_break,
+        "seasonal_reference_freeze_active": seasonal_reference_freeze_active,
+        "seasonal_reference_freeze_release_count": seasonal_reference_freeze_release_count,
         "calibration_q025": calibrated_quantiles["q025"],
         "calibration_q10": calibrated_quantiles["q10"],
         "calibration_q25": calibrated_quantiles["q25"],
@@ -1221,6 +1259,8 @@ def build_formula_v3_walk_forward(
             np.isfinite(level) & ~level_is_fresh
         )),
         "rows_with_level": int(has_level.sum()),
+        "seasonal_reference_break_points": int(seasonal_reference_break.sum()),
+        "seasonal_reference_freeze_points": int(seasonal_reference_freeze_active.sum()),
         "rows_ready": int((status == "READY").sum()),
         "rows_calibration_warmup": int((status == "CALIBRATION_WARMUP").sum()),
         "rows_insufficient_reference": int((status == "INSUFFICIENT_REFERENCE").sum()),
