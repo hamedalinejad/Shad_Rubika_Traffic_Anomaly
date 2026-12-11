@@ -115,6 +115,7 @@ def build_formula_v3_walk_forward(
         if key in {
             "level_window_hours", "level_exclusion_hours", "minimum_level_samples",
             "level_admission_sigma_limit", "level_admission_sigma_floor_log",
+            "level_winsorization_passes", "level_winsor_radius_floor_log",
         }
     })
     level_profile_source = str(selected_profile.get("selection_status") or "global_default")
@@ -139,6 +140,10 @@ def build_formula_v3_walk_forward(
     )
     level_admission_sigma_floor_log = float(
         cfg.get("level_admission_sigma_floor_log", 0.07)
+    )
+    level_winsorization_passes = int(cfg.get("level_winsorization_passes", 2))
+    level_winsor_radius_floor_log = float(
+        cfg.get("level_winsor_radius_floor_log", adaptation_scale_floor)
     )
     calibration_primary_days = float(cfg.get("calibration_primary_days", 56))
     calibration_fallback_days = float(cfg.get("calibration_fallback_days", 14))
@@ -184,6 +189,13 @@ def build_formula_v3_walk_forward(
         or level_admission_sigma_floor_log <= 0
     ):
         raise ValueError("Formula V4 level_admission_sigma_floor_log must be finite and positive.")
+    if level_winsorization_passes not in {1, 2}:
+        raise ValueError("Formula V4 level_winsorization_passes must be 1 or 2.")
+    if (
+        not np.isfinite(level_winsor_radius_floor_log)
+        or level_winsor_radius_floor_log <= 0
+    ):
+        raise ValueError("Formula V4 level_winsor_radius_floor_log must be finite and positive.")
     if calibration_primary_days < 28 or calibration_fallback_days <= 0:
         raise ValueError("Formula V4 calibration requires at least 28 primary days and a positive fallback window.")
     if min(calibration_min_primary_samples, calibration_min_secondary_samples,
@@ -433,7 +445,7 @@ def build_formula_v3_walk_forward(
             < level_admission_sigma_limit * level_admission_sigma
         )
     winsor_radius = np.maximum(
-        adaptation_scale_floor,
+        level_winsor_radius_floor_log,
         winsor_clip_scale * adaptation_scale,
     )
     first_winsorized = np.where(
@@ -441,24 +453,29 @@ def build_formula_v3_walk_forward(
         np.clip(residual, prior_level - winsor_radius, prior_level + winsor_radius),
         np.nan,
     )
-    first_winsor_source = pd.Series(
-        first_winsorized, index=shifted_index
-    ).reindex(query_index)
-    preliminary_level = _rolling_median(
-        first_winsor_source, f"{level_window_hours:g}h"
-    )
-
-    # Second admission stage: winsorize around the newly available causal center.
-    second_winsorized = np.where(
-        centered_level_admission_mask & np.isfinite(preliminary_level),
-        np.clip(
-            residual,
-            preliminary_level - winsor_radius,
-            preliminary_level + winsor_radius,
-        ),
-        np.nan,
-    )
-    clean_residual = second_winsorized
+    if level_winsorization_passes == 1:
+        # Sessions uses one causal clipping pass around Prior Level, followed
+        # directly by the final robust Level median. No second rolling median
+        # is placed between two successive clipping operations.
+        preliminary_level = np.full(n, np.nan, dtype=np.float64)
+        clean_residual = first_winsorized.copy()
+    else:
+        first_winsor_source = pd.Series(
+            first_winsorized, index=shifted_index
+        ).reindex(query_index)
+        preliminary_level = _rolling_median(
+            first_winsor_source, f"{level_window_hours:g}h"
+        )
+        second_winsorized = np.where(
+            centered_level_admission_mask & np.isfinite(preliminary_level),
+            np.clip(
+                residual,
+                preliminary_level - winsor_radius,
+                preliminary_level + winsor_radius,
+            ),
+            np.nan,
+        )
+        clean_residual = second_winsorized
     level_source = pd.Series(
         clean_residual, index=shifted_index
     ).reindex(query_index)
@@ -1248,6 +1265,8 @@ def build_formula_v3_walk_forward(
                 level_admission_sigma_floor_log
                 if level_admission_sigma_limit is not None else None
             ),
+            "winsorization_passes": level_winsorization_passes,
+            "winsor_radius_floor_log": level_winsor_radius_floor_log,
         },
         "level_sample_count_median": float(np.median(level_count[level_count > 0])) if np.any(level_count > 0) else 0.0,
         "level_sample_count_current_median": float(np.median(level_count)),
