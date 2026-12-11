@@ -429,7 +429,7 @@ def build_formula_v3_walk_forward(
         if seasonal_reference_break[index]:
             freeze_active = True
             release_count = 0
-        elif freeze_active:
+        elif freeze_active and qualified_reference[index]:
             release_count += 1
             if release_count >= seasonal_reference_freeze_release_samples:
                 freeze_active = False
