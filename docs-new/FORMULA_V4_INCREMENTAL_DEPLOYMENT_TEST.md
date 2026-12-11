@@ -10,7 +10,7 @@ The first calculation for a Series builds the complete causal context and persis
 
 1. Deploy the `newbaseline-v3.2` branch and retain `data/baseline/formula_v3_live_cache.sqlite` across normal application restarts. The checkpoint is disposable/rebuildable, but deleting it forces a full initial replay.
 2. Keep Collector V4 Hot/Cold SQLite and `data/baseline` in the same deployment as the application. Do not copy a checkpoint between different Collector databases or Baseline versions.
-3. Build the dashboard from the repository's locked dependencies:
+3. Build the dashboard on the **development workstation**, using the repository's locked dependencies:
 
    ```powershell
    cd web-dashboard
@@ -18,11 +18,14 @@ The first calculation for a Series builds the complete causal context and persis
    npm run build
    ```
 
+   The target Windows server does not need Node.js or npm. Transfer the generated `web-dashboard/dist` folder together with the updated Python source/configuration files; keep the existing project directory layout and data folders.
+
 4. Validate Python modules before starting the services:
 
    ```powershell
    cd ..
    python -m compileall -q main.py process_utils.py collector core src history_collector scripts web-dashboard/dashboard_api web-dashboard/server.py
+   python -m unittest discover -s tests -p "test_*.py" -v
    ```
 
 ## Live validation
