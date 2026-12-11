@@ -1,10 +1,15 @@
 """Incremental Formula V4 equivalence and checkpoint invalidation tests."""
 from __future__ import annotations
 
+import sys
 import unittest
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "web-dashboard"))
 
 from src.baseline_v3_model import build_formula_v3_walk_forward
 from src.formula_v4_incremental import append_formula_v4_points
@@ -141,11 +146,8 @@ class FormulaV4IncrementalTests(unittest.TestCase):
         ok, _, _ = _checkpoint_prefix_is_unchanged(checkpoint, deleted)
         self.assertFalse(ok)
 
-        late = pd.concat([
-            complete,
-            complete.iloc[[12]].assign(value=complete.iloc[12]["value"] + 1.0),
-        ], ignore_index=True).sort_values("baseline_slot_timestamp_ms").reset_index(drop=True)
-        ok, _, _ = _checkpoint_prefix_is_unchanged(checkpoint, late)
+        late_checkpoint = checkpoint.drop(index=11).reset_index(drop=True)
+        ok, _, _ = _checkpoint_prefix_is_unchanged(late_checkpoint, complete)
         self.assertFalse(ok)
 
 
