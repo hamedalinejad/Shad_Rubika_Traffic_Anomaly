@@ -596,6 +596,10 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
                 and ratio >= minimum_storage_coverage
                 and initial_ledger_complete
             )
+            if not initial_window_healthy:
+                store.mark_initial_collection_incomplete(
+                    "Completed initial-history metadata failed the current Hot/Cold bounds, coverage or exact chunk-ledger integrity check."
+                )
 
         if initial_in_progress:
             mode = "recovery"
@@ -659,10 +663,6 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
                 initial_complete
                 or float(stored_coverage.get("coverage_ratio") or 0.0) < minimum_storage_coverage
             ):
-                if initial_complete:
-                    store.mark_initial_collection_incomplete(
-                        "Stored Hot/Cold coverage, original bounds or exact historical chunk integrity no longer matches the completed initial collection."
-                    )
                 incomplete_ranges = store.reconcile_initial_chunk_coverage(
                     expected_initial_ranges,
                     interval_seconds=interval_seconds,
