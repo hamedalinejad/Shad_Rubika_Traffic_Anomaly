@@ -299,6 +299,8 @@ def profile_config(
             for key in (
                 "level_admission_sigma_limit",
                 "level_admission_sigma_floor_log",
+                "level_winsorization_passes",
+                "level_winsor_radius_floor_log",
             )
             if key in existing_profile
         }
@@ -313,6 +315,27 @@ def profile_config(
     }
     config["level_profiles"] = profiles
     return config
+
+
+def candidate_level_profile(
+    window_hours: float,
+    current_window: float,
+    current_exclusion: float,
+    current_minimum: int,
+) -> tuple[float, int]:
+    """Return a comparable Level profile for one Replay window candidate."""
+    if abs(float(window_hours) - 1.0) < 1e-9:
+        # The operational 1h profile is a deliberate 45-minute evidence
+        # window with 20 accepted two-minute samples.
+        return 0.25, 20
+    exclusion = min(float(current_exclusion), float(window_hours) / 2.0)
+    available_slots = max(1.0, (float(window_hours) - exclusion) * 30.0)
+    minimum = (
+        int(current_minimum)
+        if abs(float(window_hours) - float(current_window)) < 1e-9
+        else max(4, int(round(available_slots * 0.55)))
+    )
+    return exclusion, minimum
 
 
 def build_profile(
@@ -1072,11 +1095,8 @@ def main() -> None:
         candidate_frames: dict[float, pd.DataFrame] = {}
 
         for window_hours in series_candidate_windows:
-            exclusion = min(current_exclusion, window_hours / 2.0)
-            available_slots = max(1.0, (window_hours - exclusion) * 30.0)
-            minimum = (
-                current_minimum if abs(window_hours - current_window) < 1e-9
-                else max(4, int(round(available_slots * 0.55)))
+            exclusion, minimum = candidate_level_profile(
+                window_hours, current_window, current_exclusion, current_minimum
             )
             model, metadata = build_profile(
                 prepared, formula_cfg, series_id, window_hours, exclusion, minimum
@@ -1173,6 +1193,8 @@ def main() -> None:
                 for key in (
                     "level_admission_sigma_limit",
                     "level_admission_sigma_floor_log",
+                    "level_winsorization_passes",
+                    "level_winsor_radius_floor_log",
                 )
                 if key in current
             }
