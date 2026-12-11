@@ -37,6 +37,7 @@ _CACHE_TAIL_ROWS = 6_000
 _CACHE_MODEL_REVISION = 17
 _CHECKPOINT_SCHEMA_VERSION = 1
 _CHECKPOINT_RETENTION_MS = 100 * _DAY_MS
+_MAX_INCREMENTAL_APPEND_POINTS = 120
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LOCK = threading.RLock()
 _ARTIFACT_CACHE: dict[str, tuple[int, int, str, list[dict[str, Any]]]] = {}
@@ -1671,6 +1672,8 @@ def build_live_formula_v3_shadow(
                     append_compatible, appended_input, appended_count = (
                         _checkpoint_prefix_is_unchanged(checkpoint_frame, frame)
                     )
+                    if appended_count > _MAX_INCREMENTAL_APPEND_POINTS:
+                        append_compatible = False
 
                 if append_compatible:
                     previous_diagnostics = dict(checkpoint_result[1])
@@ -1823,8 +1826,11 @@ def build_live_formula_v3_shadow(
                     "calculation_mode": "full_rebuild",
                     "checkpoint_rebuild_reason": (
                         "no_compatible_checkpoint" if checkpoint_result is None
+                        else "append_backlog_exceeds_incremental_limit"
+                        if appended_count > _MAX_INCREMENTAL_APPEND_POINTS
                         else "source_history_changed_or_non_append"
                     ),
+                    "incremental_append_limit_points": _MAX_INCREMENTAL_APPEND_POINTS,
                     "history_context_days": int(round(_HISTORY_MS / _DAY_MS)),
                     "history_context_start_ms": lower_ms,
                     "history_context_end_ms": upper_ms,
