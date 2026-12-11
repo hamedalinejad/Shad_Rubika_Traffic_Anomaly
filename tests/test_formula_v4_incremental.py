@@ -197,6 +197,62 @@ class FormulaV4IncrementalTests(unittest.TestCase):
         self.assertEqual(effective["admission_sigma_limit"], 3.0)
         self.assertEqual(effective["admission_sigma_floor_log"], 0.07)
 
+
+    def test_incremental_sessions_guard_matches_full_rebuild_after_regime_shift(self):
+        complete = _observations(days=30)
+        values = complete["value"].to_numpy(dtype=np.float64).copy()
+        values[:24 * 30] *= 2.0
+        shifted_start = len(values) - 18 * 30
+        recovery_start = len(values) - 22
+        values[shifted_start:recovery_start] *= 2.0
+        complete["value"] = values
+
+        config = _config()
+        config["level_profiles"] = {
+            "SHAD_RUBIKA_SESSIONS": {
+                "level_window_hours": 6,
+                "level_exclusion_hours": 0.5,
+                "minimum_level_samples": 90,
+                "level_admission_sigma_limit": 3.0,
+                "level_admission_sigma_floor_log": 0.07,
+            }
+        }
+        split = len(complete) - 6
+        initial = complete.iloc[:split].reset_index(drop=True)
+        appended = complete.iloc[split:].reset_index(drop=True)
+
+        checkpoint, _ = build_formula_v3_walk_forward(initial, config=config)
+        incremental = append_formula_v4_points(
+            checkpoint,
+            appended,
+            config=config,
+            series_id="SHAD_RUBIKA_SESSIONS",
+        )
+        full, _ = build_formula_v3_walk_forward(complete, config=config)
+        expected = full.iloc[split:].reset_index(drop=True)
+        actual = incremental.reset_index(drop=True)
+
+        for field in (
+            "clean_residual",
+            "level_candidate",
+            "level",
+            "level_applied",
+            "last_level_update_timestamp_ms",
+            "level_staleness_ms",
+            "expected",
+            "expected_log1p",
+            "forecast_error",
+        ):
+            with self.subTest(field=field):
+                np.testing.assert_allclose(
+                    pd.to_numeric(actual[field], errors="coerce").to_numpy(dtype=float),
+                    pd.to_numeric(expected[field], errors="coerce").to_numpy(dtype=float),
+                    rtol=1e-8,
+                    atol=1e-8,
+                    equal_nan=True,
+                )
+        self.assertEqual(actual["status"].astype(str).tolist(), expected["status"].astype(str).tolist())
+
     def test_valid_unactivated_baseline_is_attached_as_preview_not_core_activation(self):
         series_id = "SHAD_RUBIKA_SESSIONS"
 
