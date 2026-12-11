@@ -427,7 +427,7 @@ def append_formula_v4_points(
             seasonal_reference_floor_log,
         )
         seasonal_reference_score = (
-            residual / seasonal_scale
+            abs(residual) / seasonal_scale
             if np.isfinite(residual) and seasonal_scale > 0 else float("nan")
         )
         seasonal_reference_break = bool(
