@@ -1012,9 +1012,20 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
     try {
       const combined: Record<string, any> = {};
       for (let start = 0; start < entries.length; start += 250) {
-        const batch = Object.fromEntries(entries.slice(start, start + 250));
-        const result = await fetchFormulaV3ShadowCurves(batch);
-        Object.assign(combined, result?.items || {});
+        const batchEntries = entries.slice(start, start + 250);
+        const batch = Object.fromEntries(batchEntries);
+        try {
+          const result = await fetchFormulaV3ShadowCurves(batch);
+          Object.assign(combined, result?.items || {});
+        } catch (reason) {
+          for (const [seriesId] of batchEntries) {
+            combined[seriesId] = {
+              status: "shadow_unavailable",
+              reason: errorMessage(reason),
+              points: [],
+            };
+          }
+        }
       }
       if (!componentMounted.current) return;
       setData((current) => {
