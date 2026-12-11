@@ -807,22 +807,21 @@ class GraphStore:
                       )
                 ),
                 canonical_slots AS (
-                    SELECT CAST(
-                        (timestamp_ms - ?) / ?
-                        + CASE
-                            WHEN (timestamp_ms - ?) % ? > ? THEN 1
-                            ELSE 0
-                          END
-                        AS INTEGER
-                    ) AS slot_index
+                    SELECT
+                        timestamp_ms,
+                        CAST(
+                            (timestamp_ms - ?) / ?
+                            + CASE
+                                WHEN (timestamp_ms - ?) % ? > ? THEN 1
+                                ELSE 0
+                              END
+                            AS INTEGER
+                        ) AS slot_index
                     FROM eligible_timestamps
                 ),
                 chunk_slots AS (
                     SELECT
-                        CAST(
-                            (slot_index * ? + ? - ?) / ?
-                            AS INTEGER
-                        ) AS chunk_index,
+                        CAST((timestamp_ms - ?) / ? AS INTEGER) AS chunk_index,
                         slot_index
                     FROM canonical_slots
                     WHERE slot_index BETWEEN ? AND ?
@@ -835,7 +834,7 @@ class GraphStore:
                     base_start, overall_end,
                     base_start, overall_end,
                     phase_ms, interval_ms, phase_ms, interval_ms, interval_ms // 2,
-                    interval_ms, phase_ms, base_start, chunk_ms,
+                    base_start, chunk_ms,
                     first_slot // interval_ms, last_slot // interval_ms,
                 ),
             ).fetchall()
