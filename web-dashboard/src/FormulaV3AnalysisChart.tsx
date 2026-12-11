@@ -377,7 +377,7 @@ class PredictionBandPrimitive implements ISeriesPrimitive<Time> {
       if (this.paneView.isShowing50 && finite(point.upper50)) maxValue = Math.max(maxValue, point.upper50);
     }
     return Number.isFinite(minValue) && Number.isFinite(maxValue)
-      ? { priceRange: { minValue, maxValue } }
+      ? { priceRange: { minValue: Math.max(0, minValue), maxValue } }
       : null;
   }
 }
@@ -589,7 +589,14 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       },
     } as const;
 
-    const main = createChart(mainNode, { ...chartOptions, height: 282 });
+    const main = createChart(mainNode, {
+      ...chartOptions,
+      height: 282,
+      rightPriceScale: {
+        ...chartOptions.rightPriceScale,
+        scaleMargins: { top: 0.12, bottom: 0 },
+      },
+    });
     const zChart = createChart(zNode, { ...chartOptions, height: 126 });
     const expected = main.addSeries(LineSeries, {
       color: "#7c3aed",
@@ -598,6 +605,17 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       lastValueVisible: true,
       priceLineVisible: false,
       crosshairMarkerVisible: true,
+      autoscaleInfoProvider: (original) => {
+        const info = original();
+        if (!info) return null;
+        return {
+          ...info,
+          priceRange: {
+            ...info.priceRange,
+            minValue: Math.max(0, info.priceRange.minValue),
+          },
+        };
+      },
       priceFormat: { type: "custom", minMove: 0.000001, formatter: (price: number) => formatMetric(price, series.unit) },
       title: "Expected",
     });
@@ -607,6 +625,17 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       lastValueVisible: true,
       priceLineVisible: true,
       crosshairMarkerVisible: true,
+      autoscaleInfoProvider: (original) => {
+        const info = original();
+        if (!info) return null;
+        return {
+          ...info,
+          priceRange: {
+            ...info.priceRange,
+            minValue: Math.max(0, info.priceRange.minValue),
+          },
+        };
+      },
       priceFormat: { type: "custom", minMove: 0.000001, formatter: (price: number) => formatMetric(price, series.unit) },
       title: "Observed",
     });
@@ -1169,8 +1198,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
               <b>{matched.length.toLocaleString("en-US")} samples</b>
             </div>
             <div className="formula-v3-validation-grid">
-              <div><span>MAE · ACTUAL UNITS</span><strong>{formatNumber(mae)}</strong></div>
-              <div><span>RMSE · ACTUAL UNITS</span><strong>{formatNumber(rmse)}</strong></div>
+              <div><span>MAE · ACTUAL UNITS</span><strong>{formatMetric(mae, series.unit)}</strong></div>
+              <div><span>RMSE · ACTUAL UNITS</span><strong>{formatMetric(rmse, series.unit)}</strong></div>
               <div><span>WAPE · RELATIVE ERROR</span><strong>{formatPercent(wape)}</strong></div>
               <div><span>VS LAST WEEK · ERROR CHANGE</span><strong>{formatPercent(benchmarkImprovement)}</strong><small>{benchmarkSamples.toLocaleString("en-US")} paired samples · Formula WAPE {formatPercent(formulaBenchmarkWape)} vs prior-week WAPE {formatPercent(benchmarkWape)}</small></div>
               <div><span>BIAS · EXPECTED − ACTUAL</span><strong>{formatPercent(bias)}</strong></div>

@@ -33,7 +33,7 @@ _DAY_MS = 86_400_000
 _WEEK_MS = 7 * _DAY_MS
 _HISTORY_MS = 84 * _DAY_MS
 _CACHE_TAIL_ROWS = 6_000
-_CACHE_MODEL_REVISION = 12
+_CACHE_MODEL_REVISION = 13
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LOCK = threading.RLock()
 _ARTIFACT_CACHE: dict[str, tuple[int, int, str, list[dict[str, Any]]]] = {}
@@ -831,8 +831,11 @@ def build_live_formula_v3_shadow(
                 diagnostics.update({
                     "series_id": metadata.get("series_id") or series_id,
                     "algorithm_revision": metadata.get("algorithm_revision"),
-                    "series_override_applied": metadata.get("series_override_applied") is True,
-                    "effective_level_parameters": metadata.get("effective_level_parameters") or {},
+                    # These values are emitted inside metadata["diagnostics"] by
+                    # the model. Do not overwrite them from nonexistent top-level
+                    # keys (which previously hid the active per-series profile).
+                    "series_override_applied": diagnostics.get("series_override_applied") is True,
+                    "effective_level_parameters": diagnostics.get("effective_level_parameters") or {},
                 })
                 diagnostics.update({
                     "cache_hit": False,

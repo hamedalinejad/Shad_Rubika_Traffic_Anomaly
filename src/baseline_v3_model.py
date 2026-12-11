@@ -226,16 +226,24 @@ def build_formula_v3_walk_forward(
     # rule).  The median is robust to isolated spikes and remains strictly causal.
     shifted_index = utc_index + pd.Timedelta(hours=level_exclusion_hours)
     query_index = shifted_index.union(utc_index).sort_values()
-    # Only baseline-compatible residuals may move the causal Level prior.
-    # This prevents a sustained out-of-band regime shift from teaching the
-    # prior that the anomaly is normal. Small, in-band level movement remains
-    # adaptive; a shift beyond 3 robust sigma requires an explicit new baseline.
-    baseline_compatible = (
+    # Build a causal Level prior from every qualified reference residual.
+    # A hard Base-centered 3σ gate can permanently reject a sustained level
+    # shift, while a hard prior-centered gate can freeze the Level after that.
+    # Winsorize both stages instead: isolated spikes remain bounded and the
+    # rolling median can still follow a persistent change. The +exclusion
+    # shift preserves the original strictly-causal interval
+    # [t-window-exclusion, t-exclusion].
+    prior_level_seed = np.where(
+        valid_residual & qualified_reference,
+        np.clip(residual, -3.0 * sigma, 3.0 * sigma),
+        np.nan,
+    )
+    prior_level_seed_winsorized = (
         valid_residual & qualified_reference
-        & (np.abs(residual / sigma) < 3.0)
+        & (np.abs(residual) > 3.0 * sigma)
     )
     raw_residual_source = pd.Series(
-        np.where(baseline_compatible, residual, np.nan),
+        prior_level_seed,
         index=shifted_index,
     ).reindex(query_index)
 
@@ -248,14 +256,18 @@ def build_formula_v3_walk_forward(
     centered_residual = residual - prior_level
     clean_mask = (
         valid_residual & qualified_reference & np.isfinite(prior_level)
-        & (np.abs(centered_residual / sigma) < 3.0)
     )
-    clean_residual[clean_mask] = residual[clean_mask]
+    bounded_level_residual = prior_level + np.clip(
+        centered_residual, -3.0 * sigma, 3.0 * sigma
+    )
+    clean_residual[clean_mask] = bounded_level_residual[clean_mask]
+    level_sample_winsorized = (
+        clean_mask & (np.abs(centered_residual) > 3.0 * sigma)
+    )
+    level_winsorized = prior_level_seed_winsorized | level_sample_winsorized
 
-    # The production Level uses the same configured per-series trailing window
-    # and exclusion as its causal prior. Defaults are 24h/2h; the explicit
-    # Shad/Rubika Traffic profile is 1h/15m. Admission remains centered on
-    # the Level estimate available before each candidate sample.
+    # The production Level keeps the configured per-series trailing window
+    # and exclusion. Current series profiles remain unchanged in this patch.
     level_source = pd.Series(clean_residual, index=shifted_index).reindex(query_index)
     level_count_source = pd.Series(
         np.isfinite(clean_residual).astype(np.int32), index=shifted_index
@@ -426,6 +438,9 @@ def build_formula_v3_walk_forward(
         "level_mask_candidates": int((valid_residual & qualified_reference).sum()),
         "level_mask_accepted": int(clean_mask.sum()),
         "level_mask_rejected": int((valid_residual & qualified_reference & ~clean_mask).sum()),
+        "level_prior_winsorized": int(prior_level_seed_winsorized.sum()),
+        "level_sample_winsorized": int(level_sample_winsorized.sum()),
+        "level_winsorized": int(level_winsorized.sum()),
         "prior_level_available": int(np.isfinite(prior_level).sum()),
         "reference_count_min": int(reference_count[reference_count > 0].min()) if np.any(reference_count > 0) else 0,
         "reference_count_median": float(np.median(reference_count[reference_count > 0])) if np.any(reference_count > 0) else 0.0,
@@ -460,8 +475,8 @@ def build_formula_v3_walk_forward(
     metadata = {
         "algorithm": "causal_weekly_mad_adaptive_level_quantile_v3",
         "algorithm_version": 3,
-        "algorithm_revision": "3.1.4",
-        "level_mask_version": 2,
+        "algorithm_revision": "3.2.0",
+        "level_mask_version": 3,
         "artifact_schema_version": 2,
         "expected_output_scale": "raw",
         "transform": "log1p",
@@ -474,8 +489,8 @@ def build_formula_v3_walk_forward(
         "readiness_policy_version": 2,
         "sigma_formula": "max(1.4826 * MAD(R_t), 0.07)",
         "level_window": f"[t-{level_window_hours + level_exclusion_hours:g}h, t-{level_exclusion_hours:g}h]",
-        "level_mask": "prior Level history accepts only abs(residual_i / sigma_i) < 3; Level samples also require abs((residual_i - prior_causal_level_i) / sigma_i) < 3; prior Level uses trailing median [i-window-exclusion, i-exclusion]",
-        "level_hold_policy": "hold_last_qualified_level_and_readiness_count_when_new_samples_are_out_of_band",
+        "level_mask": "qualified residuals are winsorized at +/-3*sigma before prior Level; residuals centered on the causal prior Level are winsorized at +/-3*sigma before Level median; no Base-only 3-sigma admission gate; prior Level uses [i-window-exclusion, i-exclusion]",
+        "level_hold_policy": "hold_last_qualified_level_when_reference_or_causal_prior_is_unavailable",
         "calibration_window": f"[t-{calibration_days:g}d, t)",
         "calibration_quantiles": {"m50": 0.50, "m80": 0.80},
         "calibration_sample_policy": "only finite abs(Z) < 3 trains quantiles; hold last qualified quantiles and readiness when inlier coverage falls below minimum",
