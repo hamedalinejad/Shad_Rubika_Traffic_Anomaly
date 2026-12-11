@@ -748,7 +748,7 @@ def _checkpoint_prefix_is_unchanged(
     old_map = {
         int(ts): float(value)
         for ts, value in zip(old["timestamp_ms"], old["value_raw"])
-        if int(ts) <= current_last
+        if current_first <= int(ts) <= current_last
     }
     for timestamp, old_value in old_map.items():
         new_value = current_map.get(timestamp)
