@@ -354,6 +354,91 @@ class FormulaV4ReplayTests(unittest.TestCase):
         )
         self.assertTrue(any("missing: SHAD_RUBIKA_TRAFFIC" in item for item in failures))
 
+    def test_causal_six_week_reference_can_support_profile_apply_without_core_activation(self):
+        required = ["SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC"]
+        report = {
+            series_id: {
+                "status": "REPLAY_COMPLETED",
+                "active_core_baseline": {
+                    "status": "six_week_reference",
+                    "reference_source": "causal_six_week_formula_v4",
+                    "coverage_ratio": 0.90,
+                    "selection_reference_coverage_ratio": 0.92,
+                    "holdout_reference_coverage_ratio": 0.90,
+                },
+                "best_selection_candidate": 1.0,
+                "replay_acceptance": {"passed": True},
+                "selected_profile": {
+                    "level_window_hours": 1.0,
+                    "level_exclusion_hours": 0.25,
+                    "minimum_level_samples": 20,
+                },
+            }
+            for series_id in required
+        }
+        self.assertEqual(
+            replay.validate_profile_apply_readiness(required, set(required), report),
+            [],
+        )
+
+    def test_causal_six_week_reference_requires_coverage_in_both_windows(self):
+        required = ["SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC"]
+        report = {
+            series_id: {
+                "status": "REPLAY_COMPLETED",
+                "active_core_baseline": {
+                    "status": "six_week_reference",
+                    "coverage_ratio": 0.75,
+                    "selection_reference_coverage_ratio": 0.90,
+                    "holdout_reference_coverage_ratio": 0.75,
+                },
+                "best_selection_candidate": 1.0,
+                "replay_acceptance": {"passed": True},
+                "selected_profile": {
+                    "level_window_hours": 1.0,
+                    "level_exclusion_hours": 0.25,
+                    "minimum_level_samples": 20,
+                },
+            }
+            for series_id in required
+        }
+        failures = replay.validate_profile_apply_readiness(
+            required, set(required), report
+        )
+        self.assertTrue(any("causal six-week reference coverage must be at least 80%" in item for item in failures))
+        self.assertTrue(any("both the 28-day selection and 7-day holdout windows" in item for item in failures))
+
+    def test_causal_reference_fallback_is_strictly_gated_for_selection_and_holdout(self):
+        timestamps = np.arange(10, dtype=np.int64) * 120_000
+        model = pd.DataFrame({
+            "timestamp_ms": timestamps,
+            "has_reference": [True, True, True, True, True, True, True, True, True, True],
+        })
+        result = replay.with_causal_reference_support(
+            {"status": "not_activated", "coverage_ratio": None},
+            model,
+            selection_start_ms=0,
+            holdout_start_ms=5 * 120_000,
+            latest_ms=9 * 120_000,
+        )
+        self.assertEqual(result["status"], "six_week_reference")
+        self.assertFalse(result["core_baseline_used"])
+        self.assertEqual(result["selection_reference_coverage_ratio"], 1.0)
+        self.assertEqual(result["holdout_reference_coverage_ratio"], 1.0)
+
+        weak_holdout = model.copy()
+        weak_holdout.loc[5:7, "has_reference"] = False
+        blocked = replay.with_causal_reference_support(
+            {"status": "not_activated", "coverage_ratio": None},
+            weak_holdout,
+            selection_start_ms=0,
+            holdout_start_ms=5 * 120_000,
+            latest_ms=9 * 120_000,
+        )
+        self.assertEqual(blocked["status"], "not_activated")
+        self.assertLess(blocked["holdout_reference_coverage_ratio"], 0.80)
+
+
     def test_profile_apply_fails_closed_on_missing_baseline_coverage_or_replay(self):
         required = [
             "SHAD_RUBIKA_SESSIONS",
@@ -379,7 +464,7 @@ class FormulaV4ReplayTests(unittest.TestCase):
             required, set(required), report
         )
         self.assertEqual(len(failures), 8)
-        self.assertTrue(any("no validated active or unactivated Core Baseline" in item for item in failures))
+        self.assertTrue(any("no validated Core Baseline or sufficiently supported causal six-week reference" in item for item in failures))
         self.assertTrue(any("coverage must be at least 80%" in item for item in failures))
         self.assertTrue(any("guardrails did not pass" in item for item in failures))
         self.assertTrue(any("no candidate had sufficient READY coverage" in item for item in failures))

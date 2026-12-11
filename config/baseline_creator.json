@@ -1,7 +1,7 @@
 {
-  "baseline_window_days": 84,
+  "baseline_window_days": 100,
   "max_fill_missing_points": 2,
   "max_parallel_panels": 4,
-  "description": "Formula-v3 Baseline Studio accepts one, several, or all selected History panels per run. Panel-level concurrency is capped by max_parallel_panels; formula calculations use config/baseline.json -> algorithm.formula_v3.reference_workers. History data is read from immutable History runs; Baseline never queries Grafana.",
-  "min_samples_ready_source": "Not used by Formula v3; READY is gated by the configured 14-day calibration coverage ratio."
+  "description": "Baseline Studio defaults to a 100-day window. Collector V4 Shad/Rubika builds run Traffic and Sessions together, require at least 98 days of actual history, perform the 28-day selection plus 7-day holdout Replay, then prepare the Formula V4 Live cache and checkpoints. Core Active Baseline is never changed.",
+  "min_samples_ready_source": "Legacy compatibility setting only. Formula V4 READY requires valid causal reference, fresh Level support, finite empirical bands and sufficient effective calibration evidence; 14-day coverage is a confidence diagnostic, not the direct READY gate."
 }

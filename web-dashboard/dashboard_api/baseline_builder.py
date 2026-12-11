@@ -543,6 +543,10 @@ def _info_payload() -> dict[str, Any]:
             "maximum_window_days": MAX_WINDOW_DAYS,
             "max_fill_missing_points": int(creator.get("max_fill_missing_points") or 2),
             "reference_workers": int(formula_cfg.get("reference_workers") or 5),
+            "formula_v4_replay_minimum_history_days": int(
+                (formula_cfg.get("level_profile_policy") or {}).get("minimum_history_days") or 98
+            ),
+            "formula_v4_history_context_days": int(formula_cfg.get("history_context_days") or 100),
             "formula_v3": formula_cfg,
             "timezone": str(_read_json(PROJECT_ROOT / "history_collector" / "config.json").get("timezone") or "Asia/Tehran"),
         },
@@ -778,16 +782,24 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
         raise BaselineStudioError(
             f"window_days must be between {minimum_window} and {MAX_WINDOW_DAYS}."
         )
-    # Formula v3 readiness is controlled by its 14-day calibration coverage.
-    # Keep the worker's legacy argument at 1 only for interface compatibility.
+    # Formula V4 readiness is timestamp-level and does not use the legacy
+    # per-weekday min-samples argument. Keep 1 only for worker interface compatibility.
     min_samples_ready = 1
-    # Formula v3 uses a six-week causal reference plus a 14-day calibration
-    # warm-up; the legacy per-weekday minimum-sample rule does not apply.
 
     source_type = str(payload.get("source_type") or "history_collection").strip().casefold()
     collector_v4_mode = source_type == "collector_v4"
     if source_type not in {"history_collection", "collector_v4"}:
         raise BaselineStudioError("Unsupported Baseline source_type.")
+    if collector_v4_mode:
+        minimum_replay_days = int(
+            info["settings"].get("formula_v4_replay_minimum_history_days") or 98
+        )
+        if window_days < minimum_replay_days:
+            raise BaselineStudioError(
+                f"Collector V4 Formula V4 builds require at least {minimum_replay_days} days "
+                "of requested history so the 28-day selection, 7-day holdout and causal "
+                "model context are not presented as a complete profile replay."
+            )
 
     history_collection_id = str(payload.get("history_collection_id") or "").strip()
     if collector_v4_mode:
@@ -868,6 +880,20 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             raise BaselineStudioError(f"Formula v3 requires a 120-second cadence; {item['series_id']} is configured for {item.get('source_interval_seconds')} seconds.")
         selected_folders.append(folder)
         selected_history_panels.append((folder, item, history_panel))
+
+    if collector_v4_mode:
+        required_series = {"SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"}
+        selected_series = {
+            str(item.get("series_id") or "").strip()
+            for _folder, item, _history_panel in selected_history_panels
+        }
+        if selected_series != required_series:
+            missing = sorted(required_series - selected_series)
+            raise BaselineStudioError(
+                "Collector V4 Baseline + Formula V4 profile replay is a coordinated two-series "
+                "operation. Select both Shad/Rubika Traffic and Sessions together. "
+                + (f"Missing: {', '.join(missing)}." if missing else "Unexpected Series selection.")
+            )
 
     date = str(selected_collection.get("date") or "")
     source_run_id = str(selected_collection.get("run_id") or "")

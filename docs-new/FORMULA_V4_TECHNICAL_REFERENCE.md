@@ -9,7 +9,7 @@
 
 Formula V4 replaces the V3 statistical path for the Shad/Rubika anomaly preview and Shadow output. It does not replace the Core Baseline, publish an Active Pointer, modify Collector raw data, or make an operational decision.
 
-The current implementation revision is 4.0.2 (Level freshness, pooled weighted empirical calibration, and raw-unit Band Efficiency). The implementation deliberately keeps the existing module, API entry point, request fields, and dashboard navigation names where they are compatibility contracts. The algorithm revision and point payload identify the V4 semantics.
+The current implementation revision is 4.2.0 (Level freshness, pooled weighted empirical calibration, and raw-unit Band Efficiency). The implementation deliberately keeps the existing module, API entry point, request fields, and dashboard navigation names where they are compatibility contracts. The algorithm revision and point payload identify the V4 semantics.
 
 ## 2. Three independent references
 
@@ -173,9 +173,10 @@ python scripts/replay_formula_v4.py
 
 The default is read-only. It:
 - reads registered Series from Collector V4;
-- evaluates a 100-day causal history;
+- reads the configured 100-day causal context and requires at least 98 days of actual timestamp span per Series;
 - compares 30-minute, 1-hour, 2-hour, 4-hour, and 6-hour Level windows (plus the carried-forward control);
 - uses 28 days for selection and keeps the latest seven days as holdout;
+- requires both Shad/Rubika Series in the same profile-apply run; a one-Series apply is rejected;
 - scores WAPE, bias, 50/80/95 coverage, 95% relative width, outside-band duration, and Level absorption;
 - uses a 5% minimum improvement and holdout guardrails;
 - applies a seven-day minimum interval between profile changes;
@@ -190,13 +191,29 @@ python scripts/replay_formula_v4.py --series-id SHAD_RUBIKA_SESSIONS
 
 The command also evaluates synthetic spikes, drops, ramps, persistent shifts, recovery time, flatline, an exact five-hour data gap, stale-feed age, duplicate timestamps, and a 60-second timestamp shift. Spike/ramp/persistent event results are measured with paired clean-vs-injected counterfactual runs; only evidence and alerts newly introduced by the injection count toward event detection. An isolated one-point spike must show S95 evidence without Warning or Critical. The Stale Feed scenario invokes the same `_apply_feed_freshness` function used by the API. Replay also reports 50/80/95 coverage in fixed two-hour bins (minimum 50 valid samples spanning at least 90 minutes) and Warning/Critical time occupancy on unmodified telemetry. Because raw production samples have no incident labels, unmodified-history alert occupancy is not asserted to be a false-positive rate. It reports Tehran hour/weekday residual recurrence. It does **not** introduce a time-of-day Level correction automatically.
 
-After reviewing the JSON report, a passing profile can be persisted with an explicit action:
+For a manual replay, a passing profile can still be persisted explicitly:
 
-\`\`\`powershell
+```powershell
 python scripts/replay_formula_v4.py --apply
-\`\`\`
+```
 
-The apply path is fail-closed: in addition to the 28-day selection and seven-day holdout, the chosen profile must pass both persistent-shift directions (including independent Seasonal Reference preservation, Level absorption and recovery), both sudden spikes, both ramps, flatline, data-gap, duplicate, timestamp-shift and stale-feed-policy checks. A failed scenario changes the decision to BLOCKED_STRESS_GUARDRAIL and prevents profile persistence. Persistent shifts must also meet the Warning/Critical timestamp limits defined above; isolated single-point spikes are expected to be visible in S95 without creating a persistence alert. The apply path creates a backup of \`config/baseline.json\` before atomically updating only the selected \`level_profiles\`. It does not edit raw telemetry, artifacts, the live Shadow cache, the active Baseline pointer, or Core.
+The apply path is fail-closed. In addition to the 28-day selection and seven-day holdout, both Series must pass the persistent-shift, spike, ramp, flatline, data-gap, duplicate, timestamp-shift and stale-feed guardrails. Persistent shifts must meet the Warning/Critical timing limits; isolated spikes must produce S95 evidence without a persistence alert.
+
+A validated active or unactivated Core Baseline may supply the seasonal center. When neither exists, Formula V4 may use its native strictly-past six-week reference, but only when reference support is at least 80% independently in both the 28-day selection and seven-day holdout windows. The Replay does not create a same-window Core Baseline candidate, which would leak future holdout observations into earlier predictions.
+
+The apply path backs up `config/baseline.json` and atomically updates only the selected `level_profiles`. It never activates or changes a Core Baseline pointer, raw Collector data, or the Live cache.
+
+### Baseline Studio integration
+
+For the Collector V4 Shad/Rubika source, Baseline Studio is a coordinated two-Series workflow:
+
+1. It requires both Traffic and Sessions and at least 98 days of requested history; the default is 100 days.
+2. The Worker runs the paired 28-day selection / 7-day holdout Replay with `--apply`.
+3. If both Series pass, the selected profiles are persisted before the final per-Series Formula V4 artifacts are built, so those artifacts record and use the selected profile.
+4. The Worker then evaluates the latest 180 canonical observations per graph through the same Live Formula V4 engine. It verifies that both the derived display cache and restart-safe checkpoint were persisted.
+5. A run is marked `READY_FOR_LIVE` only when both graph windows are fully READY and both caches/checkpoints exist. Any failed Replay gate or incomplete preparation leaves the run at `completed_with_errors`; Core Active Baseline remains unchanged.
+
+History Collection builds remain independent previews and do not trigger the Shad/Rubika paired Replay.
 
 The previous Sessions drift script is retained as a small compatibility entry point to the shared V4 Replay command.
 
