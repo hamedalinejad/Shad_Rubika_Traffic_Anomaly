@@ -158,7 +158,7 @@ def build_formula_v3_walk_forward(
     alert_critical_streak = int(cfg.get("alert_critical_streak", 10))
     alert_critical_score = float(cfg.get("alert_critical_score", 1.5))
     alert_critical_score_streak = int(cfg.get("alert_critical_score_streak", 3))
-    seasonal_reference_sigma_limit = float(cfg.get("seasonal_reference_sigma_limit", 3.0))
+    seasonal_reference_sigma_limit = float(cfg.get("seasonal_reference_sigma_limit", 2.5))
     seasonal_reference_min_log_deviation = float(cfg.get("seasonal_reference_min_log_deviation", 0.05))
     seasonal_reference_floor_log = float(cfg.get("seasonal_reference_floor_log", 0.01))
     seasonal_reference_freeze_release_samples = int(
@@ -1377,7 +1377,7 @@ def build_formula_v3_walk_forward(
     metadata = {
         "algorithm": "causal_weekly_reference_adaptive_level_hierarchical_error_calibration_v4",
         "algorithm_version": 4,
-        "algorithm_revision": "4.3.0",
+        "algorithm_revision": "4.3.1",
         "level_mask_version": 5,
         "artifact_schema_version": 3,
         "expected_output_scale": "raw",
