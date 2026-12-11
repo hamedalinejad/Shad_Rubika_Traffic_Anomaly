@@ -1892,9 +1892,9 @@ def _shadow_curves_background(payload: dict[str, Any]) -> tuple[int, dict[str, A
                 ) from exc
             if state.get("identity") == identity:
                 state["last_completed_result"] = completed
-                return 200, _shadow_response_with_calculation_id(
-                    completed, identity, "completed"
-                )
+                # Preserve the legacy completed-response contract. A job ID
+                # is needed only for the status-only polling path while running.
+                return 200, completed
             # The source revision/window moved while the previous build was
             # running. Preserve its overlapping causal points as a non-READY
             # preview, then queue one build for the newest request.
