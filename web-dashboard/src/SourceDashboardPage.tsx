@@ -640,7 +640,9 @@ function QueryAnalytics({
         <small>
           {historical
             ? "Historical window is fixed · Live tail polling is paused while browsing history"
-            : `Latest source tail refreshes every ${refreshIntervalSeconds} seconds · Formula V4 is updated only for changed source timestamps · Baseline curves are not reloaded during tail polling`}
+            : refreshIntervalSeconds === 120
+              ? "Latest source tail refreshes every 120 seconds · Formula V4 is updated only for changed source timestamps · Baseline curves are not reloaded during tail polling"
+              : "Latest data auto-refreshes every 30 seconds; historical windows stay fixed · Formula V3 evaluates all selected timestamps (up to 10,000 per series)"}
         </small>
       </div>
       {queryCards.length ? (
