@@ -9,7 +9,7 @@
 
 Formula V4 replaces the V3 statistical path for the Shad/Rubika anomaly preview and Shadow output. It does not replace the Core Baseline, publish an Active Pointer, modify Collector raw data, or make an operational decision.
 
-The current implementation revision is 4.2.0 (Level freshness, pooled weighted empirical calibration, and raw-unit Band Efficiency). The implementation deliberately keeps the existing module, API entry point, request fields, and dashboard navigation names where they are compatibility contracts. The algorithm revision and point payload identify the V4 semantics.
+The current implementation revision is **4.3.6**. It retains Level freshness, pooled weighted empirical calibration, and raw-unit Band Efficiency, and adds an independent Seasonal Reference break score with a Level/Calibration Freeze policy. The implementation deliberately keeps the existing module, API entry point, request fields, and dashboard navigation names where they are compatibility contracts. The Live cache model revision is 25 and the durable checkpoint schema is 4; prior revisions are not reused.
 
 ## 2. Three independent references
 
@@ -28,6 +28,14 @@ ReferenceSigma_t = 1.4826\cdot MAD(R_t)
 ReferenceSigma has **no fixed 0.07 floor**. It describes historical dispersion only. It is not used to admit Level samples and it does not determine empirical prediction-band width.
 
 The reference remains independent from the adaptive correction. A sustained shift can move Adaptive Expected while the original seasonal reference continues to show a structural deviation.
+
+The independent Seasonal Reference break score is:
+
+\\[
+S_{ref,t}=\\frac{|r_t|}{\\max(ReferenceSigma_t, ReferenceFloor)}
+\\]
+
+`AdaptationScale` is deliberately excluded from this denominator. The configured `seasonal_reference_floor_log` is 0.01; the current break threshold is 2.5 and the minimum absolute log1p deviation is 0.05. A qualified break freezes Level updates and prevents its samples from training Calibration or entering Level/Trend history. Freeze releases only after three consecutive qualified observations with `Sref < 1.5` and absolute residual below 0.05. Missing or unqualified reference observations do not count as recovery.
 
 ### 2.2 Adaptive Expected
 
@@ -117,7 +125,7 @@ For a positive forecast error the denominator is the positive 97.5% error width;
 - \(|S95|>1\): outside the empirical 95% interval.
 - \(|S95|>1.5\): critical score evidence, subject to persistence.
 
-The independent Seasonal Reference break is also retained as anomaly evidence. Thus a persistent shift cannot become invisible merely because Adaptive Expected has started to follow it.
+The statistical `outside_95` field remains a raw band-membership result: `|S95| > 1` means the point is outside the empirical 95% interval. The operational persistence-alert path applies the configured `alert_s95_margin = 1.05`; this does not modify S95, the reported `outside_95` flag, or any 50/80/95 band. A qualified Seasonal Reference break remains independent anomaly evidence, so a persistent shift cannot become invisible merely because Adaptive Expected has started to follow it.
 
 Initial persistence policy:
 - Warning: three consecutive samples with anomaly evidence.
@@ -218,13 +226,17 @@ History Collection builds remain independent previews and do not trigger the Sha
 
 The previous Sessions drift script is retained as a small compatibility entry point to the shared V4 Replay command.
 
-## 7. Cache and API compatibility
+## 7. Cache, Collector, and dashboard update contract
 
-- The API path remains \`dashboard_api.web_dashboard_live_formula_v3\` to preserve existing callers.
-- Cache model revision is 15 and the fingerprint includes \`model-v4\`; old model/cache payloads are not reused.
-- The live causal context is 100 days to cover the longest dependency horizon.
-- The top-level \`effective_level_parameters\` metadata is copied into Diagnostics for the existing UI consumer.
-- Formula V4 remains Preview/Shadow only. No Core, active baseline, or rule semantics were changed.
+- The API path remains `dashboard_api.web_dashboard_live_formula_v3` to preserve existing callers.
+- Live Formula algorithm revision is 4.3.6, cache model revision is 25, and checkpoint schema is 4. Old model/cache payloads are not reused.
+- The live causal context is 100 days; Baseline Studio requires at least 98 days and at least 98% model-eligible source coverage before publishing a snapshot.
+- Collector initial-history success is revalidated against first/last timestamps, per-chunk usable coverage, and the exact historical chunk ledger. A stale `success` metadata marker cannot by itself authorize incremental mode.
+- Moving raw rows between Hot and Cold is a physical storage operation and does not increment the logical source revision.
+- Checkpoint history is stored as compressed Parquet Base plus SQLite Delta rows; ordinary appends write only new rows, with compaction after 500 accumulated delta rows.
+- Shad/Rubika Live source tails refresh every 120 seconds with a 15-minute overlap. This update merges changed timestamps only; Core Baseline curves and historical Formula V4 windows are not reloaded. An in-progress Formula V4 calculation is polled by calculation ID, so the 15-second status request does not resubmit model timestamps.
+- The top-level `effective_level_parameters` metadata is copied into Diagnostics for the existing UI consumer.
+- Formula V4 remains Preview/Shadow only. No Core Active Baseline pointer or rule semantics are changed.
 
 ## 8. Deferred by design
 
