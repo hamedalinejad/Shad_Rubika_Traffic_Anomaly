@@ -866,8 +866,12 @@ class GraphStore:
         ranges,
         *,
         interval_seconds: int = 120,
+        minimum_coverage_ratio: float = 0.98,
     ) -> list[tuple[int, int]]:
-        """Reconcile durable chunk status with the points that still exist in Hot/Cold."""
+        """Reconcile durable chunk status with actual eligible Hot/Cold coverage."""
+        minimum_coverage_ratio = float(minimum_coverage_ratio)
+        if not math.isfinite(minimum_coverage_ratio) or not 0.0 < minimum_coverage_ratio <= 1.0:
+            raise ValueError("minimum_coverage_ratio must be between 0 and 1.")
         incomplete: list[tuple[int, int]] = []
         audits = self.audit_initial_ranges_coverage(
             ranges, interval_seconds=interval_seconds
@@ -882,7 +886,7 @@ class GraphStore:
                 ).fetchone()
             previous_status = str(row[0] if row else "").casefold()
 
-            if audit["missing_points"] > 0:
+            if audit["coverage_ratio"] < minimum_coverage_ratio:
                 self.record_chunk(
                     start_ms,
                     end_ms,
@@ -893,7 +897,8 @@ class GraphStore:
                     error=(
                         "Stored history integrity check found "
                         f"{audit['missing_points']}/{audit['expected_points']} missing "
-                        "two-minute source slots."
+                        f"two-minute source slots (coverage={audit['coverage_ratio']:.2%}, "
+                        f"minimum={minimum_coverage_ratio:.2%})."
                     ),
                 )
                 incomplete.append((start_ms, end_ms))
