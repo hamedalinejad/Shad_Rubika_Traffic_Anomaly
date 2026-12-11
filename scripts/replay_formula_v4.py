@@ -41,6 +41,10 @@ SELECTION_DAYS = 28
 HOLDOUT_DAYS = 7
 HYSTERESIS = 0.05
 MIN_DAYS_BETWEEN_CHANGES = 7
+PROFILE_APPLY_REQUIRED_SERIES = (
+    "SHAD_RUBIKA_SESSIONS",
+    "SHAD_RUBIKA_TRAFFIC",
+)
 
 
 def finite(value: Any) -> float | None:
@@ -685,6 +689,77 @@ def evaluate_data_quality_scenarios(
 
 
 
+
+
+def validate_profile_apply_readiness(
+    requested_series: list[str],
+    registered_series: set[str],
+    series_report: dict[str, Any],
+) -> list[str]:
+    """Require both Shad/Rubika profiles to pass data, Baseline and replay gates."""
+    required = [
+        series_id for series_id in PROFILE_APPLY_REQUIRED_SERIES
+        if series_id in registered_series
+    ]
+    failures: list[str] = []
+    missing_requested = sorted(set(required) - set(requested_series))
+    if missing_requested:
+        failures.append(
+            "Both Shad/Rubika model series must be included in the same --apply run; "
+            f"missing: {', '.join(missing_requested)}."
+        )
+    if not required:
+        failures.append(
+            "Neither required Shad/Rubika Formula V4 series is registered."
+        )
+    for series_id in required:
+        result = series_report.get(series_id)
+        if not isinstance(result, dict) or result.get("status") != "REPLAY_COMPLETED":
+            status = result.get("status") if isinstance(result, dict) else "not_requested"
+            failures.append(
+                f"{series_id}: a complete 28-day selection + 7-day holdout replay "
+                f"is required (status={status})."
+            )
+            continue
+
+        baseline = result.get("active_core_baseline") or {}
+        baseline_status = str(baseline.get("status") or "")
+        if baseline_status not in {"active", "candidate_not_activated"}:
+            failures.append(
+                f"{series_id}: no validated active or unactivated Core Baseline "
+                f"was available (status={baseline_status or 'unknown'})."
+            )
+        coverage = finite(baseline.get("coverage_ratio"))
+        if coverage is None or coverage < 0.80:
+            failures.append(
+                f"{series_id}: Core Baseline READY-slot coverage must be at least "
+                f"80% (observed={coverage})."
+            )
+
+        acceptance = result.get("replay_acceptance") or {}
+        if acceptance.get("passed") is not True:
+            failures.append(
+                f"{series_id}: replay stress/data-quality guardrails did not pass."
+            )
+        if result.get("best_selection_candidate") is None:
+            failures.append(
+                f"{series_id}: no candidate had sufficient READY coverage in both "
+                "selection and holdout windows."
+            )
+        profile = result.get("selected_profile") or {}
+        for key in (
+            "level_window_hours",
+            "level_exclusion_hours",
+            "minimum_level_samples",
+        ):
+            if finite(profile.get(key)) is None:
+                failures.append(
+                    f"{series_id}: selected profile is missing valid {key}."
+                )
+                break
+    return failures
+
+
 def evaluate_replay_guardrails(
     stress_report: dict[str, Any],
     data_quality_report: dict[str, Any],
@@ -1128,12 +1203,18 @@ def main() -> None:
             if profile_selection_decision and not replay_acceptance["passed"]:
                 decision = "BLOCKED_STRESS_GUARDRAIL"
 
+            profile_was_changed = decision in {
+                "SELECT_NEW_PROFILE", "SELECT_PROFILE_NO_READY_CONTROL"
+            }
             profile_to_store = {
                 **chosen_profile,
-                "selection_status": "auto_replay" if decision in {"SELECT_NEW_PROFILE", "SELECT_PROFILE_NO_READY_CURRENT_CONTROL"} else str(current.get("selection_status") or "replay_evaluated_current"),
+                "selection_status": (
+                    "auto_replay" if profile_was_changed
+                    else "replay_evaluated_current"
+                ),
                 "selected_at_utc": (
                     datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-                    if decision in {"SELECT_NEW_PROFILE", "SELECT_PROFILE_NO_READY_CURRENT_CONTROL"} else selected_at or None
+                    if profile_was_changed else selected_at or None
                 ),
                 "validation_score": {
                     "selection_score_28d": chosen["selection_28d"]["score"],
@@ -1143,7 +1224,15 @@ def main() -> None:
                     "stress_guardrails_passed": replay_acceptance["passed"],
                 },
             }
-            if args.apply and decision in {"SELECT_NEW_PROFILE", "SELECT_PROFILE_NO_READY_CURRENT_CONTROL"} and replay_acceptance["passed"]:
+            if (
+                args.apply
+                and series_id in PROFILE_APPLY_REQUIRED_SERIES
+                and replay_acceptance["passed"]
+                and decision != "BLOCKED_STRESS_GUARDRAIL"
+                and chosen is not None
+            ):
+                # --apply persists an accepted current profile as evaluated too;
+                # it does not require a parameter change to clear pending replay.
                 profiles_to_apply[series_id] = profile_to_store
 
             report["series"][series_id] = {
@@ -1178,17 +1267,38 @@ def main() -> None:
                 recent["profile_window_hours"] = chosen["window_hours"]
                 csv_frames.append(recent)
 
-    if args.apply and profiles_to_apply:
-        baseline_cfg.setdefault("algorithm", {}).setdefault("formula_v3", {})["level_profiles"] = {
-            **current_profiles,
-            **profiles_to_apply,
-        }
-        backup = baseline_path.with_suffix(".json.bak")
-        shutil.copy2(baseline_path, backup)
-        write_json_atomic(baseline_path, baseline_cfg)
-        report["selection_applied"] = True
-        report["backup_config"] = str(backup)
-        report["applied_series"] = sorted(profiles_to_apply)
+    if args.apply:
+        apply_failures = validate_profile_apply_readiness(
+            requested,
+            set(registry),
+            report["series"],
+        )
+        if apply_failures:
+            profiles_to_apply.clear()
+            report["selection_applied"] = False
+            report["apply_blocked"] = True
+            report["apply_blocked_reasons"] = apply_failures
+        elif not all(
+            series_id in profiles_to_apply
+            for series_id in PROFILE_APPLY_REQUIRED_SERIES
+            if series_id in registry
+        ):
+            report["selection_applied"] = False
+            report["apply_blocked"] = True
+            report["apply_blocked_reasons"] = [
+                "No complete, guardrail-passing profile pair is available to persist."
+            ]
+        else:
+            baseline_cfg.setdefault("algorithm", {}).setdefault("formula_v3", {})["level_profiles"] = {
+                **current_profiles,
+                **profiles_to_apply,
+            }
+            backup = baseline_path.with_suffix(".json.bak")
+            shutil.copy2(baseline_path, backup)
+            write_json_atomic(baseline_path, baseline_cfg)
+            report["selection_applied"] = True
+            report["backup_config"] = str(backup)
+            report["applied_series"] = sorted(profiles_to_apply)
 
     combined = pd.concat(csv_frames, ignore_index=True) if csv_frames else pd.DataFrame()
     csv_path = output_dir / f"formula_v4_replay_{stamp}.csv"
