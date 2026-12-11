@@ -116,12 +116,14 @@
           "validation_score": null
         },
         "SHAD_RUBIKA_SESSIONS": {
-          "level_window_hours": 6,
-          "level_exclusion_hours": 0.5,
-          "minimum_level_samples": 90,
+          "level_window_hours": 1,
+          "level_exclusion_hours": 0.25,
+          "minimum_level_samples": 20,
           "level_admission_sigma_limit": 3.0,
           "level_admission_sigma_floor_log": 0.07,
-          "selection_status": "v3_1_compatibility_guard_pending_replay",
+          "level_winsorization_passes": 1,
+          "level_winsor_radius_floor_log": 0.07,
+          "selection_status": "single_pass_1h_pending_replay",
           "validation_score": null
         }
       },
