@@ -160,7 +160,9 @@
       "description": "Formula V4 Shadow-only model. Per-series Level profiles are carried forward until an explicit 28-day walk-forward + 7-day holdout replay selects them automatically.",
       "calibration_width_floor_log": 0.01,
       "history_context_days": 100,
-      "minimum_source_coverage_ratio": 0.98
+      "minimum_source_coverage_ratio": 0.98,
+      "seasonal_reference_floor_log": 0.01,
+      "seasonal_reference_freeze_release_samples": 3
     }
   }
 }
