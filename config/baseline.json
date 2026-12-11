@@ -163,7 +163,8 @@
       "minimum_source_coverage_ratio": 0.98,
       "seasonal_reference_floor_log": 0.01,
       "seasonal_reference_freeze_release_samples": 3,
-      "alert_s95_margin": 1.05
+      "alert_s95_margin": 1.05,
+      "seasonal_reference_release_sigma_limit": 1.5
     }
   }
 }
