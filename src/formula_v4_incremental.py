@@ -265,6 +265,7 @@ def append_formula_v4_points(
             < level_admission_sigma_limit
             * np.maximum(history_sigma, level_admission_sigma_floor_log)
         )
+    history_level_eligible = history_level_eligible.tolist()
 
     # Weekly reference lookup is immutable for old slots and updated only
     # when each new observation has been evaluated.
