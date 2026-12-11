@@ -151,8 +151,10 @@ class FormulaV4IncrementalTests(unittest.TestCase):
 
             def lookup(self, requested_series_id, weekday_index, slot_index):
                 self.assert_series(requested_series_id)
-                self.assertGreaterEqual(weekday_index, 0)
-                self.assertGreaterEqual(slot_index, 0)
+                if not (0 <= int(weekday_index) <= 6 and 0 <= int(slot_index) < 720):
+                    raise AssertionError(
+                        f"invalid Baseline key: weekday={weekday_index}, slot={slot_index}"
+                    )
                 return {
                     "status": "READY",
                     "median": 1_200.0,
