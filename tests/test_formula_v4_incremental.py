@@ -134,7 +134,7 @@ class FormulaV4IncrementalTests(unittest.TestCase):
 
         class CandidateStore:
             _formula_v4_candidate_pointers = {
-                series_id: {
+                "SHAD_RUBIKA_SESSIONS": {
                     "baseline_id": "candidate-001",
                     "panel_folder": "shad_sessions",
                     "artifact": "data/baseline/shad_sessions/versions/candidate-001/baseline.parquet",
@@ -162,7 +162,7 @@ class FormulaV4IncrementalTests(unittest.TestCase):
 
             @staticmethod
             def assert_series(requested_series_id):
-                if requested_series_id != series_id:
+                if requested_series_id != "SHAD_RUBIKA_SESSIONS":
                     raise AssertionError(requested_series_id)
 
         source = pd.DataFrame({
