@@ -564,10 +564,11 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
             expected_initial_chunk_count = len(
                 _chunk_ranges(requested_from, requested_to, initial_chunk_days)
             )
-            initial_chunk_status = store.chunk_status_counts(
-                requested_from,
-                requested_to,
-                historical_backfill=True,
+            expected_initial_ranges = _chunk_ranges(
+                requested_from, requested_to, initial_chunk_days
+            )
+            initial_chunk_status = store.historical_chunk_status_counts(
+                expected_initial_ranges
             )
             initial_chunk_count = sum(initial_chunk_status.values())
             unresolved_initial_chunks = sum(
