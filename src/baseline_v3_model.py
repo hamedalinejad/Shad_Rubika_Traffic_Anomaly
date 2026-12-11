@@ -937,6 +937,8 @@ def build_formula_v3_walk_forward(
             timestamp_gap_ms[index] = elapsed - GRID_INTERVAL_MS
             flatline_transitions = 0
             flatline_start_ms = int(timestamps[index])
+            flatline_start_ms_values[index] = flatline_start_ms
+            flatline_transition_values[index] = flatline_transitions
             continue
         if y_raw[index] == y_raw[index - 1]:
             if flatline_transitions == 0:
@@ -1064,8 +1066,8 @@ def build_formula_v3_walk_forward(
         "reference_sigma": reference_sigma,
         "sigma": reference_sigma,
         "adaptation_scale": adaptation_scale,
-        "local_trend": local_trend.reindex(utc_index).to_numpy(dtype=np.float64),
-        "detrended_residual": detrended.reindex(utc_index).to_numpy(dtype=np.float64),
+        "local_trend": local_trend.reindex(shifted_index).to_numpy(dtype=np.float64),
+        "detrended_residual": detrended.reindex(shifted_index).to_numpy(dtype=np.float64),
         "residual": residual,
         "prior_level": prior_level,
         "first_winsorized": first_winsorized,
@@ -1124,6 +1126,7 @@ def build_formula_v3_walk_forward(
         "flatline_duration_ms": flatline_duration_ms,
         "flatline_start_ms": flatline_start_ms_values,
         "flatline_transitions": flatline_transition_values,
+        "anomaly_streak": excursion_count,
         "excursion_count": excursion_count,
         "excursion_duration_ms": excursion_duration_ms,
         "warning_start_ms": warning_start_ms,
