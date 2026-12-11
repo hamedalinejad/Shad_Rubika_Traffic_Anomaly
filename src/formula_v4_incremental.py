@@ -1,0 +1,769 @@
+"""Append-only Formula V4 point evaluator.
+
+Advances a completed walk-forward checkpoint using only newly appended
+canonical observations. Source mutations are detected by the caller and must
+fall back to the authoritative batch replay.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from src.baseline_v3_model import _weighted_empirical_quantiles
+
+GRID_MS = 120_000
+DAY_MS = 86_400_000
+WEEK_MS = 7 * DAY_MS
+
+
+def _finite(value: Any) -> float | None:
+    if isinstance(value, (bool, np.bool_)):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if np.isfinite(number) else None
+
+
+def _bool(value: Any) -> bool:
+    if value is None or (isinstance(value, float) and np.isnan(value)):
+        return False
+    return bool(value)
+
+
+def _number(row: Mapping[str, Any], key: str, default: float = np.nan) -> float:
+    value = _finite(row.get(key))
+    return float(default) if value is None else value
+
+
+def _window(
+    frame: pd.DataFrame,
+    timestamp_ms: int,
+    start_offset_ms: int,
+    end_offset_ms: int,
+) -> pd.DataFrame:
+    timestamps = pd.to_numeric(
+        frame.get("timestamp_ms", pd.Series(dtype=np.int64)),
+        errors="coerce",
+    )
+    lower = int(timestamp_ms) + int(start_offset_ms)
+    upper = int(timestamp_ms) + int(end_offset_ms)
+    return frame.loc[(timestamps >= lower) & (timestamps <= upper)]
+
+
+def _median_field(frame: pd.DataFrame, field: str) -> float:
+    if frame.empty or field not in frame:
+        return float("nan")
+    values = pd.to_numeric(frame[field], errors="coerce").to_numpy(dtype=np.float64)
+    values = values[np.isfinite(values)]
+    return float(np.median(values)) if values.size else float("nan")
+
+
+def _profile_config(config: dict[str, Any], series_id: str) -> dict[str, Any]:
+    cfg = dict(config)
+    profiles = cfg.get("level_profiles")
+    profile = profiles.get(series_id, {}) if isinstance(profiles, dict) else {}
+    if isinstance(profile, dict):
+        cfg.update({
+            key: value for key, value in profile.items()
+            if key in {
+                "level_window_hours", "level_exclusion_hours",
+                "minimum_level_samples",
+            }
+        })
+    return cfg
+
+
+def append_formula_v4_points(
+    checkpoint: pd.DataFrame,
+    new_observations: pd.DataFrame,
+    *,
+    config: dict[str, Any],
+    series_id: str,
+) -> pd.DataFrame:
+    """Advance an existing model checkpoint by processing only new rows."""
+    if new_observations is None or new_observations.empty:
+        return pd.DataFrame()
+    if checkpoint is None or checkpoint.empty:
+        raise ValueError("Incremental Formula V4 requires a non-empty checkpoint.")
+
+    cfg = _profile_config(config, series_id)
+    level_window_hours = float(cfg.get("level_window_hours", 2.0))
+    level_exclusion_hours = float(cfg.get("level_exclusion_hours", 0.25))
+    minimum_level_samples = int(cfg.get(
+        "minimum_level_samples",
+        max(12, int(round(level_window_hours * 30 * 0.5))),
+    ))
+    adaptation_scale_floor = float(cfg.get("adaptation_scale_floor", 0.01))
+    winsor_clip_scale = float(cfg.get("winsor_clip_scale", 4.0))
+    max_level_abs_log = float(cfg.get("max_level_abs_log", 0.80))
+    max_level_step_log_per_sample = float(cfg.get("max_level_step_log_per_sample", 0.003))
+    calibration_primary_days = float(cfg.get("calibration_primary_days", 56))
+    calibration_fallback_days = float(cfg.get("calibration_fallback_days", 14))
+    calibration_min_primary_samples = int(cfg.get("calibration_min_primary_samples", 4))
+    calibration_min_secondary_samples = int(cfg.get("calibration_min_secondary_samples", 7))
+    calibration_min_global_samples = int(cfg.get("calibration_min_global_samples", 500))
+    calibration_min_effective_samples = float(cfg.get("calibration_min_effective_samples", 5))
+    calibration_width_floor_log = float(cfg.get("calibration_width_floor_log", 0.01))
+    alert_warning_streak = int(cfg.get("alert_warning_streak", 3))
+    alert_critical_streak = int(cfg.get("alert_critical_streak", 10))
+    alert_critical_score = float(cfg.get("alert_critical_score", 1.5))
+    alert_critical_score_streak = int(cfg.get("alert_critical_score_streak", 3))
+    seasonal_reference_sigma_limit = float(cfg.get("seasonal_reference_sigma_limit", 3.0))
+    seasonal_reference_min_log_deviation = float(cfg.get("seasonal_reference_min_log_deviation", 0.05))
+    minimum_reference_samples = int(cfg.get("minimum_reference_samples", 18))
+    minimum_reference_weeks = int(cfg.get("minimum_reference_weeks", 4))
+
+    required = {
+        "timestamp_ms", "value_raw", "value_log1p", "residual", "sigma",
+        "has_reference", "first_winsorized", "clean_residual",
+        "detrended_residual", "level_candidate", "level",
+        "last_level_update_timestamp_ms", "forecast_error",
+        "calibration_inlier", "calibrated", "outside_95",
+        "anomaly_status", "anomaly_direction", "anomaly_streak",
+        "warning_start_ms", "critical_score_streak", "data_quality_status",
+        "flatline_start_ms", "flatline_transitions", "level_rate_limited",
+        "active_baseline_ready",
+    }
+    missing = sorted(required - set(checkpoint.columns))
+    if missing:
+        raise ValueError("Formula V4 checkpoint is missing state fields: " + ", ".join(missing))
+
+    history = checkpoint.sort_values("timestamp_ms").reset_index(drop=True).copy()
+    incoming = new_observations.sort_values(
+        "baseline_slot_timestamp_ms"
+    ).reset_index(drop=True).copy()
+    last_timestamp = int(history["timestamp_ms"].iloc[-1])
+    timestamps = pd.to_numeric(
+        incoming["baseline_slot_timestamp_ms"], errors="coerce"
+    ).to_numpy(dtype=np.float64)
+    if (
+        np.any(~np.isfinite(timestamps))
+        or np.any(timestamps != np.floor(timestamps))
+        or np.any(timestamps % GRID_MS != 60_000)
+        or np.any(np.diff(timestamps) <= 0)
+        or int(timestamps[0]) <= last_timestamp
+    ):
+        raise ValueError("Incremental Formula V4 rows must be strictly newer canonical slots.")
+    if "value" not in incoming:
+        raise ValueError("Incremental Formula V4 rows are missing values.")
+
+    history = history.loc[
+        pd.to_numeric(history["timestamp_ms"], errors="coerce")
+        >= int(timestamps[0]) - 100 * DAY_MS
+    ].reset_index(drop=True)
+
+    quantiles = {
+        "q025": 0.025, "q10": 0.10, "q25": 0.25,
+        "q75": 0.75, "q90": 0.90, "q975": 0.975,
+    }
+    q_names = tuple(quantiles)
+    level_window_ms = int(level_window_hours * 3_600_000)
+    exclusion_ms = int(level_exclusion_hours * 3_600_000)
+    level_staleness_limit_ms = int(max(level_window_hours, 1.0 / 6.0) * 3_600_000)
+    primary_window_ms = int(calibration_primary_days * DAY_MS)
+    secondary_window_ms = int(calibration_fallback_days * DAY_MS)
+    output: list[dict[str, Any]] = []
+
+    for source in incoming.to_dict(orient="records"):
+        timestamp = int(source["baseline_slot_timestamp_ms"])
+        raw_value = _finite(source.get("value"))
+        if raw_value is None or raw_value <= -1:
+            raise ValueError(f"Invalid Formula V4 input value at {timestamp}.")
+        value_log1p = float(np.log1p(raw_value))
+
+        active_ready = _bool(source.get("active_baseline_ready"))
+        active_base = _finite(source.get("active_baseline_log1p"))
+        active_sigma = _finite(source.get("active_baseline_sigma_log"))
+        active_count = _finite(source.get("active_baseline_count"))
+        active_ready = bool(
+            active_ready and active_base is not None and active_base >= 0
+            and active_count is not None and active_count >= 1
+        )
+
+        # Compute the original six-week reference for audit and for the fallback
+        # path, even when an active Core Baseline supplies the seasonal center.
+        slot_values = {
+            int(row["timestamp_ms"]): _number(row, "value_log1p")
+            for row in history.to_dict(orient="records")
+        }
+        references: list[float] = []
+        reference_weeks = 0
+        for week in range(1, 7):
+            has_week = False
+            target = timestamp - week * WEEK_MS
+            for offset in range(-3, 4):
+                sample = slot_values.get(target + offset * GRID_MS)
+                if np.isfinite(sample):
+                    references.append(float(sample))
+                    has_week = True
+            reference_weeks += int(has_week)
+        reference_count = len(references)
+        if references:
+            reference_center = float(np.median(references))
+            reference_mad = float(np.median(
+                np.abs(np.asarray(references, dtype=np.float64) - reference_center)
+            ))
+            fallback_sigma = 1.4826 * reference_mad
+        else:
+            reference_center = fallback_sigma = float("nan")
+
+        if active_ready:
+            base = float(active_base)
+            sigma = max(
+                adaptation_scale_floor,
+                active_sigma if active_sigma is not None else adaptation_scale_floor,
+            )
+            base_source = str(source.get("active_baseline_source") or "active_core_baseline")
+        else:
+            base = reference_center
+            sigma = fallback_sigma
+            base_source = "six_week_formula_reference"
+
+        residual = value_log1p - base if np.isfinite(base) else float("nan")
+        valid_residual = bool(
+            np.isfinite(residual) and np.isfinite(sigma)
+            and (reference_count > 0 or active_ready)
+        )
+        has_reference = bool(
+            np.isfinite(base) and (
+                active_ready
+                or (
+                    reference_count >= minimum_reference_samples
+                    and reference_weeks >= minimum_reference_weeks
+                )
+            )
+        )
+        eligible = bool(valid_residual and has_reference)
+
+        # local_trend is evaluated on the delayed residual axis at t+exclusion;
+        # therefore the current residual is included in its own local median.
+        trend_history = _window(
+            history.loc[
+                history.get("has_reference", pd.Series(False, index=history.index)).map(_bool)
+                & np.isfinite(pd.to_numeric(history["residual"], errors="coerce"))
+                & np.isfinite(pd.to_numeric(history["sigma"], errors="coerce"))
+            ],
+            timestamp,
+            -3_600_000,
+            0,
+        )
+        trend_values = pd.to_numeric(
+            trend_history.get("residual", pd.Series(dtype=float)),
+            errors="coerce",
+        ).to_numpy(dtype=np.float64)
+        trend_values = trend_values[np.isfinite(trend_values)]
+        if eligible:
+            trend_values = np.append(trend_values, residual)
+        local_trend = float(np.median(trend_values)) if trend_values.size else float("nan")
+        detrended_residual = (
+            residual - local_trend
+            if eligible and np.isfinite(local_trend) else float("nan")
+        )
+
+        adaptation_history = _window(
+            history, timestamp,
+            -6 * 3_600_000 - exclusion_ms, -exclusion_ms,
+        )
+        detrended_values = pd.to_numeric(
+            adaptation_history.get("detrended_residual", pd.Series(dtype=float)),
+            errors="coerce",
+        ).to_numpy(dtype=np.float64)
+        detrended_values = detrended_values[np.isfinite(detrended_values)]
+        adaptation_scale = (
+            1.4826 * float(np.median(np.abs(detrended_values)))
+            if detrended_values.size >= 15 else adaptation_scale_floor
+        )
+        adaptation_scale = max(adaptation_scale_floor, adaptation_scale)
+        winsor_radius = max(adaptation_scale_floor, winsor_clip_scale * adaptation_scale)
+
+        prior_history = _window(
+            history.loc[history.get("has_reference", pd.Series(False, index=history.index)).map(_bool)],
+            timestamp,
+            -level_window_ms - exclusion_ms,
+            -exclusion_ms,
+        )
+        prior_level = _median_field(prior_history, "residual")
+        first_winsorized = (
+            float(np.clip(residual, prior_level - winsor_radius, prior_level + winsor_radius))
+            if eligible and np.isfinite(prior_level) else float("nan")
+        )
+        preliminary_history = _window(
+            history, timestamp,
+            -level_window_ms - exclusion_ms, -exclusion_ms,
+        )
+        preliminary_level = _median_field(preliminary_history, "first_winsorized")
+        clean_residual = (
+            float(np.clip(
+                residual,
+                preliminary_level - winsor_radius,
+                preliminary_level + winsor_radius,
+            ))
+            if eligible and np.isfinite(preliminary_level) else float("nan")
+        )
+        level_history = _window(
+            history, timestamp,
+            -level_window_ms - exclusion_ms, -exclusion_ms,
+        )
+        clean_values = pd.to_numeric(
+            level_history.get("clean_residual", pd.Series(dtype=float)),
+            errors="coerce",
+        ).to_numpy(dtype=np.float64)
+        clean_values = clean_values[np.isfinite(clean_values)]
+        level_count = int(clean_values.size)
+        level_candidate = float(np.median(clean_values)) if clean_values.size else float("nan")
+
+        cap_history = history.loc[
+            (pd.to_numeric(history["timestamp_ms"], errors="coerce") >= timestamp - 84 * DAY_MS)
+            & (pd.to_numeric(history["timestamp_ms"], errors="coerce") < timestamp)
+        ]
+        cap_values = pd.to_numeric(
+            cap_history.get("level_candidate", pd.Series(dtype=float)),
+            errors="coerce",
+        ).to_numpy(dtype=np.float64)
+        cap_values = cap_values[np.isfinite(cap_values)]
+        historical_cap = (
+            float(np.quantile(np.abs(cap_values), 0.99))
+            if cap_values.size >= minimum_level_samples else float("nan")
+        )
+        absolute_cap = (
+            min(max_level_abs_log, max(adaptation_scale_floor, historical_cap))
+            if np.isfinite(historical_cap) else max_level_abs_log
+        )
+
+        previous = history.iloc[-1].to_dict()
+        previous_level = _finite(previous.get("level"))
+        previous_update = _finite(previous.get("last_level_update_timestamp_ms"))
+        level_rate_limited = False
+        if not np.isfinite(level_candidate) or level_count < minimum_level_samples:
+            level = previous_level if previous_level is not None else float("nan")
+            last_update = previous_update if previous_update is not None else float("nan")
+            staleness = (
+                max(0.0, timestamp - last_update)
+                if np.isfinite(last_update) else float("nan")
+            )
+        else:
+            bounded = float(np.clip(level_candidate, -absolute_cap, absolute_cap))
+            if previous_level is not None:
+                delta = bounded - previous_level
+                limited = float(np.clip(
+                    delta, -max_level_step_log_per_sample,
+                    max_level_step_log_per_sample,
+                ))
+                level_rate_limited = abs(limited - delta) > 1e-12
+                bounded = previous_level + limited
+            level = bounded
+            last_update = float(timestamp)
+            staleness = 0.0
+        level_is_fresh = bool(
+            np.isfinite(level) and level_count >= minimum_level_samples
+            and np.isfinite(staleness) and staleness <= level_staleness_limit_ms
+        )
+        level_applied = float(level) if level_is_fresh else 0.0
+        expected_log1p = max(0.0, base + level_applied) if np.isfinite(base) else float("nan")
+        expected = float(np.expm1(expected_log1p)) if np.isfinite(expected_log1p) else float("nan")
+        forecast_error = (
+            value_log1p - expected_log1p if np.isfinite(expected_log1p) else float("nan")
+        )
+        forecast_error_valid = bool(
+            np.isfinite(forecast_error) and has_reference and level_is_fresh
+        )
+        calibration_inlier = bool(
+            forecast_error_valid
+            and abs(forecast_error) <= max(0.08, winsor_clip_scale * adaptation_scale)
+        )
+
+        local_time = pd.to_datetime(timestamp, unit="ms", utc=True).tz_convert("Asia/Tehran")
+        half_hour = (int(local_time.hour) * 60 + int(local_time.minute)) // 30
+        primary_bucket = int(local_time.dayofweek) * 48 + half_hour
+        secondary_bucket = half_hour
+        eligible_errors = history.loc[
+            history.get("calibration_inlier", pd.Series(False, index=history.index)).map(_bool)
+            & np.isfinite(pd.to_numeric(history["forecast_error"], errors="coerce"))
+        ]
+        history_times = pd.to_numeric(
+            eligible_errors["timestamp_ms"], errors="coerce"
+        ).to_numpy(dtype=np.int64)
+        history_local = pd.to_datetime(
+            history_times, unit="ms", utc=True
+        ).tz_convert("Asia/Tehran")
+        history_half_hour = (
+            history_local.hour.to_numpy(dtype=np.int16) * 60
+            + history_local.minute.to_numpy(dtype=np.int16)
+        ) // 30
+        history_primary = history_local.dayofweek.to_numpy(dtype=np.int16) * 48 + history_half_hour
+        errors = pd.to_numeric(
+            eligible_errors["forecast_error"], errors="coerce"
+        ).to_numpy(dtype=np.float64)
+        prior_time = history_times < timestamp
+        primary_mask = (
+            prior_time & (history_times >= timestamp - primary_window_ms)
+            & (history_primary == primary_bucket)
+        )
+        secondary_mask = (
+            prior_time & (history_times >= timestamp - secondary_window_ms)
+            & (history_half_hour == secondary_bucket)
+        )
+        global_mask = prior_time & (history_times >= timestamp - secondary_window_ms)
+        primary_values = errors[primary_mask]
+        secondary_values = errors[secondary_mask]
+        global_values = errors[global_mask]
+        primary_count = int(primary_values.size)
+        secondary_count = int(secondary_values.size)
+        global_count = int(global_values.size)
+        primary_ess = min(primary_count, calibration_primary_days / 7.0)
+        secondary_ess = min(secondary_count, calibration_fallback_days)
+        global_ess = global_count / 15.0
+        primary_weight = (
+            primary_ess / (primary_ess + 8.0)
+            if primary_count >= calibration_min_primary_samples else 0.0
+        )
+        secondary_weight = (
+            secondary_ess / (secondary_ess + 14.0)
+            if secondary_count >= calibration_min_secondary_samples else 0.0
+        )
+        global_weight = (
+            global_ess / (global_ess + 80.0)
+            if global_count >= calibration_min_global_samples else 0.0
+        )
+        total_weight = primary_weight + secondary_weight + global_weight
+        calibration_q = {name: float("nan") for name in q_names}
+        calibration_effective_n = 0.0
+        calibration_source = "unavailable"
+        if total_weight > 0:
+            primary_weight /= total_weight
+            secondary_weight /= total_weight
+            global_weight /= total_weight
+            pools: list[np.ndarray] = []
+            weights: list[np.ndarray] = []
+            if primary_weight > 0 and primary_values.size:
+                pools.append(primary_values)
+                weights.append(np.full(primary_values.size, primary_weight / primary_values.size))
+            if secondary_weight > 0 and secondary_values.size:
+                pools.append(secondary_values)
+                weights.append(np.full(secondary_values.size, secondary_weight / secondary_values.size))
+            if global_weight > 0 and global_values.size:
+                selected = (
+                    global_values if global_values.size <= 512
+                    else global_values[np.linspace(0, global_values.size - 1, 512, dtype=np.int64)]
+                )
+                pools.append(selected)
+                weights.append(np.full(selected.size, global_weight / selected.size))
+            if pools:
+                calibration_q = _weighted_empirical_quantiles(
+                    np.concatenate(pools), np.concatenate(weights), quantiles
+                )
+            calibration_effective_n = (
+                primary_weight * primary_ess
+                + secondary_weight * secondary_ess
+                + global_weight * global_ess
+            )
+            tiers = int(primary_weight > 0) + int(secondary_weight > 0) + int(global_weight > 0)
+            calibration_source = (
+                "hierarchical_blend" if tiers > 1
+                else "weekday_time_56d" if primary_weight > 0
+                else "time_of_day_14d" if secondary_weight > 0
+                else "global_14d"
+            )
+
+        q = calibration_q
+        q["q025"] = min(q["q025"], -calibration_width_floor_log) if np.isfinite(q["q025"]) else float("nan")
+        q["q10"] = min(q["q10"], -0.65 * calibration_width_floor_log) if np.isfinite(q["q10"]) else float("nan")
+        q["q25"] = min(q["q25"], -0.25 * calibration_width_floor_log) if np.isfinite(q["q25"]) else float("nan")
+        q["q75"] = max(q["q75"], 0.25 * calibration_width_floor_log) if np.isfinite(q["q75"]) else float("nan")
+        q["q90"] = max(q["q90"], 0.65 * calibration_width_floor_log) if np.isfinite(q["q90"]) else float("nan")
+        q["q975"] = max(q["q975"], calibration_width_floor_log) if np.isfinite(q["q975"]) else float("nan")
+        q_finite = all(np.isfinite(q[name]) for name in q_names)
+        has_level = bool(has_reference and level_is_fresh)
+        calibrated = bool(
+            has_level and q_finite and total_weight > 0
+            and calibration_effective_n >= calibration_min_effective_samples
+        )
+        lower_50 = upper_50 = lower_80 = upper_80 = lower_95 = upper_95 = float("nan")
+        s95 = float("nan")
+        outside_95 = False
+        if q_finite and np.isfinite(expected_log1p):
+            lower_50 = float(np.expm1(max(0.0, expected_log1p + q["q25"])))
+            upper_50 = float(np.expm1(expected_log1p + q["q75"]))
+            lower_80 = float(np.expm1(max(0.0, expected_log1p + q["q10"])))
+            upper_80 = float(np.expm1(expected_log1p + q["q90"]))
+            lower_95 = float(np.expm1(max(0.0, expected_log1p + q["q025"])))
+            upper_95 = float(np.expm1(expected_log1p + q["q975"]))
+            finite_bands = all(np.isfinite(value) for value in (
+                lower_50, upper_50, lower_80, upper_80, lower_95, upper_95
+            )) and lower_50 <= upper_50 and lower_80 <= upper_80 and lower_95 <= upper_95
+            calibrated = bool(calibrated and finite_bands)
+            side = q["q975"] if forecast_error >= 0 else abs(q["q025"])
+            s95 = forecast_error / side if abs(side) > 1e-9 else float("nan")
+            outside_95 = bool(
+                calibrated and (
+                    forecast_error < q["q025"] or forecast_error > q["q975"]
+                )
+            )
+
+        seasonal_scale = max(
+            sigma if np.isfinite(sigma) else adaptation_scale_floor,
+            adaptation_scale,
+            adaptation_scale_floor,
+        )
+        seasonal_reference_score = (
+            residual / seasonal_scale if np.isfinite(residual) else float("nan")
+        )
+        seasonal_reference_break = bool(
+            has_reference
+            and abs(seasonal_reference_score) >= seasonal_reference_sigma_limit
+            and abs(residual) >= seasonal_reference_min_log_deviation
+        )
+        anomaly_evidence = bool(outside_95 or seasonal_reference_break)
+
+        previous = history.iloc[-1].to_dict()
+        previous_timestamp = int(previous["timestamp_ms"])
+        streak = int(_number(previous, "anomaly_streak", 0))
+        critical_streak = int(_number(previous, "critical_score_streak", 0))
+        direction = str(previous.get("anomaly_direction") or "NONE")
+        start_ms = int(_number(previous, "warning_start_ms", 0))
+        if timestamp - previous_timestamp > GRID_MS * 1.5:
+            streak = critical_streak = 0
+            direction = "NONE"
+            start_ms = 0
+        anomaly_status = "NONE"
+        anomaly_direction = "NONE"
+        excursion_count = excursion_duration_ms = warning_start_ms = 0
+        next_critical_streak = 0
+        if anomaly_evidence:
+            signal = forecast_error if outside_95 and np.isfinite(forecast_error) else residual
+            current_direction = "UP" if signal >= 0 else "DOWN"
+            if streak > 0 and current_direction != direction:
+                streak = critical_streak = 0
+                start_ms = 0
+            if streak == 0:
+                start_ms = timestamp
+            excursion_count = min(streak + 1, np.iinfo(np.int16).max)
+            excursion_duration_ms = max(0, timestamp - start_ms)
+            warning_start_ms = start_ms
+            next_critical_streak = (
+                min(critical_streak + 1, np.iinfo(np.int16).max)
+                if np.isfinite(s95) and abs(s95) > alert_critical_score else 0
+            )
+            anomaly_direction = current_direction
+            if (
+                next_critical_streak >= alert_critical_score_streak
+                or excursion_count >= alert_critical_streak
+            ):
+                anomaly_status = "CRITICAL"
+            elif excursion_count >= alert_warning_streak:
+                anomaly_status = "WARNING"
+
+        previous_value = _number(previous, "value_raw")
+        elapsed = timestamp - previous_timestamp
+        timestamp_gap_ms = max(0, elapsed - GRID_MS) if elapsed > GRID_MS * 1.5 else 0
+        flatline_start = int(_number(previous, "flatline_start_ms", previous_timestamp))
+        flatline_transitions = int(_number(previous, "flatline_transitions", 0))
+        flatline_duration = 0
+        if elapsed > GRID_MS * 1.5:
+            data_quality_status = "DATA_GAP"
+            flatline_start = timestamp
+            flatline_transitions = 0
+        elif raw_value == previous_value:
+            if flatline_transitions == 0:
+                flatline_start = previous_timestamp
+            flatline_transitions += 1
+            flatline_duration = max(0, timestamp - flatline_start)
+            data_quality_status = "FLATLINE" if flatline_duration >= 3_600_000 else "OK"
+        else:
+            flatline_start = timestamp
+            flatline_transitions = 0
+            data_quality_status = "OK"
+
+        observed_history = history.loc[
+            pd.to_numeric(history["timestamp_ms"], errors="coerce") >= timestamp - 6 * 3_600_000
+        ]
+        observed_6h = len(observed_history) + 1
+        data_quality_score = (
+            min(1.0, observed_6h / 180.0) * min(1.0, reference_count / 42.0)
+        )
+        data_quality_score *= (
+            1.0 if data_quality_status == "OK"
+            else 0.65 if data_quality_status == "DATA_GAP" else 0.40
+        )
+
+        prior_14d = history.loc[
+            pd.to_numeric(history["timestamp_ms"], errors="coerce") >= timestamp - secondary_window_ms
+        ]
+        calibrated_history = prior_14d.get(
+            "calibrated", pd.Series(False, index=prior_14d.index)
+        ).map(_bool).to_numpy(dtype=bool)
+        outside_history = prior_14d.get(
+            "outside_95", pd.Series(False, index=prior_14d.index)
+        ).map(_bool).to_numpy(dtype=bool)
+        calibration_evaluated_14d = int(calibrated_history.sum())
+        calibration_hits_14d = int((calibrated_history & ~outside_history).sum())
+        coverage_14d = (
+            calibration_hits_14d / calibration_evaluated_14d
+            if calibration_evaluated_14d >= 30 else float("nan")
+        )
+        coverage_quality = (
+            float(np.clip(1.0 - abs(coverage_14d - 0.95) / 0.20, 0.0, 1.0))
+            if np.isfinite(coverage_14d) else 0.0
+        )
+        calibration_quality_score = min(1.0, calibration_effective_n / 60.0) * coverage_quality
+        width_relative = (
+            (upper_95 - lower_95) / max(expected, 1.0)
+            if np.isfinite(upper_95) and np.isfinite(lower_95) and np.isfinite(expected)
+            else float("nan")
+        )
+        band_efficiency_score = (
+            1.0 / (1.0 + max(width_relative, 0.0))
+            if np.isfinite(width_relative) else 0.0
+        )
+        previous_level_step = _finite(previous.get("level"))
+        level_step = (
+            abs(level - previous_level_step)
+            if previous_level_step is not None and np.isfinite(level) else float("nan")
+        )
+        step_ratio = (
+            level_step / max_level_step_log_per_sample
+            if np.isfinite(level_step) else 0.0
+        )
+        limited_history = history.loc[
+            pd.to_numeric(history["timestamp_ms"], errors="coerce") >= timestamp - DAY_MS
+        ]
+        limited = [
+            _bool(value) for value in limited_history.get(
+                "level_rate_limited", pd.Series(dtype=bool)
+            ).tolist()
+        ]
+        limited.append(level_rate_limited)
+        level_rate_limited_fraction_24h = float(np.mean(limited)) if limited else 0.0
+        model_stability_score = float(np.clip(
+            1.0 - min(
+                1.0,
+                step_ratio * 0.15 + level_rate_limited_fraction_24h * 0.35,
+            ),
+            0.0, 1.0,
+        ))
+        confidence_score = (
+            0.25 * data_quality_score
+            + 0.35 * calibration_quality_score
+            + 0.15 * band_efficiency_score
+            + 0.25 * model_stability_score
+        )
+        confidence = "LOW"
+        if confidence_score >= 0.60 and calibrated:
+            confidence = "MEDIUM"
+        if (
+            confidence_score >= 0.80 and calibrated
+            and calibration_effective_n >= 60
+            and calibration_evaluated_14d >= 30
+            and np.isfinite(coverage_14d) and 0.90 <= coverage_14d <= 0.99
+            and data_quality_score >= 0.95
+            and model_stability_score >= 0.75
+        ):
+            confidence = "HIGH"
+
+        status = "INSUFFICIENT_REFERENCE"
+        if has_reference:
+            status = "INSUFFICIENT_LEVEL"
+        if has_level:
+            status = "CALIBRATION_WARMUP"
+        if calibrated:
+            status = "READY"
+
+        last_week = slot_values.get(timestamp - WEEK_MS)
+        output.append({
+            "series_id": series_id,
+            "timestamp_ms": timestamp,
+            "value_raw": raw_value,
+            "value_log1p": value_log1p,
+            "active_baseline_log1p": active_base,
+            "active_baseline_sigma_log": active_sigma,
+            "active_baseline_count": active_count,
+            "active_baseline_ready": active_ready,
+            "base": base,
+            "reference_count": reference_count,
+            "reference_week_count": reference_weeks,
+            "reference_sigma": sigma,
+            "sigma": sigma,
+            "adaptation_scale": adaptation_scale,
+            "local_trend": local_trend,
+            "detrended_residual": detrended_residual,
+            "residual": residual,
+            "prior_level": prior_level,
+            "first_winsorized": first_winsorized,
+            "preliminary_level": preliminary_level,
+            "clean_residual": clean_residual,
+            "level_candidate": level_candidate,
+            "level": level,
+            "level_applied": level_applied,
+            "level_sample_count": level_count,
+            "last_level_update_timestamp_ms": last_update,
+            "level_staleness_ms": staleness,
+            "level_is_fresh": level_is_fresh,
+            "level_winsorized": bool(
+                np.isfinite(clean_residual) and abs(clean_residual - residual) > 1e-12
+            ),
+            "level_absolute_cap_log": absolute_cap,
+            "level_rate_limited": level_rate_limited,
+            "expected": expected,
+            "expected_log1p": expected_log1p,
+            "forecast_error": forecast_error,
+            "forecast_error_valid": forecast_error_valid,
+            "calibration_inlier": calibration_inlier,
+            "s95": s95,
+            "seasonal_reference_score": seasonal_reference_score,
+            "seasonal_reference_break": seasonal_reference_break,
+            "calibration_q025": q["q025"],
+            "calibration_q10": q["q10"],
+            "calibration_q25": q["q25"],
+            "calibration_q75": q["q75"],
+            "calibration_q90": q["q90"],
+            "calibration_q975": q["q975"],
+            "calibration_source": calibration_source,
+            "calibration_effective_n": calibration_effective_n,
+            "calibration_primary_count": primary_count,
+            "calibration_secondary_count": secondary_count,
+            "calibration_sample_count": global_count,
+            "calibration_evaluated_14d": calibration_evaluated_14d,
+            "calibration_hits_14d": calibration_hits_14d,
+            "lower_50": lower_50,
+            "upper_50": upper_50,
+            "lower_80": lower_80,
+            "upper_80": upper_80,
+            "lower_95": lower_95,
+            "upper_95": upper_95,
+            "has_reference": has_reference,
+            "has_level": has_level,
+            "calibrated": calibrated,
+            "outside_95": outside_95,
+            "anomaly_evidence": anomaly_evidence,
+            "anomaly_status": anomaly_status,
+            "anomaly_direction": anomaly_direction,
+            "anomaly_streak": excursion_count,
+            "excursion_count": excursion_count,
+            "excursion_duration_ms": excursion_duration_ms,
+            "warning_start_ms": warning_start_ms,
+            "critical_score_streak": next_critical_streak,
+            "confidence_score": confidence_score,
+            "confidence": confidence,
+            "data_quality_status": data_quality_status,
+            "timestamp_gap_ms": timestamp_gap_ms,
+            "flatline_duration_ms": flatline_duration,
+            "flatline_start_ms": flatline_start,
+            "flatline_transitions": flatline_transitions,
+            "data_quality_score": data_quality_score,
+            "calibration_quality_score": calibration_quality_score,
+            "calibration_coverage95_14d": coverage_14d,
+            "calibration_coverage_sample_count_14d": calibration_evaluated_14d,
+            "band_efficiency_score": band_efficiency_score,
+            "model_stability_score": model_stability_score,
+            "level_rate_limited_fraction_24h": level_rate_limited_fraction_24h,
+            "benchmark_last_week": last_week if np.isfinite(last_week) else None,
+            "seasonal_base_source": base_source,
+        })
+        history = pd.concat([history, pd.DataFrame([output[-1]])], ignore_index=True)
+
+    return pd.DataFrame(output)
