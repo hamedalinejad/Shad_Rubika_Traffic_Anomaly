@@ -330,8 +330,12 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
             for series_id in ("SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC"):
                 with self.subTest(cached_series_id=series_id):
                     cached = cached_results[series_id]
-                    self.assertEqual(cached["source"], "collector_v4_revision_cache")
-                    self.assertTrue(cached["formula_v3"]["diagnostics"]["cache_preflight_hit"])
+                    self.assertEqual(cached["source"], "collector_v4_incremental_checkpoint")
+                    self.assertTrue(cached["formula_v3"]["diagnostics"]["checkpoint_hit"])
+                    self.assertEqual(
+                        cached["formula_v3"]["diagnostics"]["calculation_mode"],
+                        "persistent_checkpoint_reuse",
+                    )
                     self.assertEqual(cached["points"][0]["timestamp_ms"], live_timestamp)
 
     def test_frozen_reference_does_not_claim_live_validation_without_exact_v4_value(self):
