@@ -1264,7 +1264,114 @@ def _resolve_formula_artifact(panel: dict[str, Any]) -> Path:
     return artifact
 
 
-def _read_shadow_artifact_tail(artifact: Path, *, expected_is_log1p: bool) -> dict[int, dict[str, Any]]:
+def _read_formula_candidate_manifest(
+    panel: dict[str, Any],
+    artifact: Path,
+) -> dict[str, Any]:
+    """Load the immutable Baseline Studio sidecar for provenance comparisons."""
+    sidecar_value = str(panel.get("baseline_artifact_manifest") or "").strip()
+    if not sidecar_value:
+        raise BaselineStudioError(
+            "Formula V4 candidate has no provenance manifest; it cannot be compared with Live."
+        )
+    sidecar = Path(sidecar_value).expanduser()
+    if not sidecar.is_absolute():
+        sidecar = PROJECT_ROOT / sidecar
+    try:
+        sidecar = sidecar.resolve()
+        sidecar.relative_to((PROJECT_ROOT / "data" / "reports").resolve())
+    except (OSError, ValueError) as exc:
+        raise BaselineStudioError(
+            "Formula V4 candidate manifest is outside the reports directory."
+        ) from exc
+    manifest = _read_json(sidecar)
+    artifact_digest = _file_sha256(artifact).casefold()
+    if (
+        str(manifest.get("artifact_type") or "") != "formula_v3_candidate"
+        or str(manifest.get("series_id") or "").casefold()
+            != str(panel.get("series_id") or "").casefold()
+        or str(manifest.get("panel_folder") or "").casefold()
+            != str(panel.get("panel_folder") or "").casefold()
+        or str(manifest.get("artifact_sha256") or "").casefold() != artifact_digest
+    ):
+        raise BaselineStudioError(
+            "Formula V4 candidate manifest does not match its Series, folder, or CSV checksum."
+        )
+    return manifest
+
+
+def _formula_candidate_compatibility(
+    manifest: dict[str, Any],
+    live_item: dict[str, Any],
+    series_id: str,
+) -> tuple[bool, str]:
+    """Allow gap-fill only when Candidate and Live have identical model inputs."""
+    formula = live_item.get("formula_v3") if isinstance(live_item.get("formula_v3"), dict) else {}
+    diagnostics = formula.get("diagnostics") if isinstance(formula.get("diagnostics"), dict) else {}
+    source_audit = (
+        diagnostics.get("collector_v4_source_audit")
+        if isinstance(diagnostics.get("collector_v4_source_audit"), dict) else {}
+    )
+    provenance = (
+        manifest.get("source_provenance")
+        if isinstance(manifest.get("source_provenance"), dict) else {}
+    )
+    core_baseline = (
+        diagnostics.get("active_core_baseline")
+        if isinstance(diagnostics.get("active_core_baseline"), dict) else {}
+    )
+    checks = (
+        (
+            str(manifest.get("series_id") or "").casefold() == str(series_id).casefold(),
+            "Series identity differs",
+        ),
+        (
+            int(manifest.get("algorithm_version") or 0) == 4
+            and int(manifest.get("artifact_schema_version") or 0) == 3
+            and str(manifest.get("algorithm_revision") or "")
+                == str(diagnostics.get("algorithm_revision") or ""),
+            "Algorithm revision or artifact schema differs",
+        ),
+        (
+            bool(manifest.get("formula_config_sha256"))
+            and str(manifest.get("formula_config_sha256"))
+                == str(diagnostics.get("formula_config_sha256") or ""),
+            "Formula configuration signature differs",
+        ),
+        (
+            bool(manifest.get("source_data_version_id"))
+            and str(manifest.get("source_data_version_id"))
+                == str(diagnostics.get("source_data_version_id") or source_audit.get("data_version_id") or ""),
+            "Collector V4 data_version_id differs",
+        ),
+        (
+            str(provenance.get("source_type") or "") == "collector_v4_sqlite_snapshot",
+            "Candidate is not backed by a Collector V4 immutable snapshot",
+        ),
+        (
+            str(core_baseline.get("status") or "") == "not_activated",
+            "Live Formula uses a Core Baseline; Studio Candidate uses its own six-week reference",
+        ),
+        (
+            isinstance(manifest.get("source_window_coverage_ratio"), (int, float))
+            and float(manifest["source_window_coverage_ratio"]) >= 0.98
+            and isinstance(source_audit.get("requested_window_slot_coverage_ratio"), (int, float))
+            and float(source_audit["requested_window_slot_coverage_ratio"]) >= 0.98,
+            "Candidate or Live source coverage is below 98%",
+        ),
+    )
+    for passed, reason in checks:
+        if not passed:
+            return False, reason
+    return True, "Algorithm, configuration, Collector data version, and Core Baseline policy match."
+
+
+def _read_shadow_artifact_tail(
+    artifact: Path,
+    *,
+    expected_is_log1p: bool,
+    artifact_schema_version: int = 1,
+) -> dict[int, dict[str, Any]]:
     """Read and cache only the recent timestamp tail needed by the live Shadow charts."""
     stat = artifact.stat()
     cache_key = str(artifact)
@@ -1277,11 +1384,16 @@ def _read_shadow_artifact_tail(artifact: Path, *, expected_is_log1p: bool) -> di
 
     tail: deque[dict[str, Any]] = deque(maxlen=_SHADOW_ARTIFACT_CACHE_ROWS)
     raw_values_by_timestamp: dict[int, float] = {}
-    required = {"timestamp_ms", "expected", "lower_50", "upper_50", "lower_80", "upper_80", "z", "status"}
+    required = {
+        "timestamp_ms", "expected", "lower_50", "upper_50",
+        "lower_80", "upper_80", "z", "status",
+    }
+    if int(artifact_schema_version) >= 3:
+        required.update({"lower_95", "upper_95", "s95"})
     with artifact.open("r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
         if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
-            raise BaselineStudioError("Formula v3 artifact does not match the Shadow chart schema.")
+            raise BaselineStudioError("Formula V4 artifact does not match its declared chart schema.")
         field_names = set(reader.fieldnames)
         has_raw_values = "value_raw" in field_names
         for row in reader:
@@ -1290,7 +1402,10 @@ def _read_shadow_artifact_tail(artifact: Path, *, expected_is_log1p: bool) -> di
             except (TypeError, ValueError, OverflowError):
                 continue
             point: dict[str, Any] = {"timestamp_ms": timestamp, "status": str(row.get("status") or "")}
-            for key in ("expected", "lower_50", "upper_50", "lower_80", "upper_80", "z"):
+            for key in (
+                "expected", "lower_50", "upper_50", "lower_80", "upper_80",
+                "lower_95", "upper_95", "s95", "z",
+            ):
                 try:
                     number = float(row.get(key)) if row.get(key) not in (None, "") else None
                 except (TypeError, ValueError, OverflowError):
