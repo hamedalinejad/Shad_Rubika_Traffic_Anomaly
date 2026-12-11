@@ -397,20 +397,39 @@ def _run_formula_v4_profile_replay(
 
 
 def _prepare_formula_v4_live_checkpoints() -> dict[str, Any]:
-    """Warm and verify the real Formula V4 Live cache and checkpoint for both graphs."""
+    """Warm and verify the real Formula V4 Live cache and Checkpoint for both graphs."""
     import sys as _sys
 
     dashboard_path = str(ROOT / "web-dashboard")
     if dashboard_path not in _sys.path:
         _sys.path.insert(0, dashboard_path)
 
-    from collector_v4.baseline_source import load_v4_registry, read_graph_points
-    from dashboard_api.web_dashboard_live_formula_v3 import build_live_formula_v3_shadow
+    from collector_v4.baseline_source import (
+        load_v4_registry,
+        read_graph_points,
+        read_graph_revision_token,
+    )
+    from dashboard_api import web_dashboard_live_formula_v3 as live_engine
 
     required_series = ("SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC")
     registry = load_v4_registry(ROOT)
+    baseline_config = _read_json(ROOT / "config" / "baseline.json") or {}
+    formula_cfg = (
+        (baseline_config.get("algorithm") or {}).get("formula_v3") or {}
+    )
+    formula_config_sha256 = hashlib.sha256(
+        json.dumps(
+            formula_cfg,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        ).encode("utf-8")
+    ).hexdigest()
+
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     requested: dict[str, list[int]] = {}
+    requested_last_slots: dict[str, int] = {}
+    current_revision_tokens: dict[str, str | None] = {}
     source_audits: dict[str, dict[str, Any]] = {}
     for series_id in required_series:
         graph = registry.get(series_id)
@@ -436,12 +455,18 @@ def _prepare_formula_v4_live_checkpoints() -> dict[str, Any]:
         if not selected:
             raise RuntimeError(
                 f"{series_id} has no model-eligible observations in the latest six-hour window; "
-                "a Live checkpoint cannot be prepared from an empty or stale view."
+                "a Live Checkpoint cannot be prepared from an empty or stale view."
             )
         requested[series_id] = [int(point["timestamp_ms"]) for point in selected]
+        requested_last_slots[series_id] = max(
+            int(point["baseline_slot_timestamp_ms"]) for point in selected
+        )
+        current_revision_tokens[series_id] = read_graph_revision_token(
+            graph, project_root=ROOT
+        )
         source_audits[series_id] = audit
 
-    live_items = build_live_formula_v3_shadow(requested, ROOT)
+    live_items = live_engine.build_live_formula_v3_shadow(requested, ROOT)
     cache_path = ROOT / "data" / "baseline" / "formula_v3_live_cache.sqlite"
     if not cache_path.is_file():
         raise RuntimeError("Formula V4 Live evaluator returned without creating its derived cache.")
@@ -462,29 +487,97 @@ def _prepare_formula_v4_live_checkpoints() -> dict[str, Any]:
         diagnostics = formula_meta.get("diagnostics") if isinstance(formula_meta.get("diagnostics"), dict) else {}
         source_feed_status = str(diagnostics.get("source_feed_status") or "UNKNOWN").upper()
         requested_view_feed_scope = str(diagnostics.get("requested_view_feed_scope") or "UNKNOWN").upper()
-        with sqlite3.connect(str(cache_path)) as connection:
-            checkpoint = connection.execute(
-                "SELECT last_timestamp_ms, source_revision, updated_at_utc "
-                "FROM formula_v4_live_checkpoint WHERE series_id=?",
-                (series_id,),
-            ).fetchone()
-            cached = connection.execute(
-                "SELECT fingerprint, updated_at_utc FROM formula_v3_live_cache WHERE series_id=?",
-                (series_id,),
-            ).fetchone()
-        checkpoint_persisted = bool(checkpoint and int(checkpoint[0]) > 0 and str(checkpoint[1] or ""))
-        cache_persisted = bool(cached and str(cached[0] or ""))
+        current_revision = current_revision_tokens.get(series_id)
+        try:
+            with sqlite3.connect(str(cache_path)) as connection:
+                checkpoint = connection.execute(
+                    """SELECT schema_version,model_revision,config_signature,
+                              source_revision,last_timestamp_ms,diagnostics_json,updated_at_utc
+                       FROM formula_v4_live_checkpoint WHERE series_id=?""",
+                    (series_id,),
+                ).fetchone()
+                cached = connection.execute(
+                    """SELECT fingerprint,diagnostics_json,updated_at_utc
+                       FROM formula_v3_live_cache WHERE series_id=?""",
+                    (series_id,),
+                ).fetchone()
+        except sqlite3.Error as exc:
+            raise RuntimeError(
+                f"Cannot inspect persisted Formula V4 state for {series_id}: {exc}"
+            ) from exc
+
+        checkpoint_diagnostics: dict[str, Any] = {}
+        cache_diagnostics: dict[str, Any] = {}
+        try:
+            if checkpoint:
+                parsed = json.loads(checkpoint[5] or "{}")
+                checkpoint_diagnostics = parsed if isinstance(parsed, dict) else {}
+            if cached:
+                parsed = json.loads(cached[1] or "{}")
+                cache_diagnostics = parsed if isinstance(parsed, dict) else {}
+        except (TypeError, json.JSONDecodeError):
+            checkpoint_diagnostics = {}
+            cache_diagnostics = {}
+
+        expected_config_signature = diagnostics.get("checkpoint_config_signature")
+        expected_source_revision = diagnostics.get("checkpoint_source_revision")
+        expected_model_revision = getattr(live_engine, "_CACHE_MODEL_REVISION", None)
+        expected_checkpoint_schema = getattr(live_engine, "_CHECKPOINT_SCHEMA_VERSION", None)
+        expected_latest_slot = requested_last_slots[series_id]
+        expected_algorithm_revision = getattr(
+            live_engine, "_FORMULA_ALGORITHM_REVISION", None
+        )
+
+        checkpoint_signature_valid = bool(
+            checkpoint
+            and current_revision
+            and expected_config_signature
+            and str(checkpoint[2]) == str(expected_config_signature)
+            and str(checkpoint[3]) == str(current_revision)
+            and str(expected_source_revision) == str(current_revision)
+            and int(checkpoint[0]) == int(expected_checkpoint_schema)
+            and int(checkpoint[1]) == int(expected_model_revision)
+            and int(checkpoint[4]) == int(expected_latest_slot)
+            and str(diagnostics.get("collector_v4_revision_token") or "") == str(current_revision)
+            and str(diagnostics.get("formula_config_sha256") or "") == formula_config_sha256
+            and str(diagnostics.get("algorithm_revision") or "") == str(expected_algorithm_revision)
+            and str(checkpoint_diagnostics.get("checkpoint_config_signature") or "") == str(expected_config_signature)
+            and str(checkpoint_diagnostics.get("checkpoint_source_revision") or "") == str(current_revision)
+            and int(checkpoint_diagnostics.get("checkpoint_model_revision") or -1) == int(expected_model_revision)
+            and int(checkpoint_diagnostics.get("checkpoint_schema_version") or -1) == int(expected_checkpoint_schema)
+            and int(checkpoint_diagnostics.get("latest_input_timestamp_ms") or 0) == int(expected_latest_slot)
+        )
+        cache_signature_valid = bool(
+            cached
+            and checkpoint_signature_valid
+            and str(cache_diagnostics.get("live_cache_fingerprint") or "") == str(cached[0])
+            and str(cache_diagnostics.get("checkpoint_config_signature") or "") == str(expected_config_signature)
+            and str(cache_diagnostics.get("checkpoint_source_revision") or "") == str(current_revision)
+            and str(cache_diagnostics.get("formula_config_sha256") or "") == formula_config_sha256
+            and str(cache_diagnostics.get("algorithm_revision") or "") == str(expected_algorithm_revision)
+        )
+
+        checkpoint_persisted = checkpoint_signature_valid
+        cache_persisted = cache_signature_valid
+        current_slot_match = bool(
+            checkpoint and int(checkpoint[4]) == int(expected_latest_slot)
+        )
         complete_ready = (
             ready_points == requested_points
             and matched_points == requested_points
+            and current_slot_match
             and checkpoint_persisted
             and cache_persisted
             and source_feed_status == "FRESH"
             and requested_view_feed_scope == "CURRENT_EDGE"
+            and current_revision is not None
         )
         summaries[series_id] = {
             "status": (
                 "READY" if complete_ready
+                else "SOURCE_REVISION_UNAVAILABLE" if current_revision is None
+                else "CHECKPOINT_SIGNATURE_MISMATCH" if not checkpoint_signature_valid
+                else "CACHE_SIGNATURE_MISMATCH" if not cache_signature_valid
                 else "FEED_NOT_READY" if source_feed_status != "FRESH" or requested_view_feed_scope != "CURRENT_EDGE"
                 else "PARTIAL_READY" if ready_points > 0
                 else "WARMUP" if matched_points > 0
@@ -499,17 +592,34 @@ def _prepare_formula_v4_live_checkpoints() -> dict[str, Any]:
             "ready_points": ready_points,
             "matched_points": matched_points,
             "requested_points": requested_points,
+            "requested_latest_slot_ms": expected_latest_slot,
             "checkpoint_persisted": checkpoint_persisted,
-            "checkpoint_last_timestamp_ms": int(checkpoint[0]) if checkpoint else None,
-            "checkpoint_updated_at_utc": checkpoint[2] if checkpoint else None,
+            "checkpoint_signature_valid": checkpoint_signature_valid,
+            "checkpoint_schema_version": int(checkpoint[0]) if checkpoint else None,
+            "checkpoint_model_revision": int(checkpoint[1]) if checkpoint else None,
+            "checkpoint_config_signature": checkpoint[2] if checkpoint else None,
+            "checkpoint_source_revision": checkpoint[3] if checkpoint else None,
+            "checkpoint_last_timestamp_ms": int(checkpoint[4]) if checkpoint else None,
+            "checkpoint_updated_at_utc": checkpoint[6] if checkpoint else None,
             "cache_persisted": cache_persisted,
-            "cache_updated_at_utc": cached[1] if cached else None,
+            "cache_signature_valid": cache_signature_valid,
+            "cache_fingerprint": cached[0] if cached else None,
+            "cache_updated_at_utc": cached[2] if cached else None,
+            "algorithm_revision": diagnostics.get("algorithm_revision"),
+            "formula_config_sha256": diagnostics.get("formula_config_sha256"),
+            "current_source_revision": current_revision,
             "history_context_rows": item.get("historical_context_rows") or item.get("collector_v4_rows"),
             "source_audit": source_audits[series_id],
             "reason": (
                 item.get("reason")
                 or (
-                    "Collector source feed is not FRESH for the current dashboard edge."
+                    "The Collector logical source revision is unavailable."
+                    if current_revision is None
+                    else "The persisted Checkpoint does not match the current source Revision, Config, model version or latest slot."
+                    if not checkpoint_signature_valid
+                    else "The persisted Live Cache does not match the current Checkpoint fingerprint and signatures."
+                    if not cache_signature_valid
+                    else "Collector source feed is not FRESH for the current dashboard edge."
                     if source_feed_status != "FRESH" or requested_view_feed_scope != "CURRENT_EDGE"
                     else None
                 )
@@ -526,6 +636,7 @@ def _prepare_formula_v4_live_checkpoints() -> dict[str, Any]:
         "prepared_at_utc": _utc_now(),
         "cache_file": str(cache_path.relative_to(ROOT)),
         "window": "latest 180 canonical observations per graph (up to six hours)",
+        "formula_config_sha256": formula_config_sha256,
         "series": summaries,
     }
 
