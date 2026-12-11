@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, RefreshCw, Search, Waves, ChevronLeft, ChevronRight, Clock3 } from "lucide-react";
-import { errorMessage, fetchBaselineCurves, fetchFormulaV3ShadowCurves, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard, fetchSourceDashboardOverview } from "./api/client";
+import { errorMessage, fetchBaselineCurves, fetchFormulaV3ShadowCurves, fetchFormulaV3ShadowCurvesStatus, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard, fetchSourceDashboardOverview } from "./api/client";
 import { FormulaV3AnalysisChart } from "./FormulaV3AnalysisChart";
 import { TelemetryLineChart } from "./TelemetryLineChart";
 import { HistoryNavigator, type HistoryOverview } from "./HistoryNavigator";
@@ -37,6 +37,9 @@ type FormulaV3Point = {
   upper_50: number | null;
   lower_80: number | null;
   upper_80: number | null;
+  lower_95?: number | null;
+  upper_95?: number | null;
+  s95?: number | null;
   z: number | null;
   base?: number | null;
   level?: number | null;
@@ -90,6 +93,7 @@ type DcnSeries = {
   formula_v3_historical_source?: string | null;
   formula_v3_historical_run_id?: string | null;
   formula_v3_historical_build_metrics?: FormulaV3BuildMetrics | null;
+  formula_v3_historical_compatibility?: Record<string, any> | null;
   formula_v3_frozen_points?: FormulaV3Point[];
   formula_v3_frozen_meta?: Record<string, any> | null;
   formula_v3_status?: string;
@@ -121,6 +125,68 @@ type DcnPayload = {
   point_limit_per_series: number;
   panels: DcnPanel[];
 };
+
+const SHAD_RUBIKA_LIVE_REFRESH_MS = 120_000;
+const SHAD_RUBIKA_TAIL_OVERLAP_MS = 15 * 60_000;
+const SHAD_RUBIKA_FORMULA_SERIES_IDS = new Set([
+  "SHAD_RUBIKA_TRAFFIC",
+  "SHAD_RUBIKA_SESSIONS",
+]);
+
+type PendingFormulaTimestamps = { current: Record<string, Set<number>> };
+
+function mergeTimestampRows<T extends { timestamp_ms: number }>(
+  current: T[] | undefined,
+  incoming: T[] | undefined,
+): T[] {
+  const byTimestamp = new Map<number, T>();
+  for (const point of current || []) {
+    const timestamp = Number(point.timestamp_ms);
+    if (Number.isSafeInteger(timestamp) && timestamp > 0) byTimestamp.set(timestamp, point);
+  }
+  for (const point of incoming || []) {
+    const timestamp = Number(point.timestamp_ms);
+    if (Number.isSafeInteger(timestamp) && timestamp > 0) byTimestamp.set(timestamp, point);
+  }
+  return [...byTimestamp.values()].sort((left, right) => left.timestamp_ms - right.timestamp_ms);
+}
+
+function queueFormulaTimestamps(
+  target: PendingFormulaTimestamps,
+  incoming: Record<string, number[]>,
+): void {
+  for (const [seriesId, timestamps] of Object.entries(incoming)) {
+    if (!timestamps.length) continue;
+    const pending = target.current[seriesId] || new Set<number>();
+    for (const timestamp of timestamps) {
+      if (Number.isSafeInteger(timestamp) && timestamp > 0) pending.add(timestamp);
+    }
+    if (pending.size) target.current[seriesId] = pending;
+  }
+}
+
+function snapshotFormulaTimestamps(target: PendingFormulaTimestamps): Record<string, number[]> {
+  return Object.fromEntries(
+    Object.entries(target.current)
+      .map(([seriesId, timestamps]) => [seriesId, [...timestamps].sort((left, right) => left - right)] as const)
+      .filter(([, timestamps]) => timestamps.length > 0),
+  );
+}
+
+function clearCompletedFormulaTimestamps(
+  target: PendingFormulaTimestamps,
+  requested: Record<string, number[]>,
+  items: Record<string, any>,
+): void {
+  for (const [seriesId, timestamps] of Object.entries(requested)) {
+    const item = items?.[seriesId];
+    if (!item || String(item.status || "") === "shadow_processing") continue;
+    const pending = target.current[seriesId];
+    if (!pending) continue;
+    for (const timestamp of timestamps) pending.delete(timestamp);
+    if (!pending.size) delete target.current[seriesId];
+  }
+}
 
 const LINE_COLORS = [
   "#2563eb", "#0891b2", "#059669", "#d97706", "#7c3aed", "#db2777",
@@ -437,10 +503,22 @@ function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
   );
 }
 
-type QueryAnalyticsProps = { panels: DcnPanel[]; search: string; historical?: boolean; chartRangeKey?: string };
+type QueryAnalyticsProps = {
+  panels: DcnPanel[];
+  search: string;
+  historical?: boolean;
+  chartRangeKey?: string;
+  refreshIntervalSeconds?: number;
+};
 
 /** One independent live chart per unique collected series; repeated panel references are deduplicated. */
-function QueryAnalytics({ panels, search, historical = false, chartRangeKey = "default" }: QueryAnalyticsProps) {
+function QueryAnalytics({
+  panels,
+  search,
+  historical = false,
+  chartRangeKey = "default",
+  refreshIntervalSeconds = 30,
+}: QueryAnalyticsProps) {
   const uniqueCards = new Map<string, { key: string; panel: DcnPanel; series: DcnSeries; panelTitles: string[] }>();
   for (const panel of panels) {
     panel.series.forEach((series, index) => {
@@ -563,7 +641,13 @@ function QueryAnalytics({ panels, search, historical = false, chartRangeKey = "d
         <div><i className="query-dot query-dot-baseline" /><strong>{activeBaselineCount}</strong><span>Series with active Baseline</span></div>
         <div><i className="query-dot query-dot-ready" /><strong>{formulaV3MatchedCount}</strong><span>Formula V3 fully READY</span></div>
         <div><i className="query-dot query-dot-empty" /><strong>{formulaV3PartialCount}</strong><span>Formula V3 partially READY</span></div>
-        <small>Latest data auto-refreshes every 30 seconds; historical windows stay fixed · Formula V3 evaluates all selected timestamps (up to 10,000 per series)</small>
+        <small>
+          {historical
+            ? "Historical window is fixed · Live tail polling is paused while browsing history"
+            : refreshIntervalSeconds === 120
+              ? "Latest source tail refreshes every 120 seconds · Formula V4 is updated only for changed source timestamps · Baseline curves are not reloaded during tail polling"
+              : "Latest data auto-refreshes every 30 seconds; historical windows stay fixed · Formula V3 evaluates all selected timestamps (up to 10,000 per series)"}
+        </small>
       </div>
       {queryCards.length ? (
         <div className="query-analytics-grid">
@@ -717,7 +801,7 @@ function QueryAnalytics({ panels, search, historical = false, chartRangeKey = "d
                 </div>
                 <section aria-label={"Formula v3 shadow analysis for " + series.label} style={{ borderTop: "1px solid var(--line)", paddingTop: 12, marginTop: 12, display: "grid", gap: 8 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <strong style={{ fontSize: 11, letterSpacing: ".06em" }}>EXPERIMENTAL MODEL · FORMULA V3</strong>
+                    <strong style={{ fontSize: 11, letterSpacing: ".06em" }}>EXPERIMENTAL MODEL · FORMULA V4</strong>
                     <span className={"query-status " + (baselineSource === "formula_v3_frozen_reference" ? "query-status-waiting" : series.formula_v3_status === "shadow_ready" ? "query-status-ready" : "query-status-waiting")}>
                       {baselineSource === "formula_v3_frozen_reference"
                         ? "FROZEN TEST · NOT OPERATIONAL"
@@ -739,7 +823,16 @@ function QueryAnalytics({ panels, search, historical = false, chartRangeKey = "d
                     </span>
                   </div>
                   <FormulaV3AnalysisChart series={series} mode={baselineSource === "formula_v3_frozen_reference" ? "frozen" : "live"} />
-                  <small style={{ color: "var(--muted)", fontSize: 9 }}>Read-only comparison · model points are calculated for the selected historical window from Collector V4. Formula v3 does not change active Baseline, alerts, Core decisions or Collector behavior.</small>
+                  {series.formula_v3_historical_run_id && series.formula_v3_historical_compatibility && (
+                    <small className="query-threshold-help">
+                      STUDIO CANDIDATE · {series.formula_v3_historical_compatibility.compatible
+                        ? series.formula_v3_historical_compatibility.used_for_live_gap_fill
+                          ? `provenance matched · ${Number(series.formula_v3_historical_compatibility.gap_fill_rows || 0)} missing timestamps filled`
+                          : "provenance matched · Live points retained"
+                        : "kept separate from Live"} · {String(series.formula_v3_historical_compatibility.reason || "")}
+                    </small>
+                  )}
+                  <small style={{ color: "var(--muted)", fontSize: 9 }}>Read-only comparison · Live Formula V4 uses the validated Core Baseline or its own causal six-week reference. Studio CSV remains a separate candidate unless its source and configuration signatures match exactly.</small>
                 </section>
                 {hasThresholdInput && !hasBaselineMedian && (
                   <p className="query-threshold-notice">Threshold values are saved for this query, but no active READY Baseline median points are available to draw the lines.</p>
@@ -821,7 +914,12 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
   const requestSequence = useRef(0);
   const refreshInFlight = useRef(false);
   const refreshPending = useRef(false);
+  const liveTailRefreshInFlight = useRef(false);
   const formulaPollInFlight = useRef(false);
+  const pendingFormulaTimestamps = useRef<Record<string, Set<number>>>({});
+  const activeFormulaCalculationId = useRef<string | null>(null);
+  const activeFormulaTimestamps = useRef<Record<string, number[]>>({});
+  const dataRef = useRef<DcnPayload | null>(null);
   const refreshCallback = useRef<(() => Promise<void>) | null>(null);
   const componentMounted = useRef(true);
   const formulaV4Pending = dashboardType === "shad-rubika" && (data?.panels || []).some(
@@ -836,6 +934,10 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       requestSequence.current += 1;
     };
   }, []);
+
+  useEffect(() => {
+    dataRef.current = data;
+  }, [data]);
 
   useEffect(() => {
     if (dashboardType !== "shad-rubika") {
@@ -858,17 +960,26 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
     return () => { active = false; };
   }, [dashboardType]);
   const refresh = useCallback(async () => {
-    // Coalesce overlapping refreshes, but do not drop a changed historical
-    // window while an expensive Formula V3 calculation is already running.
+    // A manual or range-change refresh takes precedence over the lightweight
+    // tail poll. The tail poll will hand off once its bounded read completes.
+    if (liveTailRefreshInFlight.current) {
+      refreshPending.current = true;
+      return;
+    }
     if (refreshInFlight.current) {
       refreshPending.current = true;
       return;
     }
     refreshInFlight.current = true;
     const requestId = ++requestSequence.current;
+    const isShadRubika = dashboardType === "shad-rubika";
+    if (isShadRubika) {
+      pendingFormulaTimestamps.current = {};
+      activeFormulaCalculationId.current = null;
+      activeFormulaTimestamps.current = {};
+    }
     setLoading(true);
     try {
-      const isShadRubika = dashboardType === "shad-rubika";
       const rangeDurationMs = Number(rangeHours) * 60 * 60 * 1000;
       const rangeToMs = rangeEndMs ?? Date.now();
       const rangeFromMs = rangeToMs - rangeDurationMs;
@@ -885,15 +996,17 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       if (requestId !== requestSequence.current) return;
       if (result.status !== "ok") throw new Error(result.error || "Source dashboard data is unavailable.");
 
-      // Publish the Collector snapshot before awaiting the experimental Formula V4
-      // request. The source telemetry chart must never depend on model readiness or
-      // on the duration of the 100-day walk-forward calculation.
-      setData({ ...result, panels: (result.panels || []) as DcnPanel[] } as DcnPayload);
+      // The first source snapshot is published immediately. Baseline and
+      // Formula V4 enrichments remain separate requests and cannot delay the
+      // Observed chart from appearing.
+      const sourceSnapshot = { ...result, panels: (result.panels || []) as DcnPanel[] } as DcnPayload;
+      dataRef.current = sourceSnapshot;
+      setData(sourceSnapshot);
       setLastUpdatedAt(Date.now());
       setError("");
 
       const seriesTimestamps: Record<string, number[]> = {};
-      for (const panel of (result.panels || []) as DcnPanel[]) {
+      for (const panel of sourceSnapshot.panels) {
         for (const series of panel.series || []) {
           const sid = String(series.series_id || "").trim();
           if (!sid || !series.points?.length || seriesTimestamps[sid]) continue;
@@ -904,28 +1017,45 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
         }
       }
 
+      const formulaRequestTimestamps = isShadRubika
+        ? Object.fromEntries(Object.entries(seriesTimestamps).filter(([seriesId]) =>
+            SHAD_RUBIKA_FORMULA_SERIES_IDS.has(seriesId),
+          ))
+        : seriesTimestamps;
+
       let baselineItems: Record<string, any> = {};
       let formulaV3Items: Record<string, any> = {};
       if (Object.keys(seriesTimestamps).length) {
-        const shadowEntries = Object.entries(seriesTimestamps).map(([seriesId, timestamps]) => [
-          seriesId,
-          timestamps,
-        ] as const);
+        if (isShadRubika) {
+          queueFormulaTimestamps(pendingFormulaTimestamps, formulaRequestTimestamps);
+        }
+        const formulaEntries = Object.entries(formulaRequestTimestamps);
         const [baselineResult, shadowItems] = await Promise.all([
           fetchBaselineCurves(seriesTimestamps).catch(() => null),
           (async () => {
             const combined: Record<string, any> = {};
-            // The API intentionally limits each request to 250 Series / 50,000
-            // timestamps. Process every dashboard Series in bounded batches,
-            // sequentially, so large dashboards are complete without a burst
-            // of expensive concurrent model rebuilds.
-            for (let start = 0; start < shadowEntries.length; start += 250) {
-              const batch = Object.fromEntries(shadowEntries.slice(start, start + 250));
+            for (let start = 0; start < formulaEntries.length; start += 250) {
+              const batchEntries = formulaEntries.slice(start, start + 250);
+              const batch = Object.fromEntries(batchEntries);
               try {
-                const result = await fetchFormulaV3ShadowCurves(batch);
-                Object.assign(combined, result?.items || {});
+                const response = await fetchFormulaV3ShadowCurves(batch);
+                Object.assign(combined, response?.items || {});
+                if (
+                  isShadRubika
+                  && response?.calculation_id
+                  && String(response.calculation_status || "") === "shadow_processing"
+                ) {
+                  activeFormulaCalculationId.current = String(response.calculation_id);
+                  activeFormulaTimestamps.current = batch;
+                } else if (isShadRubika) {
+                  clearCompletedFormulaTimestamps(
+                    pendingFormulaTimestamps,
+                    batch,
+                    response?.items || {},
+                  );
+                }
               } catch (reason) {
-                for (const [seriesId] of shadowEntries.slice(start, start + 250)) {
+                for (const [seriesId] of batchEntries) {
                   combined[seriesId] = {
                     status: "shadow_unavailable",
                     reason: errorMessage(reason),
@@ -939,9 +1069,17 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
         ]);
         baselineItems = baselineResult?.items || {};
         formulaV3Items = shadowItems;
+        if (isShadRubika) {
+          clearCompletedFormulaTimestamps(
+            pendingFormulaTimestamps,
+            formulaRequestTimestamps,
+            formulaV3Items,
+          );
+        }
       }
+
       if (requestId !== requestSequence.current) return;
-      const panelsWithBaselines = (result.panels || []).map((panel: DcnPanel) => ({
+      const panelsWithBaselines = sourceSnapshot.panels.map((panel: DcnPanel) => ({
         ...panel,
         series: (panel.series || []).map((series) => {
           const baseline = series.series_id ? baselineItems[series.series_id] : null;
@@ -957,6 +1095,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
             formula_v3_historical_source: formulaV3?.historical_artifact_source || null,
             formula_v3_historical_run_id: formulaV3?.historical_artifact_id || null,
             formula_v3_historical_build_metrics: formulaV3?.historical_build_metrics || null,
+            formula_v3_historical_compatibility: formulaV3?.historical_artifact_compatibility || null,
             formula_v3_frozen_points: formulaV3?.frozen_reference_points || [],
             formula_v3_frozen_meta: formulaV3?.frozen_reference_meta || null,
             formula_v3_status: formulaV3?.status || "shadow_unavailable",
@@ -969,7 +1108,9 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
           };
         }),
       }));
-      setData({ ...result, panels: panelsWithBaselines } as DcnPayload);
+      const enrichedSnapshot = { ...sourceSnapshot, panels: panelsWithBaselines };
+      dataRef.current = enrichedSnapshot;
+      setData(enrichedSnapshot);
       setLastUpdatedAt(Date.now());
       setError("");
     } catch (reason) {
@@ -986,102 +1127,305 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
     }
   }, [limit, dashboardType, rangeHours, rangeEndMs]);
 
+  const refreshLiveTail = useCallback(async () => {
+    if (dashboardType !== "shad-rubika" || rangeEndMs !== null) return;
+    if (refreshInFlight.current || liveTailRefreshInFlight.current) return;
+
+    const initial = dataRef.current;
+    if (!initial?.panels?.length) return;
+    liveTailRefreshInFlight.current = true;
+    const nowMs = Date.now();
+    const rangeFromMs = nowMs - Number(rangeHours) * 60 * 60 * 1000;
+
+    try {
+      // Use the slower of the two primary graph tails as the catch-up anchor.
+      // The overlap mirrors Collector V4's 900-second incremental overlap so
+      // delayed and corrected source rows are reconciled without rereading the
+      // full six-hour window.
+      const primaryLatest: number[] = [];
+      for (const panel of initial.panels) {
+        for (const series of panel.series || []) {
+          if (!SHAD_RUBIKA_FORMULA_SERIES_IDS.has(String(series.series_id || ""))) continue;
+          const latest = (series.points || []).reduce(
+            (maximum, point) => Math.max(maximum, Number(point.timestamp_ms) || 0),
+            0,
+          );
+          if (latest > 0) primaryLatest.push(latest);
+        }
+      }
+      const tailAnchor = primaryLatest.length ? Math.min(...primaryLatest) : nowMs;
+      const tailFromMs = Math.max(rangeFromMs, tailAnchor - SHAD_RUBIKA_TAIL_OVERLAP_MS);
+      const tailResult = await fetchSourceDashboard(
+        "shad-rubika",
+        Number(limit),
+        tailFromMs,
+        nowMs,
+      );
+      if (tailResult.status !== "ok") {
+        throw new Error(tailResult.error || "Shad/Rubika source tail is unavailable.");
+      }
+
+      const latestData = dataRef.current || initial;
+      const tailSeriesById = new Map<string, DcnSeries>();
+      for (const panel of (tailResult.panels || []) as DcnPanel[]) {
+        for (const series of panel.series || []) {
+          const seriesId = String(series.series_id || "").trim();
+          if (seriesId && !tailSeriesById.has(seriesId)) tailSeriesById.set(seriesId, series);
+        }
+      }
+
+      const formulaUpdates: Record<string, number[]> = {};
+      for (const [seriesId, incoming] of tailSeriesById.entries()) {
+        if (!SHAD_RUBIKA_FORMULA_SERIES_IDS.has(seriesId)) continue;
+        const currentSeries = latestData.panels
+          .flatMap((panel) => panel.series || [])
+          .find((series) => series.series_id === seriesId);
+        if (!currentSeries) continue;
+        const existingByTimestamp = new Map(
+          (currentSeries.points || []).map((point) => [point.timestamp_ms, point]),
+        );
+        const changedTimestamps = (incoming.points || [])
+          .filter((point) => {
+            const timestamp = Number(point.timestamp_ms);
+            if (!Number.isSafeInteger(timestamp) || timestamp <= 0) return false;
+            const previous = existingByTimestamp.get(timestamp);
+            return !previous || Number(previous.value) !== Number(point.value);
+          })
+          .map((point) => Number(point.timestamp_ms));
+        if (changedTimestamps.length) formulaUpdates[seriesId] = changedTimestamps;
+      }
+
+      const updatedPayload: DcnPayload = {
+        ...latestData,
+        panels: latestData.panels.map((panel) => ({
+          ...panel,
+          series: (panel.series || []).map((series) => {
+            const seriesId = String(series.series_id || "").trim();
+            const incoming = seriesId ? tailSeriesById.get(seriesId) : undefined;
+            if (!incoming) return series;
+            const incomingPoints = incoming.points || [];
+            const sourceFailed = [
+              "source_unavailable",
+              "bus_unavailable",
+              "invalid_registry",
+              "invalid_bus_schema",
+              "table_missing",
+            ].includes(String(incoming.status || ""));
+            const changedFormulaTail = Boolean(formulaUpdates[seriesId]?.length);
+            return {
+              ...series,
+              points: mergeTimestampRows(series.points || [], incomingPoints)
+                .filter((point) => point.timestamp_ms >= rangeFromMs && point.timestamp_ms <= nowMs),
+              status: sourceFailed
+                ? incoming.status
+                : incomingPoints.length
+                  ? "ready"
+                  : series.status,
+              reason: sourceFailed
+                ? incoming.reason || "Collector source tail could not be read."
+                : incomingPoints.length
+                  ? null
+                  : series.reason,
+              source: incoming.source || series.source,
+              source_audit: incoming.source_audit || series.source_audit,
+              semantic: incoming.semantic || series.semantic,
+              unit: incoming.unit || series.unit,
+              formula_v3_status: changedFormulaTail ? "shadow_processing" : series.formula_v3_status,
+              formula_v3_reason: changedFormulaTail
+                ? "New Collector V4 observations are queued for incremental Formula V4 evaluation."
+                : series.formula_v3_reason,
+            };
+          }),
+        })),
+      };
+
+      if (Object.keys(formulaUpdates).length) {
+        queueFormulaTimestamps(pendingFormulaTimestamps, formulaUpdates);
+      }
+      dataRef.current = updatedPayload;
+      setData(updatedPayload);
+      setLastUpdatedAt(nowMs);
+      setError("");
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      liveTailRefreshInFlight.current = false;
+      if (refreshPending.current) {
+        refreshPending.current = false;
+        if (componentMounted.current && refreshCallback.current) {
+          void refreshCallback.current();
+        }
+      }
+    }
+  }, [dashboardType, limit, rangeHours, rangeEndMs]);
+
   useEffect(() => {
     refreshCallback.current = refresh;
   }, [refresh]);
 
   const pollFormulaV4 = useCallback(async () => {
-    if (dashboardType !== "shad-rubika" || !data?.panels?.length) return;
-    if (refreshInFlight.current || formulaPollInFlight.current) return;
+    if (dashboardType !== "shad-rubika") return;
+    if (refreshInFlight.current || liveTailRefreshInFlight.current || formulaPollInFlight.current) return;
 
-    const seriesTimestamps: Record<string, number[]> = {};
-    for (const panel of data.panels as DcnPanel[]) {
-      for (const series of panel.series || []) {
-        const seriesId = String(series.series_id || "").trim();
-        if (!seriesId || !series.points?.length || seriesTimestamps[seriesId]) continue;
-        seriesTimestamps[seriesId] = [...new Set(series.points
-          .map((point) => Number(point.timestamp_ms))
-          .filter((timestamp) => Number.isSafeInteger(timestamp) && timestamp > 0))]
-          .sort((a, b) => a - b);
-      }
-    }
-    const entries = Object.entries(seriesTimestamps);
-    if (!entries.length) return;
-
+    const requestVersion = requestSequence.current;
     formulaPollInFlight.current = true;
     try {
-      const combined: Record<string, any> = {};
-      for (let start = 0; start < entries.length; start += 250) {
-        const batchEntries = entries.slice(start, start + 250);
-        const batch = Object.fromEntries(batchEntries);
-        try {
-          const result = await fetchFormulaV3ShadowCurves(batch);
-          Object.assign(combined, result?.items || {});
-        } catch (reason) {
-          for (const [seriesId] of batchEntries) {
-            combined[seriesId] = {
-              status: "shadow_unavailable",
-              reason: errorMessage(reason),
-              points: [],
+      const calculationId = activeFormulaCalculationId.current;
+      if (calculationId) {
+        const activeTimestamps = activeFormulaTimestamps.current;
+        const seriesIds = Object.keys(activeTimestamps);
+        const status = await fetchFormulaV3ShadowCurvesStatus(seriesIds, calculationId);
+        if (!componentMounted.current || requestVersion !== requestSequence.current) return;
+
+        if (String(status.calculation_status || "") === "shadow_processing") return;
+        if (String(status.calculation_status || "") === "completed") {
+          const items = status.items || {};
+          clearCompletedFormulaTimestamps(
+            pendingFormulaTimestamps,
+            activeTimestamps,
+            items,
+          );
+          const current = dataRef.current;
+          if (current) {
+            const updated: DcnPayload = {
+              ...current,
+              panels: current.panels.map((panel) => ({
+                ...panel,
+                series: (panel.series || []).map((series) => {
+                  const formulaV4 = series.series_id ? items[series.series_id] : null;
+                  if (!formulaV4) return series;
+                  return {
+                    ...series,
+                    formula_v3_points: mergeTimestampRows(
+                      series.formula_v3_points || [],
+                      formulaV4.points || [],
+                    ),
+                    formula_v3_historical_points: mergeTimestampRows(
+                      series.formula_v3_historical_points || [],
+                      formulaV4.historical_artifact_points || [],
+                    ),
+                    formula_v3_historical_source: formulaV4.historical_artifact_source ?? series.formula_v3_historical_source ?? null,
+                    formula_v3_historical_run_id: formulaV4.historical_artifact_id ?? series.formula_v3_historical_run_id ?? null,
+                    formula_v3_historical_build_metrics: formulaV4.historical_build_metrics ?? series.formula_v3_historical_build_metrics ?? null,
+                      formula_v3_historical_compatibility: formulaV4.historical_artifact_compatibility ?? series.formula_v3_historical_compatibility ?? null,
+                    formula_v3_frozen_points: mergeTimestampRows(
+                      series.formula_v3_frozen_points || [],
+                      formulaV4.frozen_reference_points || [],
+                    ),
+                    formula_v3_frozen_meta: formulaV4.frozen_reference_meta ?? series.formula_v3_frozen_meta ?? null,
+                    formula_v3_status: formulaV4.status || "shadow_unavailable",
+                    formula_v3_source: formulaV4.source ?? series.formula_v3_source ?? null,
+                    formula_v3_reason: formulaV4.reason ?? null,
+                    formula_v3_run_id: formulaV4.baseline_id ?? series.formula_v3_run_id ?? null,
+                    formula_v3_meta: formulaV4.formula_v3 ?? series.formula_v3_meta ?? null,
+                    formula_v3_live_meta: formulaV4.live_formula_v3 || formulaV4.formula_v3 || series.formula_v3_live_meta || null,
+                    formula_v3_build_metrics: formulaV4.build_metrics ?? series.formula_v3_build_metrics ?? null,
+                  };
+                }),
+              })),
             };
+            dataRef.current = updated;
+            setData(updated);
+          }
+          activeFormulaCalculationId.current = null;
+          activeFormulaTimestamps.current = {};
+        } else {
+          // A server restart or replaced job invalidates only the job token,
+          // not queued timestamps. The next cycle will safely start them again.
+          activeFormulaCalculationId.current = null;
+          activeFormulaTimestamps.current = {};
+        }
+      }
+
+      // A tail may arrive while a larger calculation is running. Hold those
+      // new timestamps locally and start them only after the previous job ends.
+      if (!activeFormulaCalculationId.current) {
+        const requestedTimestamps = snapshotFormulaTimestamps(pendingFormulaTimestamps);
+        const entries = Object.entries(requestedTimestamps);
+        if (entries.length) {
+          const combined: Record<string, any> = {};
+          for (let start = 0; start < entries.length; start += 250) {
+            const batchEntries = entries.slice(start, start + 250);
+            const batch = Object.fromEntries(batchEntries);
+            const response = await fetchFormulaV3ShadowCurves(batch);
+            if (!componentMounted.current || requestVersion !== requestSequence.current) return;
+            Object.assign(combined, response?.items || {});
+            if (response?.calculation_id && String(response.calculation_status || "") === "shadow_processing") {
+              activeFormulaCalculationId.current = String(response.calculation_id);
+              activeFormulaTimestamps.current = batch;
+            } else {
+              clearCompletedFormulaTimestamps(
+                pendingFormulaTimestamps,
+                batch,
+                response?.items || {},
+              );
+            }
+          }
+
+          if (Object.keys(combined).length && componentMounted.current) {
+            const current = dataRef.current;
+            if (current) {
+              const updated: DcnPayload = {
+                ...current,
+                panels: current.panels.map((panel) => ({
+                  ...panel,
+                  series: (panel.series || []).map((series) => {
+                    const formulaV4 = series.series_id ? combined[series.series_id] : null;
+                    if (!formulaV4) return series;
+                    return {
+                      ...series,
+                      formula_v3_points: mergeTimestampRows(series.formula_v3_points || [], formulaV4.points || []),
+                      formula_v3_historical_points: mergeTimestampRows(series.formula_v3_historical_points || [], formulaV4.historical_artifact_points || []),
+                      formula_v3_historical_source: formulaV4.historical_artifact_source ?? series.formula_v3_historical_source ?? null,
+                      formula_v3_historical_run_id: formulaV4.historical_artifact_id ?? series.formula_v3_historical_run_id ?? null,
+                      formula_v3_historical_build_metrics: formulaV4.historical_build_metrics ?? series.formula_v3_historical_build_metrics ?? null,
+                    formula_v3_historical_compatibility: formulaV4.historical_artifact_compatibility ?? series.formula_v3_historical_compatibility ?? null,
+                      formula_v3_frozen_points: mergeTimestampRows(series.formula_v3_frozen_points || [], formulaV4.frozen_reference_points || []),
+                      formula_v3_frozen_meta: formulaV4.frozen_reference_meta ?? series.formula_v3_frozen_meta ?? null,
+                      formula_v3_status: formulaV4.status || "shadow_unavailable",
+                      formula_v3_source: formulaV4.source ?? series.formula_v3_source ?? null,
+                      formula_v3_reason: formulaV4.reason ?? null,
+                      formula_v3_run_id: formulaV4.baseline_id ?? series.formula_v3_run_id ?? null,
+                      formula_v3_meta: formulaV4.formula_v3 ?? series.formula_v3_meta ?? null,
+                      formula_v3_live_meta: formulaV4.live_formula_v3 || formulaV4.formula_v3 || series.formula_v3_live_meta || null,
+                      formula_v3_build_metrics: formulaV4.build_metrics ?? series.formula_v3_build_metrics ?? null,
+                    };
+                  }),
+                })),
+              };
+              dataRef.current = updated;
+              setData(updated);
+            }
           }
         }
       }
-      if (!componentMounted.current) return;
-      setData((current) => {
-        if (!current) return current;
-        return {
-          ...current,
-          panels: current.panels.map((panel: DcnPanel) => ({
-            ...panel,
-            series: (panel.series || []).map((series) => {
-              const formulaV4 = series.series_id
-                ? combined[series.series_id]
-                : null;
-              if (!formulaV4) return series;
-              return {
-                ...series,
-                formula_v3_points: formulaV4.points || [],
-                formula_v3_historical_points: formulaV4.historical_artifact_points || [],
-                formula_v3_historical_source: formulaV4.historical_artifact_source || null,
-                formula_v3_historical_run_id: formulaV4.historical_artifact_id || null,
-                formula_v3_historical_build_metrics: formulaV4.historical_build_metrics || null,
-                formula_v3_frozen_points: formulaV4.frozen_reference_points || [],
-                formula_v3_frozen_meta: formulaV4.frozen_reference_meta || null,
-                formula_v3_status: formulaV4.status || "shadow_unavailable",
-                formula_v3_source: formulaV4.source || null,
-                formula_v3_reason: formulaV4.reason || null,
-                formula_v3_run_id: formulaV4.baseline_id || null,
-                formula_v3_meta: formulaV4.formula_v3 || null,
-                formula_v3_live_meta: formulaV4.live_formula_v3 || formulaV4.formula_v3 || null,
-                formula_v3_build_metrics: formulaV4.build_metrics || null,
-              };
-            }),
-          })),
-        };
-      });
     } catch (reason) {
       if (componentMounted.current) setError(errorMessage(reason));
     } finally {
       formulaPollInFlight.current = false;
     }
-  }, [dashboardType, data?.panels]);
+  }, [dashboardType]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
   useEffect(() => {
-    // Source telemetry and active Core Baseline are refreshed independently
-    // of the Formula V4 background worker. Never turn a model poll into a full
-    // dashboard reload.
-    const timer = dashboardType === "shad-rubika" && rangeEndMs !== null
-      ? null
-      : window.setInterval(() => void refresh(), 30000);
-    return () => {
-      if (timer !== null) window.clearInterval(timer);
-    };
-  }, [refresh, dashboardType, rangeEndMs]);
+    // Shad/Rubika follows the Collector V4 two-minute cadence. Only a bounded
+    // source tail is fetched; Core Baseline curves and historical Formula V4
+    // windows are not requested again during automatic live updates.
+    if (dashboardType === "shad-rubika") {
+      if (rangeEndMs !== null) return;
+      const timer = window.setInterval(
+        () => void refreshLiveTail(),
+        SHAD_RUBIKA_LIVE_REFRESH_MS,
+      );
+      return () => window.clearInterval(timer);
+    }
+
+    const timer = window.setInterval(() => void refresh(), 30000);
+    return () => window.clearInterval(timer);
+  }, [refresh, refreshLiveTail, dashboardType, rangeEndMs]);
 
   useEffect(() => {
     if (!formulaV4Pending || dashboardType !== "shad-rubika") return;
@@ -1161,7 +1505,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
           <p className="dcn-source-note">Historical source: Collector V4 Hot + Cold SQLite · {rangeEndMs === null ? "Latest" : "Historical"} {rangeHours === "168" ? "7-day" : rangeHours + "-hour"} window · {timeLabel((rangeEndMs ?? Date.now()) - Number(rangeHours) * 3600000)} — {timeLabel(rangeEndMs ?? Date.now())} Iran · use Earlier / Later to navigate retained history.</p>
         )}
         {dashboardType === "shad-rubika" && shadSlotAlignment && (
-          <p className="dcn-source-note">SERIES SLOT ALIGNMENT · Sessions {shadSlotAlignment.sessions.toLocaleString("en-US")} slots · Traffic {shadSlotAlignment.traffic.toLocaleString("en-US")} slots · shared {shadSlotAlignment.common.toLocaleString("en-US")} · Sessions-only {shadSlotAlignment.sessionsOnly.toLocaleString("en-US")} · Traffic-only {shadSlotAlignment.trafficOnly.toLocaleString("en-US")}. Formula V3 matches observations by canonical 2-minute slot.</p>
+          <p className="dcn-source-note">SERIES SLOT ALIGNMENT · Sessions {shadSlotAlignment.sessions.toLocaleString("en-US")} slots · Traffic {shadSlotAlignment.traffic.toLocaleString("en-US")} slots · shared {shadSlotAlignment.common.toLocaleString("en-US")} · Sessions-only {shadSlotAlignment.sessionsOnly.toLocaleString("en-US")} · Traffic-only {shadSlotAlignment.trafficOnly.toLocaleString("en-US")}. Formula V4 matches observations by canonical 2-minute slot.</p>
         )}
         {error && <p role="alert" aria-live="polite" style={{ color: "var(--red)", fontSize: 12 }}>
           <AlertCircle size={14} /> {data ? "Refresh failed. Showing the last successful snapshot. " : ""}{error}
@@ -1203,7 +1547,13 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       ) : (
         <div className="dcn-empty-chart">The source dashboard contains no panels to display.</div>
       )}
-      <QueryAnalytics panels={filteredPanels} search={search} historical={dashboardType === "shad-rubika" && rangeEndMs !== null} chartRangeKey={dashboardType === "shad-rubika" ? rangeHours + ":" + (rangeEndMs ?? "latest") : "live"} />
+      <QueryAnalytics
+        panels={filteredPanels}
+        search={search}
+        historical={dashboardType === "shad-rubika" && rangeEndMs !== null}
+        chartRangeKey={dashboardType === "shad-rubika" ? rangeHours + ":" + (rangeEndMs ?? "latest") : "live"}
+        refreshIntervalSeconds={dashboardType === "shad-rubika" ? SHAD_RUBIKA_LIVE_REFRESH_MS / 1000 : 30}
+      />
     </div>
   );
 }

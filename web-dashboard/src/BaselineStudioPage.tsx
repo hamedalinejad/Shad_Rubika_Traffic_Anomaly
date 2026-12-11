@@ -77,6 +77,8 @@ type BaselineInfo = {
     maximum_window_days: number;
     max_fill_missing_points: number;
     reference_workers: number;
+    formula_v4_replay_minimum_history_days?: number;
+    formula_v4_history_context_days?: number;
     formula_v3: Record<string, any>;
     timezone: string;
     algorithm: {
@@ -333,12 +335,11 @@ export function BaselineStudioPage() {
   useEffect(() => {
     const available = new Set(eligibleHistoryPanels.map((panel) => panel.panel_folder));
     setSelectedPanelFolders((previous) => {
+      if (baselineSource === "collector_v4") {
+        return eligibleHistoryPanels.map((panel) => panel.panel_folder);
+      }
       const retained = previous.filter((folder) => available.has(folder));
-      return retained.length ? retained : (
-        baselineSource === "collector_v4"
-          ? eligibleHistoryPanels.map((panel) => panel.panel_folder)
-          : (eligibleHistoryPanels[0] ? [eligibleHistoryPanels[0].panel_folder] : [])
-      );
+      return retained.length ? retained : (eligibleHistoryPanels[0] ? [eligibleHistoryPanels[0].panel_folder] : []);
     });
   }, [selectedHistoryCollectionId, baselineSource, info]);
 
@@ -351,7 +352,10 @@ export function BaselineStudioPage() {
 
   async function startBuild() {
     const window = Number(windowDays);
-    const minWindow = info?.settings.minimum_window_days || 7;
+    const configuredMinWindow = info?.settings.minimum_window_days || 7;
+    const minWindow = baselineSource === "collector_v4"
+      ? Math.max(configuredMinWindow, info?.settings.formula_v4_replay_minimum_history_days || 98)
+      : configuredMinWindow;
     const maxWindow = info?.settings.maximum_window_days || 3650;
     if (!Number.isInteger(window) || window < minWindow || window > maxWindow) {
       setError("Baseline window must be a whole number between " + minWindow + " and " + maxWindow + " days.");
@@ -381,10 +385,12 @@ export function BaselineStudioPage() {
       setPreviewData(null);
       setPreviewError("");
       setNotice(
-        "Formula v3 started · " + selectedHistoryPanels.length + " panel(s) · " +
-        (result.max_parallel_panels || 1) + " panel workers × " +
-        (result.reference_workers || info?.settings.reference_workers || 5) + " formula workers · " +
-        (baselineSource === "collector_v4" ? "Collector V4 SQLite snapshot" : selectedHistoryCollection?.label || "History collection"),
+        baselineSource === "collector_v4"
+          ? "Formula V4 paired build + automatic Replay started · 100-day context · 28-day selection · 7-day Holdout"
+          : "Formula preview build started · " + selectedHistoryPanels.length + " panel(s) · " +
+            (result.max_parallel_panels || 1) + " panel workers × " +
+            (result.reference_workers || info?.settings.reference_workers || 5) + " formula workers · " +
+            (selectedHistoryCollection?.label || "History collection"),
       );
       await refresh();
     } catch (reason) {
@@ -463,7 +469,7 @@ export function BaselineStudioPage() {
           <div>
             <h2>Baseline Studio</h2>
             <p className="baseline-muted">
-              Build independent Formula v3 artifacts from either the immutable History collection or a consistent read-only snapshot of Collector V4 Hot/Cold SQLite. Raw Collector V4 data is never modified.
+              Build auditable Formula V4 candidates from a consistent read-only Collector V4 snapshot. Both Shad/Rubika graphs are replayed together; only a passing pair updates the selected Level profiles and prepares Live checkpoints. Core Active Baseline is not published or changed.
             </p>
           </div>
           <RunStatus status={active ? currentStatus : (currentStatus === "idle" ? "ready" : currentStatus)} />
@@ -505,18 +511,18 @@ export function BaselineStudioPage() {
         <div className="baseline-policy">
           <div>
             <span>Reference model</span>
-            <strong>Formula v3 · 6 weekly cycles</strong>
-            <small>±3 two-minute slots · maximum 42 reference observations · Log1p + robust MAD</small>
+            <strong>Formula V4 · 6 weekly cycles</strong>
+            <small>±3 two-minute slots · maximum 42 past observations · Log1p + robust MAD</small>
           </div>
           <div>
             <span>Adaptive Level</span>
-            <strong>24h window · 2h exclusion</strong>
-            <small>Only past residuals with |r / σ| &lt; 3 are accepted.</small>
+            <strong>Series-specific replay-selected window</strong>
+            <small>Traffic and Sessions are selected independently, then accepted as one guarded pair.</small>
           </div>
           <div>
-            <span>Calibration / parallelism</span>
-            <strong>14 days · 95% coverage · panel-parallel</strong>
-            <small>m50/m80 use strictly previous Z values. Selected panels run concurrently within the configured limit.</small>
+            <span>Calibration / profile acceptance</span>
+            <strong>56-day seasonal + 14-day fallback</strong>
+            <small>28-day profile selection + 7-day Holdout; at least 98 days of actual history are required before Live preparation.</small>
           </div>
         </div>
 
@@ -557,8 +563,8 @@ export function BaselineStudioPage() {
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
               <strong>Panel / Query selection</strong>
               <span style={{ display: "flex", gap: 8 }}>
-                <button type="button" onClick={() => setSelectedPanelFolders(eligibleHistoryPanels.map((panel) => panel.panel_folder))} disabled={active || busy || !eligibleHistoryPanels.length}>Select all</button>
-                <button type="button" onClick={() => setSelectedPanelFolders([])} disabled={active || busy || !selectedPanelFolders.length}>Clear</button>
+                <button type="button" onClick={() => setSelectedPanelFolders(eligibleHistoryPanels.map((panel) => panel.panel_folder))} disabled={active || busy || !eligibleHistoryPanels.length || baselineSource === "collector_v4"}>Select all</button>
+                <button type="button" onClick={() => setSelectedPanelFolders([])} disabled={active || busy || !selectedPanelFolders.length || baselineSource === "collector_v4"}>Clear</button>
               </span>
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 8, maxHeight: 280, overflowY: "auto", padding: "8px 2px" }}>
@@ -567,14 +573,16 @@ export function BaselineStudioPage() {
                 const checked = selectedPanelFolders.includes(panel.panel_folder);
                 return (
                   <label key={panel.panel_folder} style={{ display: "flex", alignItems: "flex-start", gap: 8, padding: 9, border: "1px solid var(--border, #dbe2ea)", borderRadius: 8, opacity: supported ? 1 : 0.55 }}>
-                    <input type="checkbox" checked={checked} disabled={active || busy || !supported}
+                    <input type="checkbox" checked={checked} disabled={active || busy || !supported || baselineSource === "collector_v4"}
                       onChange={(event) => setSelectedPanelFolders((previous) => event.target.checked ? [...previous, panel.panel_folder] : previous.filter((folder) => folder !== panel.panel_folder))} />
                     <span><strong>{panel.panel_title}</strong><small style={{ display: "block" }}>{panel.series_id} · {panel.source_interval_seconds ?? 120}s · {baselineSource === "collector_v4" ? "SQLite snapshot" : panel.rows.toLocaleString() + " rows"}{supported ? "" : " · unsupported cadence"}</small></span>
                   </label>
                 );
               })}
             </div>
-            <small>Choose one, several or all. Unsupported cadences are disabled; only checked panels are processed.</small>
+            <small>{baselineSource === "collector_v4"
+              ? "Traffic and Sessions form one replay pair and are always processed together."
+              : "Choose one, several or all supported panels. Unsupported cadences are disabled."}</small>
           </div>
           {baselineSource === "history_collection" && selectedHistoryCollection ? (
             <div className="baseline-field baseline-history-selection">
@@ -595,7 +603,9 @@ export function BaselineStudioPage() {
             Baseline window (days)
             <input
               type="number"
-              min={info?.settings.minimum_window_days || 7}
+              min={baselineSource === "collector_v4"
+                ? Math.max(info?.settings.minimum_window_days || 7, info?.settings.formula_v4_replay_minimum_history_days || 98)
+                : (info?.settings.minimum_window_days || 7)}
               max={info?.settings.maximum_window_days || 3650}
               step={1}
               value={windowDays}
@@ -603,7 +613,9 @@ export function BaselineStudioPage() {
               onChange={(event) => setWindowDays(event.target.value)}
             />
             <small>
-              Historical lookback applied independently to every selected panel. Baseline never contacts Grafana.
+              {baselineSource === "collector_v4"
+                ? "At least " + (info?.settings.formula_v4_replay_minimum_history_days || 98) + " days are required. Default: 100 days. The build runs paired profile Replay and prepares Live Cache/Checkpoints; it never changes Core Active."
+                : "Historical lookback applied independently to every selected panel. Baseline never contacts Grafana."}
             </small>
           </label>
           <div className="baseline-target-summary">
@@ -611,7 +623,7 @@ export function BaselineStudioPage() {
             <strong>{targetCount} / {eligibleHistoryPanels.length} panels</strong>
             <small>
               {selectedHistoryPanels.length
-                ? (baselineSource === "collector_v4" ? "SQLite snapshot at build time" : selectedHistoryPanels.reduce((sum, panel) => sum + panel.rows, 0).toLocaleString() + " source rows") + " · " + selectedHistoryPanels.length + " independent Formula v3 artifacts"
+                ? (baselineSource === "collector_v4" ? "Paired read-only SQLite snapshots" : selectedHistoryPanels.reduce((sum, panel) => sum + panel.rows, 0).toLocaleString() + " source rows") + " · " + selectedHistoryPanels.length + (baselineSource === "collector_v4" ? " Formula V4 artifacts · one coordinated Replay" : " independent Formula preview artifacts")
                 : "Select one or more supported panels."}
             </small>
           </div>
@@ -662,6 +674,59 @@ export function BaselineStudioPage() {
               <div><span>Finished</span><strong>{formatTime(shownManifest.finished_at_utc)}</strong></div>
               <div className="wide"><span>Report folder</span><strong>{shownManifest.storage?.run_directory || "—"}</strong></div>
             </div>
+            {shownManifest.collector_v4_snapshots && (
+              <div className="baseline-history-progress">
+                <strong>Immutable Collector V4 input snapshots</strong>
+                {Object.entries(shownManifest.collector_v4_snapshots).map(([seriesId, snapshot]: [string, any]) => (
+                  <small key={seriesId}>
+                    {seriesId}: {snapshot.rows?.toLocaleString?.() ?? "—"} rows ·
+                    {" "}data version {snapshot.data_version_id || "—"} ·
+                    {" "}SHA-256 {snapshot.snapshot_parquet_sha256 || "not recorded"}
+                  </small>
+                ))}
+                <span>These exact Parquet snapshots were shared by profile Replay and Baseline artifact generation.</span>
+              </div>
+            )}
+            {shownManifest.formula_v4_profile_replay && (
+              <div className="baseline-history-progress">
+                <strong>Formula V4 profile Replay · {shownManifest.formula_v4_profile_replay.status || "UNKNOWN"}</strong>
+                <span>
+                  {shownManifest.formula_v4_profile_replay.selection_applied
+                    ? "Both Traffic and Sessions passed Replay; selected profiles were saved with a configuration backup."
+                    : "Profile selection was not accepted. The previous profile configuration was preserved; this run is not Live-ready."}
+                </span>
+                <small>
+                  28-day selection · 7-day Holdout · {shownManifest.formula_v4_profile_replay.minimum_history_days || 98}-day minimum history
+                  {" · "}Report: {shownManifest.formula_v4_profile_replay.report_file || "unavailable"}
+                </small>
+                {Object.entries(shownManifest.formula_v4_profile_replay.series || {}).map(([seriesId, result]: [string, any]) => (
+                  <small key={seriesId}>
+                    {seriesId}: {result.decision || result.status || "—"} · selected Level {result.selected_level_window_hours ?? "—"}h ·
+                    {" "}Reference {result.reference_basis || "—"} ({typeof result.reference_coverage_ratio === "number" ? (result.reference_coverage_ratio * 100).toFixed(1) + "%" : "—"}) ·
+                    {" "}Selection {typeof result.selection_reference_coverage_ratio === "number" ? (result.selection_reference_coverage_ratio * 100).toFixed(1) + "%" : "—"} ·
+                    {" "}Holdout {typeof result.holdout_reference_coverage_ratio === "number" ? (result.holdout_reference_coverage_ratio * 100).toFixed(1) + "%" : "—"} ·
+                    {" "}Replay guards {result.stress_guardrails_passed === true ? "passed" : "not passed"}
+                  </small>
+                ))}
+              </div>
+            )}
+            {shownManifest.formula_v4_live_preparation && (
+              <div className="baseline-history-progress">
+                <strong>Formula V4 Live preparation · {shownManifest.formula_v4_live_preparation.status || "UNKNOWN"}</strong>
+                <span>
+                  {shownManifest.formula_v4_preparation_status === "READY_FOR_LIVE"
+                    ? "Both graph checkpoints and derived Live caches are present for the current dashboard window."
+                    : "Live preparation is incomplete; inspect each graph status before treating this run as ready."}
+                </span>
+                {Object.entries(shownManifest.formula_v4_live_preparation.series || {}).map(([seriesId, result]: [string, any]) => (
+                  <small key={seriesId}>
+                    {seriesId}: {result.status || "—"} · {result.ready_points ?? 0}/{result.requested_points ?? 0} READY ·
+                    {" "}Feed {result.source_feed_status || "UNKNOWN"} · {result.requested_view_feed_scope || "UNKNOWN"} ·
+                    {" "}Checkpoint {result.checkpoint_persisted ? "saved" : "missing"} · Cache {result.cache_persisted ? "saved" : "missing"}
+                  </small>
+                ))}
+              </div>
+            )}
             {(shownManifest.source || shownPanels[0]?.source_provenance) && (
               <div className="baseline-history-progress">
                 <strong>

@@ -150,6 +150,12 @@ def read_graph_points(
     conflicts: set[int] = set()
     duplicate_hot_cold = 0
     cross_store_mismatch = 0
+    collection_health: dict[str, Any] = {
+        "collection_ledger_available": False,
+        "unresolved_chunk_count": None,
+        "chunk_status_counts": {},
+        "initial_collection_status": "not_started",
+    }
 
     with store.data_snapshot_lock(wait_seconds=60):
         connections: list[sqlite3.Connection] = []
@@ -235,6 +241,107 @@ def read_graph_points(
                     else:
                         bound_params = []
                     conflicts.update(int(row[0]) for row in conn.execute(conflict_query, bound_params))
+
+            # Keep collection-control metadata beside the data snapshot so
+            # Baseline preparation can reject a nominally complete but damaged
+            # history without confusing it with Formula READY coverage.
+            try:
+                metadata = json.loads(store.metadata_path.read_text(encoding="utf-8"))
+                initial_meta = metadata.get("initial_collection") if isinstance(metadata, dict) else {}
+                collection_health["initial_collection_status"] = str(
+                    (initial_meta or {}).get("status") or "not_started"
+                ).casefold()
+                collection_health["initial_requested_from_ms"] = (initial_meta or {}).get("requested_from_ms")
+                collection_health["initial_requested_to_ms"] = (initial_meta or {}).get("requested_to_ms")
+                collection_health["last_collection_status"] = str(
+                    metadata.get("last_collection_status") or "unknown"
+                ).casefold()
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                collection_health["metadata_available"] = False
+            else:
+                collection_health["metadata_available"] = True
+
+            if connections:
+                hot_conn = connections[0]
+                has_chunk_ledger = hot_conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='collection_chunks'"
+                ).fetchone() is not None
+                if has_chunk_ledger:
+                    ledger_clauses: list[str] = []
+                    ledger_params: list[int] = []
+                    if lower_ms is not None:
+                        ledger_clauses.append("end_ms > ?")
+                        ledger_params.append(int(lower_ms))
+                    if upper_ms is not None:
+                        ledger_clauses.append("start_ms < ?")
+                        ledger_params.append(int(upper_ms))
+                    ledger_where = (
+                        " WHERE " + " AND ".join(ledger_clauses)
+                        if ledger_clauses else ""
+                    )
+                    status_rows = hot_conn.execute(
+                        "SELECT status,COUNT(*) FROM collection_chunks"
+                        + ledger_where + " GROUP BY status",
+                        ledger_params,
+                    ).fetchall()
+                    collection_health["collection_ledger_available"] = True
+                    collection_health["chunk_status_counts"] = {
+                        str(row[0]).casefold(): int(row[1]) for row in status_rows
+                    }
+                    collection_health["unresolved_chunk_count"] = sum(
+                        int(row[1]) for row in status_rows
+                        if str(row[0]).casefold() != "success"
+                    )
+
+                    initial_from = collection_health.get("initial_requested_from_ms")
+                    initial_to = collection_health.get("initial_requested_to_ms")
+                    initial_chunk_days = max(
+                        1,
+                        int((metadata.get("initial_collection") or {}).get("chunk_days") or 5),
+                    )
+                    if (
+                        isinstance(initial_from, int)
+                        and isinstance(initial_to, int)
+                        and initial_to > initial_from
+                    ):
+                        initial_chunk_ms = initial_chunk_days * 86_400_000
+                        phase_ms, grid_ms = GRID_PHASE_MS, GRID_MS
+                        aligned_start = initial_from - ((initial_from - phase_ms) % grid_ms)
+                        expected_ranges = [
+                            (cursor, min(initial_to, cursor + initial_chunk_ms))
+                            for cursor in range(aligned_start, initial_to, initial_chunk_ms)
+                        ]
+                        initial_status_counts: dict[str, int] = {}
+                        for range_start, range_end in expected_ranges:
+                            chunk_row = hot_conn.execute(
+                                """SELECT status FROM collection_chunks
+                                   WHERE start_ms=? AND end_ms=?
+                                     AND historical_backfill=1""",
+                                (range_start, range_end),
+                            ).fetchone()
+                            chunk_status = (
+                                str(chunk_row[0]).casefold() if chunk_row else "missing"
+                            )
+                            initial_status_counts[chunk_status] = (
+                                initial_status_counts.get(chunk_status, 0) + 1
+                            )
+                        expected_initial_chunks = len(expected_ranges)
+                        actual_initial_chunks = sum(initial_status_counts.values())
+                        unresolved_initial_chunks = sum(
+                            count for status, count in initial_status_counts.items()
+                            if status != "success"
+                        )
+                        collection_health.update({
+                            "expected_initial_chunks": int(expected_initial_chunks),
+                            "initial_chunk_status_counts": initial_status_counts,
+                            "initial_chunk_count": actual_initial_chunks,
+                            "unresolved_initial_chunk_count": unresolved_initial_chunks,
+                            "initial_chunk_ledger_complete": (
+                                actual_initial_chunks == expected_initial_chunks
+                                and initial_status_counts.get("success", 0) == expected_initial_chunks
+                                and unresolved_initial_chunks == 0
+                            ),
+                        })
         finally:
             for conn in connections:
                 try:
@@ -323,8 +430,18 @@ def read_graph_points(
     requested_first_slot: int | None = None
     requested_last_slot: int | None = None
     if lower_ms is not None and upper_ms is not None and int(upper_ms) >= int(lower_ms):
-        requested_first_slot, _ = _slot(int(lower_ms))
-        requested_last_slot, _ = _slot(int(upper_ms))
+        # Coverage is measured against canonical model slots that actually
+        # fall inside the requested interval. Nearest-slot mapping is only for
+        # observations; it must not pull a slot from before/after the window
+        # into the expected denominator.
+        requested_lower = int(lower_ms) - GRID_PHASE_MS
+        lower_quotient, lower_remainder = divmod(requested_lower, GRID_MS)
+        if lower_remainder:
+            lower_quotient += 1
+        requested_first_slot = lower_quotient * GRID_MS + GRID_PHASE_MS
+        requested_upper = int(upper_ms) - GRID_PHASE_MS
+        upper_quotient, _upper_remainder = divmod(requested_upper, GRID_MS)
+        requested_last_slot = upper_quotient * GRID_MS + GRID_PHASE_MS
         if requested_last_slot >= requested_first_slot:
             requested_window_expected_slots = (
                 (requested_last_slot - requested_first_slot) // GRID_MS
@@ -340,6 +457,11 @@ def read_graph_points(
                 min(1.0, requested_window_observed_slots / requested_window_expected_slots)
                 if requested_window_expected_slots else 0.0
             )
+        else:
+            requested_window_expected_slots = 0
+            requested_window_observed_slots = 0
+            requested_window_missing_slots = 0
+            requested_window_coverage_ratio = 1.0
 
     ingest_lags: list[float] = []
     for row in accepted:
@@ -366,6 +488,7 @@ def read_graph_points(
         "rows_included": len(accepted),
         "rows_included_by_quality": dict(sorted(included_quality.items())),
         "rows_excluded_by_reason": dict(sorted(excluded.items())),
+        "collection_health": collection_health,
         "source_timestamp_min_ms": first_ts,
         "source_timestamp_max_ms": last_ts,
         "mapped_slot_min_ms": first_slot,
@@ -417,9 +540,13 @@ def read_graph_points(
     version_identity = {
         key: identity[key]
         for key in (
-            "graph_id", "series_id", "db_revisions", "rows_in_union",
-            "duplicate_hot_cold_rows", "cross_store_value_mismatches",
-            "conflict_timestamps", "rows_included", "rows_included_by_quality",
+            "graph_id", "series_id", "db_revisions",
+            # Physical copies in Hot and Cold are deliberately excluded from
+            # logical data identity. A crash between Cold commit and Hot
+            # deletion may temporarily leave an identical duplicate; that does
+            # not change the model input and must not invalidate the cache.
+            "cross_store_value_mismatches", "conflict_timestamps",
+            "rows_included", "rows_included_by_quality",
             "rows_excluded_by_reason",
             "source_timestamp_min_ms", "source_timestamp_max_ms",
             "mapped_slot_min_ms", "mapped_slot_max_ms", "rows_sha256",
@@ -443,13 +570,88 @@ def create_graph_snapshot(
     graph = registry.get(str(series_id))
     if graph is None:
         raise ValueError(f"Series {series_id!r} is not registered in collector_v4/registry.json")
+    if lower_ms is None or upper_ms is None or int(upper_ms) <= int(lower_ms):
+        raise ValueError("Collector V4 Baseline snapshots require an explicit non-empty time window.")
+
+    project_root = Path(project_root).resolve()
+    baseline_config_path = project_root / "config" / "baseline.json"
+    registry_config_path = project_root / "collector_v4" / "registry.json"
+    try:
+        baseline_config = json.loads(baseline_config_path.read_text(encoding="utf-8-sig"))
+        registry_config = json.loads(registry_config_path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Cannot load Collector V4 snapshot acceptance policy: {exc}") from exc
+    formula_config = (
+        (baseline_config.get("algorithm") or {}).get("formula_v3") or {}
+    )
+    profile_policy = formula_config.get("level_profile_policy") or {}
+    minimum_history_days = int(profile_policy.get("minimum_history_days") or 98)
+    minimum_coverage = float(formula_config.get("minimum_source_coverage_ratio") or 0.98)
+    if minimum_history_days < 98 or int(upper_ms) - int(lower_ms) < minimum_history_days * DAY_MS:
+        raise RuntimeError(
+            f"Collector V4 Snapshot window must contain at least {minimum_history_days} days."
+        )
+    if not math.isfinite(minimum_coverage) or not 0.0 < minimum_coverage <= 1.0:
+        raise RuntimeError("Formula V4 minimum_source_coverage_ratio is invalid.")
+    max_source_lag_ms = max(
+        30 * 60_000,
+        int(registry_config.get("max_source_lag_seconds", 1800)) * 1000,
+    )
+
     rows, audit = read_graph_points(
         graph, project_root=project_root, lower_ms=lower_ms, upper_ms=upper_ms
     )
+    collection_health = (
+        audit.get("collection_health")
+        if isinstance(audit.get("collection_health"), dict) else {}
+    )
+    coverage_ratio = audit.get("requested_window_slot_coverage_ratio")
+    try:
+        coverage_ratio = float(coverage_ratio)
+    except (TypeError, ValueError, OverflowError):
+        coverage_ratio = 0.0
+    first_source_ms = audit.get("source_timestamp_min_ms")
+    last_source_ms = audit.get("source_timestamp_max_ms")
+
     if not rows:
         raise RuntimeError(
             f"No model-eligible Collector V4 rows for {series_id}; audit={audit['rows_excluded_by_reason']}"
         )
+    if (
+        collection_health.get("metadata_available") is not True
+        or str(collection_health.get("initial_collection_status") or "").casefold()
+            not in {"success", "success_with_quality_warnings"}
+    ):
+        raise RuntimeError(
+            f"{series_id}: refusing to publish a snapshot before Initial Backfill is complete."
+        )
+    if (
+        collection_health.get("collection_ledger_available") is not True
+        or collection_health.get("initial_chunk_ledger_complete") is not True
+        or int(collection_health.get("unresolved_chunk_count") or 0) > 0
+    ):
+        raise RuntimeError(
+            f"{series_id}: refusing to publish a snapshot with an incomplete or unresolved Collector ledger."
+        )
+    if coverage_ratio < minimum_coverage:
+        raise RuntimeError(
+            f"{series_id}: requested-window model-eligible coverage {coverage_ratio:.2%} "
+            f"is below the required {minimum_coverage:.2%}; snapshot not published."
+        )
+    try:
+        first_source_ms = int(first_source_ms)
+        last_source_ms = int(last_source_ms)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise RuntimeError(f"{series_id}: snapshot source has no valid first/last timestamp.") from exc
+    if (
+        first_source_ms > int(lower_ms) + max_source_lag_ms
+        or last_source_ms < int(upper_ms) - max_source_lag_ms
+    ):
+        raise RuntimeError(
+            f"{series_id}: source Min/Max do not span the requested snapshot window; "
+            "the incomplete snapshot was not published."
+        )
+
     output_dir = Path(output_dir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     parquet_path = output_dir / f"{graph['graph_id']}_{audit['data_version_id']}.parquet"

@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, newbaseline-v3.1, newbaseline-v3.2]
   pull_request:
-    branches: [main]
+    branches: [main, newbaseline-v3.2]
   workflow_dispatch:
 
 permissions:

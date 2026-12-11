@@ -172,6 +172,17 @@ export async function fetchFormulaV3ShadowCurves(
   return postJson("/api/baselines/builder/shadow-curves", { series_timestamps: seriesTimestamps });
 }
 
+export async function fetchFormulaV3ShadowCurvesStatus(
+  seriesIds: string[],
+  calculationId: string,
+): Promise<any> {
+  const qs = new URLSearchParams({
+    series_ids: seriesIds.join(","),
+    calculation_id: calculationId,
+  });
+  return fetchJson("/api/baselines/builder/shadow-curves/status?" + qs.toString());
+}
+
 export async function fetchBaselines(seriesId?: string): Promise<any> {
   const qs = seriesId ? `?series_id=${encodeURIComponent(seriesId)}` : "";
   return fetchJson(`/api/core/baselines${qs}`);

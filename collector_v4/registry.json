@@ -47,5 +47,6 @@
   "max_concurrent_graphs": 4,
   "max_concurrent_grafana_requests": 4,
   "minimum_payload_chunk_seconds": 60,
-  "minimum_cycle_pause_seconds": 5
+  "minimum_cycle_pause_seconds": 5,
+  "minimum_initial_history_coverage_ratio": 0.98
 }

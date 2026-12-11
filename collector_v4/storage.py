@@ -155,24 +155,54 @@ class GraphStore:
             conn.execute(
                 "INSERT OR IGNORE INTO raw_data_revision(id,revision) VALUES(1,0)"
             )
-            for event in ("INSERT", "DELETE"):
-                trigger_name = f"trg_raw_points_revision_{event.casefold()}"
-                conn.execute(
-                    f"""CREATE TRIGGER IF NOT EXISTS {trigger_name}
-                        AFTER {event} ON raw_points
-                        BEGIN
-                          UPDATE raw_data_revision SET revision=revision+1 WHERE id=1;
-                        END"""
-                )
-            old_update_trigger = "trg_raw_points_revision_update"
-            if conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name=?",
-                (old_update_trigger,),
-            ).fetchone():
-                conn.execute(f"DROP TRIGGER {old_update_trigger}")
+            # Moving the same row from Hot to Cold is a storage-layout change,
+            # not a logical source mutation. Both databases use this transaction-
+            # scoped switch to suppress their raw_points triggers during transfer.
             conn.execute(
-                """CREATE TRIGGER IF NOT EXISTS trg_raw_points_revision_update_v2
+                """CREATE TABLE IF NOT EXISTS raw_revision_control(
+                    id INTEGER PRIMARY KEY CHECK(id=1),
+                    suppress_raw_revision INTEGER NOT NULL DEFAULT 0
+                )"""
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO raw_revision_control(id,suppress_raw_revision) VALUES(1,0)"
+            )
+            conn.execute(
+                "UPDATE raw_revision_control SET suppress_raw_revision=0 WHERE id=1"
+            )
+            for trigger_name in (
+                "trg_raw_points_revision_insert",
+                "trg_raw_points_revision_delete",
+                "trg_raw_points_revision_update",
+                "trg_raw_points_revision_update_v2",
+            ):
+                conn.execute(f"DROP TRIGGER IF EXISTS {trigger_name}")
+            conn.execute(
+                """CREATE TRIGGER trg_raw_points_revision_insert
+                   AFTER INSERT ON raw_points
+                   WHEN COALESCE(
+                       (SELECT suppress_raw_revision FROM raw_revision_control WHERE id=1),0
+                   )=0
+                   BEGIN
+                     UPDATE raw_data_revision SET revision=revision+1 WHERE id=1;
+                   END"""
+            )
+            conn.execute(
+                """CREATE TRIGGER trg_raw_points_revision_delete
+                   AFTER DELETE ON raw_points
+                   WHEN COALESCE(
+                       (SELECT suppress_raw_revision FROM raw_revision_control WHERE id=1),0
+                   )=0
+                   BEGIN
+                     UPDATE raw_data_revision SET revision=revision+1 WHERE id=1;
+                   END"""
+            )
+            conn.execute(
+                """CREATE TRIGGER trg_raw_points_revision_update_v2
                    AFTER UPDATE OF timestamp_ms,value,value_raw,grid_status ON raw_points
+                   WHEN COALESCE(
+                       (SELECT suppress_raw_revision FROM raw_revision_control WHERE id=1),0
+                   )=0
                    BEGIN
                      UPDATE raw_data_revision SET revision=revision+1 WHERE id=1;
                    END"""
@@ -627,6 +657,305 @@ class GraphStore:
                 "SELECT 1 FROM collection_chunks LIMIT 1"
             ).fetchone() is not None
 
+    def audit_range_coverage(
+        self,
+        start_ms: int,
+        end_ms: int,
+        *,
+        interval_seconds: int = 120,
+    ) -> dict:
+        """Count distinct eligible source slots in one half-open collection range."""
+        start_ms = int(start_ms)
+        end_ms = int(end_ms)
+        interval_ms = max(1, int(interval_seconds)) * 1000
+        if end_ms <= start_ms:
+            return {
+                "expected_points": 0,
+                "observed_points": 0,
+                "missing_points": 0,
+                "coverage_ratio": 0.0,
+            }
+
+        phase_ms = interval_ms // 2
+
+        def first_grid_slot_at_or_after(timestamp_ms: int) -> int:
+            delta = int(timestamp_ms) - phase_ms
+            quotient, remainder = divmod(delta, interval_ms)
+            if remainder:
+                quotient += 1
+            return quotient * interval_ms + phase_ms
+
+        first_slot = first_grid_slot_at_or_after(start_ms)
+        expected = (
+            max(0, (end_ms - 1 - first_slot) // interval_ms + 1)
+            if first_slot < end_ms else 0
+        )
+        if expected == 0:
+            return {
+                "expected_points": 0,
+                "observed_points": 0,
+                "missing_points": 0,
+                "coverage_ratio": 1.0,
+            }
+        last_slot = first_slot + (expected - 1) * interval_ms
+
+        with self._connect(self.hot_path) as conn:
+            conn.execute("ATTACH DATABASE ? AS cold_db", (str(self.cold_path),))
+            observed = int(conn.execute(
+                """
+                SELECT COUNT(DISTINCT slot_index)
+                FROM (
+                    SELECT CAST(
+                        (timestamp_ms - ?) / ?
+                        + CASE
+                            WHEN (timestamp_ms - ?) % ? > ? THEN 1
+                            ELSE 0
+                          END
+                        AS INTEGER
+                    ) AS slot_index
+                    FROM raw_points
+                    WHERE timestamp_ms >= ? AND timestamp_ms < ?
+                      AND grid_status NOT IN ('stale','future_timestamp','conflict','interpolated','invalid')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM conflicts c WHERE c.timestamp_ms=raw_points.timestamp_ms
+                      )
+                    UNION
+                    SELECT CAST(
+                        (timestamp_ms - ?) / ?
+                        + CASE
+                            WHEN (timestamp_ms - ?) % ? > ? THEN 1
+                            ELSE 0
+                          END
+                        AS INTEGER
+                    ) AS slot_index
+                    FROM cold_db.raw_points
+                    WHERE timestamp_ms >= ? AND timestamp_ms < ?
+                      AND grid_status NOT IN ('stale','future_timestamp','conflict','interpolated','invalid')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM cold_db.conflicts c WHERE c.timestamp_ms=cold_db.raw_points.timestamp_ms
+                      )
+                ) AS eligible_slots
+                WHERE slot_index BETWEEN ? AND ?
+                """,
+                (
+                    phase_ms, interval_ms, phase_ms, interval_ms, interval_ms // 2,
+                    start_ms, end_ms,
+                    phase_ms, interval_ms, phase_ms, interval_ms, interval_ms // 2,
+                    start_ms, end_ms,
+                    first_slot, last_slot,
+                ),
+            ).fetchone()[0] or 0)
+        missing = max(0, expected - observed)
+        return {
+            "expected_points": expected,
+            "observed_points": observed,
+            "missing_points": missing,
+            "coverage_ratio": round(min(1.0, observed / expected), 6),
+        }
+
+    def audit_initial_ranges_coverage(
+        self,
+        ranges,
+        *,
+        interval_seconds: int = 120,
+    ) -> dict[tuple[int, int], dict]:
+        """Audit every initial chunk in one Hot/Cold range scan."""
+        normalized = [
+            (int(start), int(end))
+            for start, end in ranges
+            if int(end) > int(start)
+        ]
+        if not normalized:
+            return {}
+        base_start = min(start for start, _end in normalized)
+        overall_end = max(end for _start, end in normalized)
+        chunk_ms = max(end - start for start, end in normalized)
+        interval_ms = max(1, int(interval_seconds)) * 1000
+        phase_ms = interval_ms // 2
+
+        def first_grid_slot_at_or_after(timestamp_ms: int) -> int:
+            quotient, remainder = divmod(int(timestamp_ms) - phase_ms, interval_ms)
+            if remainder:
+                quotient += 1
+            return quotient * interval_ms + phase_ms
+
+        first_slot = first_grid_slot_at_or_after(base_start)
+        last_slot = first_slot + max(
+            0, (overall_end - 1 - first_slot) // interval_ms
+        ) * interval_ms
+        slot_counts: dict[int, int] = {}
+        with self._connect(self.hot_path) as conn:
+            conn.execute("ATTACH DATABASE ? AS cold_db", (str(self.cold_path),))
+            rows = conn.execute(
+                """
+                WITH eligible_timestamps AS (
+                    SELECT timestamp_ms
+                    FROM raw_points
+                    WHERE timestamp_ms >= ? AND timestamp_ms < ?
+                      AND grid_status NOT IN ('stale','future_timestamp','conflict','interpolated','invalid')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM conflicts c WHERE c.timestamp_ms=raw_points.timestamp_ms
+                      )
+                    UNION
+                    SELECT timestamp_ms
+                    FROM cold_db.raw_points
+                    WHERE timestamp_ms >= ? AND timestamp_ms < ?
+                      AND grid_status NOT IN ('stale','future_timestamp','conflict','interpolated','invalid')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM cold_db.conflicts c
+                          WHERE c.timestamp_ms=cold_db.raw_points.timestamp_ms
+                      )
+                ),
+                canonical_slots AS (
+                    SELECT
+                        timestamp_ms,
+                        CAST(
+                            (timestamp_ms - ?) / ?
+                            + CASE
+                                WHEN (timestamp_ms - ?) % ? > ? THEN 1
+                                ELSE 0
+                              END
+                            AS INTEGER
+                        ) AS slot_index
+                    FROM eligible_timestamps
+                ),
+                chunk_slots AS (
+                    SELECT
+                        CAST((timestamp_ms - ?) / ? AS INTEGER) AS chunk_index,
+                        slot_index
+                    FROM canonical_slots
+                    WHERE slot_index BETWEEN ? AND ?
+                )
+                SELECT chunk_index, COUNT(DISTINCT slot_index)
+                FROM chunk_slots
+                GROUP BY chunk_index
+                """,
+                (
+                    base_start, overall_end,
+                    base_start, overall_end,
+                    phase_ms, interval_ms, phase_ms, interval_ms, interval_ms // 2,
+                    base_start, chunk_ms,
+                    first_slot // interval_ms, last_slot // interval_ms,
+                ),
+            ).fetchall()
+            slot_counts = {int(row[0]): int(row[1]) for row in rows}
+
+        result: dict[tuple[int, int], dict] = {}
+        for range_start, range_end in normalized:
+            first = first_grid_slot_at_or_after(range_start)
+            expected = (
+                max(0, (range_end - 1 - first) // interval_ms + 1)
+                if first < range_end else 0
+            )
+            chunk_index = (range_start - base_start) // chunk_ms
+            observed = slot_counts.get(int(chunk_index), 0)
+            missing = max(0, expected - observed)
+            result[(range_start, range_end)] = {
+                "expected_points": expected,
+                "observed_points": observed,
+                "missing_points": missing,
+                "coverage_ratio": (
+                    round(min(1.0, observed / expected), 6) if expected else 1.0
+                ),
+            }
+        return result
+
+    def reconcile_initial_chunk_coverage(
+        self,
+        ranges,
+        *,
+        interval_seconds: int = 120,
+        minimum_coverage_ratio: float = 0.98,
+    ) -> list[tuple[int, int]]:
+        """Reconcile durable chunk status with actual eligible Hot/Cold coverage."""
+        minimum_coverage_ratio = float(minimum_coverage_ratio)
+        if not math.isfinite(minimum_coverage_ratio) or not 0.0 < minimum_coverage_ratio <= 1.0:
+            raise ValueError("minimum_coverage_ratio must be between 0 and 1.")
+        incomplete: list[tuple[int, int]] = []
+        audits = self.audit_initial_ranges_coverage(
+            ranges, interval_seconds=interval_seconds
+        )
+        for raw_start, raw_end in ranges:
+            start_ms, end_ms = int(raw_start), int(raw_end)
+            audit = audits[(start_ms, end_ms)]
+            with self._connect(self.hot_path) as conn:
+                row = conn.execute(
+                    "SELECT status FROM collection_chunks WHERE start_ms=? AND end_ms=?",
+                    (start_ms, end_ms),
+                ).fetchone()
+            previous_status = str(row[0] if row else "").casefold()
+
+            if audit["coverage_ratio"] < minimum_coverage_ratio:
+                self.record_chunk(
+                    start_ms,
+                    end_ms,
+                    "partial",
+                    historical_backfill=True,
+                    attempts=0,
+                    stats=audit,
+                    error=(
+                        "Stored history integrity check found "
+                        f"{audit['missing_points']}/{audit['expected_points']} missing "
+                        f"two-minute source slots (coverage={audit['coverage_ratio']:.2%}, "
+                        f"minimum={minimum_coverage_ratio:.2%})."
+                    ),
+                )
+                incomplete.append((start_ms, end_ms))
+            elif not previous_status or previous_status != "success":
+                # Recreate absent legacy ledger rows and clear failures once
+                # the exact stored source range is complete.
+                self.record_chunk(
+                    start_ms,
+                    end_ms,
+                    "success",
+                    historical_backfill=True,
+                    attempts=0,
+                    stats=audit,
+                )
+        return incomplete
+
+    def chunk_status_counts(
+        self,
+        start_ms: int | None = None,
+        end_ms: int | None = None,
+        *,
+        historical_backfill: bool | None = None,
+    ) -> dict[str, int]:
+        """Count durable chunk outcomes intersecting an optional time window."""
+        clauses: list[str] = []
+        params: list[int] = []
+        if start_ms is not None:
+            clauses.append("end_ms > ?")
+            params.append(int(start_ms))
+        if end_ms is not None:
+            clauses.append("start_ms < ?")
+            params.append(int(end_ms))
+        if historical_backfill is not None:
+            clauses.append("historical_backfill = ?")
+            params.append(int(historical_backfill))
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        with self._connect(self.hot_path) as conn:
+            rows = conn.execute(
+                "SELECT status,COUNT(*) FROM collection_chunks" + where + " GROUP BY status",
+                params,
+            ).fetchall()
+        return {str(status).casefold(): int(count) for status, count in rows}
+
+    def historical_chunk_status_counts(self, ranges) -> dict[str, int]:
+        """Verify the exact persisted initial-backfill chunk boundaries."""
+        counts: dict[str, int] = {}
+        with self._connect(self.hot_path) as conn:
+            for raw_start, raw_end in ranges:
+                start_ms, end_ms = int(raw_start), int(raw_end)
+                row = conn.execute(
+                    """SELECT status FROM collection_chunks
+                       WHERE start_ms=? AND end_ms=? AND historical_backfill=1""",
+                    (start_ms, end_ms),
+                ).fetchone()
+                status = str(row[0]).casefold() if row else "missing"
+                counts[status] = counts.get(status, 0) + 1
+        return counts
+
     def pending_chunk_records(self, limit: int = 2) -> list[tuple[int, int, bool]]:
         """Return retryable transport work and preserve its original fetch intent."""
         limit = max(1, min(100, int(limit)))
@@ -669,8 +998,6 @@ class GraphStore:
         """Persist the initial-backfill attempt and its chunking contract before network work."""
         meta = json.loads(self.metadata_path.read_text(encoding="utf-8"))
         initial = dict(meta.get("initial_collection") or {})
-        if str(initial.get("status") or "").casefold() in {"success", "success_with_quality_warnings"}:
-            return
         initial.update({
             "requested_days": self.hot_days,
             "requested_from_ms": int(start_ms),
@@ -678,6 +1005,18 @@ class GraphStore:
             "chunk_days": max(1, int(chunk_days)),
             "status": "initial_backfill",
             "started_at_utc": utc_now(),
+        })
+        meta["initial_collection"] = initial
+        self._write_metadata(meta)
+
+    def mark_initial_collection_incomplete(self, reason: str) -> None:
+        """Revoke a stale success marker when stored history no longer matches it."""
+        meta = json.loads(self.metadata_path.read_text(encoding="utf-8"))
+        initial = dict(meta.get("initial_collection") or {})
+        initial.update({
+            "status": "partial_history",
+            "integrity_failure": str(reason)[:1000],
+            "integrity_checked_at_utc": utc_now(),
         })
         meta["initial_collection"] = initial
         self._write_metadata(meta)
@@ -719,12 +1058,12 @@ class GraphStore:
                 ).fetchone()[0]
                 chunk_count = conn.execute("SELECT COUNT(*) FROM collection_chunks").fetchone()[0]
                 warning_counts = conn.execute(
-                    "SELECT COALESCE(SUM(conflicts),0),COALESCE(SUM(invalid_points),0) "
-                    "FROM collection_chunks"
+                    "SELECT COALESCE(SUM(conflicts),0),COALESCE(SUM(invalid_points),0),"
+                    "COALESCE(SUM(off_grid_points),0) FROM collection_chunks"
                 ).fetchone()
             if int(chunk_count or 0) > 0 and int(unresolved or 0) == 0:
                 has_quality_warnings = bool(
-                    warning_counts and (int(warning_counts[0] or 0) > 0 or int(warning_counts[1] or 0) > 0)
+                    warning_counts and any(int(value or 0) > 0 for value in warning_counts)
                 )
                 initial["status"] = (
                     "success_with_quality_warnings" if has_quality_warnings else "success"
@@ -812,12 +1151,15 @@ class GraphStore:
         cutoff_utc = datetime.fromtimestamp(cutoff, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         with self._connect(self.hot_path) as conn:
             runs = conn.execute("DELETE FROM collection_runs WHERE finished_at_utc < ?", (cutoff_utc,)).rowcount
-            # A successful chunk is resolved even when its audit counters contain
-            # quality warnings. Keep it for the configured retention, then prune
-            # it; unresolved/blocked recovery work is never removed.
+            # Successful live-tail chunks are short-lived operational history.
+            # Initial historical-backfill chunks are retained permanently: they are
+            # the independent record used to verify that the original 100-day range
+            # still exists after restarts or storage repair.
             chunks = conn.execute(
                 """DELETE FROM collection_chunks
-                   WHERE status='success' AND updated_at_utc < ?""",
+                   WHERE status='success'
+                     AND historical_backfill=0
+                     AND updated_at_utc < ?""",
                 (cutoff_utc,),
             ).rowcount
             # Preserve one conflict marker per timestamp forever (the marker is
@@ -873,6 +1215,9 @@ class GraphStore:
             timestamps = [int(row[0]) for row in rows]
             with self._connect(self.cold_path) as cold:
                 cold.execute("BEGIN IMMEDIATE")
+                cold.execute(
+                    "UPDATE raw_revision_control SET suppress_raw_revision=1 WHERE id=1"
+                )
                 cold.executemany(
                     "INSERT OR IGNORE INTO raw_points("
                     "timestamp_ms,value,collected_at_utc,source_lag_seconds,grid_status,query_hash,value_raw"
@@ -914,11 +1259,17 @@ class GraphStore:
                     if not exact_match:
                         cold.rollback()
                         raise RuntimeError("Cold-store full-row verification failed; Hot rows retained")
+                cold.execute(
+                    "UPDATE raw_revision_control SET suppress_raw_revision=0 WHERE id=1"
+                )
                 cold.commit()
 
             # Delete only after the verified Cold transaction has committed.
             with self._connect(self.hot_path) as hot:
                 hot.execute("BEGIN IMMEDIATE")
+                hot.execute(
+                    "UPDATE raw_revision_control SET suppress_raw_revision=1 WHERE id=1"
+                )
                 hot.executemany(
                     "DELETE FROM raw_points WHERE timestamp_ms=?",
                     ((timestamp_ms,) for timestamp_ms in timestamps),
@@ -928,6 +1279,9 @@ class GraphStore:
                          first_timestamp_ms=(SELECT MIN(timestamp_ms) FROM raw_points WHERE grid_status!='future_timestamp'),
                          last_timestamp_ms=(SELECT MAX(timestamp_ms) FROM raw_points WHERE grid_status!='future_timestamp')
                        WHERE id=1"""
+                )
+                hot.execute(
+                    "UPDATE raw_revision_control SET suppress_raw_revision=0 WHERE id=1"
                 )
                 hot.commit()
             moved_total += len(rows)

@@ -8,6 +8,7 @@ not modify config, raw telemetry, artifacts, or the live Shadow cache. Use
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import shutil
@@ -36,6 +37,7 @@ from src.baseline_v3_model import build_formula_v3_walk_forward
 GRID_MS = 120_000
 DAY_MS = 86_400_000
 HISTORY_DAYS = 100
+MINIMUM_HISTORY_DAYS = 98
 CANDIDATE_WINDOWS_HOURS = (0.5, 1.0, 2.0, 4.0, 6.0)
 SELECTION_DAYS = 28
 HOLDOUT_DAYS = 7
@@ -53,6 +55,178 @@ def finite(value: Any) -> float | None:
     except (TypeError, ValueError, OverflowError):
         return None
     return number if math.isfinite(number) else None
+
+
+def with_causal_reference_support(
+    baseline_meta: dict[str, Any],
+    model: pd.DataFrame,
+    selection_start_ms: int,
+    holdout_start_ms: int,
+    latest_ms: int,
+) -> dict[str, Any]:
+    """Validate the native six-week reference when no Core Baseline is configured.
+
+    Formula V4 can operate without a Core Baseline. Its strictly-past seasonal
+    reference is a first-class fallback and must cover both profile-selection
+    and holdout periods. Never synthesize a Core baseline from this same history:
+    that would leak holdout observations into earlier predictions.
+    """
+    result = dict(baseline_meta or {})
+    if str(result.get("status") or "") != "not_activated":
+        return result
+    if model is None or model.empty or "has_reference" not in model.columns:
+        return result
+
+    timestamps = pd.to_numeric(model["timestamp_ms"], errors="coerce")
+    reference = model["has_reference"].fillna(False).astype(bool)
+    selection_mask = (
+        (timestamps >= int(selection_start_ms))
+        & (timestamps < int(holdout_start_ms))
+    )
+    holdout_mask = (
+        (timestamps >= int(holdout_start_ms))
+        & (timestamps <= int(latest_ms))
+    )
+    selection_rows = int(selection_mask.sum())
+    holdout_rows = int(holdout_mask.sum())
+    selection_coverage = (
+        float(reference.loc[selection_mask].mean()) if selection_rows else 0.0
+    )
+    holdout_coverage = (
+        float(reference.loc[holdout_mask].mean()) if holdout_rows else 0.0
+    )
+    result.update({
+        "selection_reference_coverage_ratio": round(selection_coverage, 6),
+        "holdout_reference_coverage_ratio": round(holdout_coverage, 6),
+        "selection_reference_rows": selection_rows,
+        "holdout_reference_rows": holdout_rows,
+    })
+    if min(selection_coverage, holdout_coverage) >= 0.80 and selection_rows and holdout_rows:
+        result.update({
+            "status": "six_week_reference",
+            "reference_source": "causal_six_week_formula_v4",
+            "core_baseline_used": False,
+            "coverage_ratio": round(min(selection_coverage, holdout_coverage), 6),
+            "reason": (
+                "No Core Active or unactivated Core candidate was used. Formula V4 "
+                "used strictly-past six-week references with at least 80% support "
+                "in both Selection and Holdout."
+            ),
+        })
+    return result
+
+
+def load_snapshot_history(
+    snapshot_manifest_path: str | Path,
+    requested_series: list[str],
+    lower_ms: int,
+    upper_ms: int,
+) -> dict[str, tuple[list[dict[str, Any]], dict[str, Any]]]:
+    """Load the exact immutable Hot/Cold snapshots used by Baseline artifacts."""
+    index_path = Path(snapshot_manifest_path).expanduser()
+    if not index_path.is_absolute():
+        index_path = ROOT / index_path
+    index_path = index_path.resolve()
+    try:
+        index = json.loads(index_path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Cannot read Formula V4 replay snapshot index: {exc}") from exc
+    if not isinstance(index, dict) or index.get("schema_version") != 1:
+        raise ValueError("Formula V4 replay snapshot index has an unsupported schema.")
+    series_index = index.get("series")
+    if not isinstance(series_index, dict):
+        raise ValueError("Formula V4 replay snapshot index is missing its Series map.")
+
+    loaded: dict[str, tuple[list[dict[str, Any]], dict[str, Any]]] = {}
+    for series_id in requested_series:
+        entry = series_index.get(series_id)
+        if not isinstance(entry, dict):
+            raise ValueError(f"Immutable Collector V4 snapshot is missing for {series_id}.")
+
+        def resolve_file(field: str) -> Path:
+            value = str(entry.get(field) or "").strip()
+            if not value:
+                raise ValueError(f"{series_id} snapshot index is missing {field}.")
+            candidate = Path(value).expanduser()
+            if not candidate.is_absolute():
+                candidate = ROOT / candidate
+            return candidate.resolve()
+
+        manifest_path = resolve_file("manifest_file")
+        parquet_path = resolve_file("parquet_file")
+        try:
+            manifest_bytes = manifest_path.read_bytes()
+            manifest_hash = hashlib.sha256(manifest_bytes).hexdigest()
+            if manifest_hash.casefold() != str(entry.get("manifest_sha256") or "").casefold():
+                raise ValueError(f"{series_id} snapshot manifest SHA-256 mismatch.")
+            snapshot = json.loads(manifest_bytes.decode("utf-8-sig"))
+        except (OSError, json.JSONDecodeError, UnicodeError) as exc:
+            raise RuntimeError(f"Cannot verify {series_id} snapshot manifest: {exc}") from exc
+
+        if (
+            not isinstance(snapshot, dict)
+            or snapshot.get("artifact_type") != "collector_v4_read_only_snapshot"
+            or str(snapshot.get("series_id") or "") != series_id
+        ):
+            raise ValueError(f"{series_id} snapshot manifest identity is invalid.")
+        expected_parquet_hash = str(snapshot.get("snapshot_parquet_sha256") or "").casefold()
+        indexed_parquet_hash = str(entry.get("parquet_sha256") or "").casefold()
+        if not expected_parquet_hash or expected_parquet_hash != indexed_parquet_hash:
+            raise ValueError(f"{series_id} snapshot Parquet hash does not match the run snapshot index.")
+        try:
+            actual_parquet_hash = hashlib.sha256(parquet_path.read_bytes()).hexdigest()
+        except OSError as exc:
+            raise RuntimeError(f"Cannot read {series_id} immutable snapshot Parquet: {exc}") from exc
+        if actual_parquet_hash.casefold() != expected_parquet_hash:
+            raise ValueError(f"{series_id} snapshot Parquet SHA-256 mismatch.")
+
+        frame = pd.read_parquet(parquet_path)
+        required_columns = {"series_id", "timestamp_ms", "value", "source_quality"}
+        missing = sorted(required_columns - set(frame.columns))
+        if missing:
+            raise ValueError(f"{series_id} snapshot Parquet is missing columns: {missing}")
+        frame = frame.loc[frame["series_id"].astype(str).eq(series_id)].copy()
+        timestamps = pd.to_numeric(frame["timestamp_ms"], errors="coerce")
+        values = pd.to_numeric(frame["value"], errors="coerce")
+        valid = (
+            timestamps.notna()
+            & values.notna()
+            & np.isfinite(timestamps.to_numpy(dtype=np.float64))
+            & np.isfinite(values.to_numpy(dtype=np.float64))
+            & (timestamps >= int(lower_ms))
+            & (timestamps <= int(upper_ms))
+        )
+        frame = frame.loc[valid].copy()
+        frame["timestamp_ms"] = pd.to_numeric(frame["timestamp_ms"], errors="coerce").astype("int64")
+        frame = frame.sort_values("timestamp_ms").reset_index(drop=True)
+        if frame.empty:
+            raise ValueError(
+                f"{series_id} immutable snapshot contains no observations in the configured "
+                f"{(upper_ms - lower_ms) / DAY_MS:.1f}-day Replay context."
+            )
+        if frame["timestamp_ms"].duplicated().any():
+            raise ValueError(f"{series_id} immutable snapshot contains duplicate source timestamps.")
+
+        rows = [
+            {
+                "timestamp_ms": int(row["timestamp_ms"]),
+                "value": float(row["value"]),
+                "source_quality": str(row.get("source_quality") or "unknown"),
+            }
+            for row in frame.to_dict(orient="records")
+        ]
+        source_audit = {
+            **snapshot,
+            "snapshot_reused": True,
+            "snapshot_manifest_file": str(manifest_path),
+            "snapshot_parquet_file": str(parquet_path),
+            "snapshot_index_file": str(index_path),
+            "replay_context_start_ms": int(lower_ms),
+            "replay_context_end_ms": int(upper_ms),
+            "replay_rows": len(rows),
+        }
+        loaded[series_id] = (rows, source_audit)
+    return loaded
 
 
 def utc_iso(timestamp_ms: int) -> str:
@@ -760,17 +934,42 @@ def validate_profile_apply_readiness(
 
         baseline = result.get("active_core_baseline") or {}
         baseline_status = str(baseline.get("status") or "")
-        if baseline_status not in {"active", "candidate_not_activated"}:
+        accepted_reference_statuses = {
+            "active", "candidate_not_activated", "six_week_reference"
+        }
+        if baseline_status not in accepted_reference_statuses:
             failures.append(
-                f"{series_id}: no validated active or unactivated Core Baseline "
-                f"was available (status={baseline_status or 'unknown'})."
+                f"{series_id}: no validated Core Baseline or sufficiently supported "
+                f"causal six-week reference was available (status={baseline_status or 'unknown'})."
             )
         coverage = finite(baseline.get("coverage_ratio"))
         if coverage is None or coverage < 0.80:
+            coverage_label = (
+                "causal six-week reference"
+                if baseline_status == "six_week_reference"
+                else "Core Baseline READY-slot"
+            )
             failures.append(
-                f"{series_id}: Core Baseline READY-slot coverage must be at least "
+                f"{series_id}: {coverage_label} coverage must be at least "
                 f"80% (observed={coverage})."
             )
+        if baseline_status == "six_week_reference":
+            selection_reference_coverage = finite(
+                baseline.get("selection_reference_coverage_ratio")
+            )
+            holdout_reference_coverage = finite(
+                baseline.get("holdout_reference_coverage_ratio")
+            )
+            if (
+                selection_reference_coverage is None
+                or selection_reference_coverage < 0.80
+                or holdout_reference_coverage is None
+                or holdout_reference_coverage < 0.80
+            ):
+                failures.append(
+                    f"{series_id}: causal six-week reference must cover at least 80% "
+                    "of both the 28-day selection and 7-day holdout windows."
+                )
 
         acceptance = result.get("replay_acceptance") or {}
         if acceptance.get("passed") is not True:
@@ -978,6 +1177,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--series-id", action="append", default=[])
     parser.add_argument("--output-dir", default="reports/formula_v4_replay")
+    parser.add_argument(
+        "--snapshot-manifest",
+        default=None,
+        help="Use the exact immutable Collector V4 snapshot index supplied by Baseline Studio.",
+    )
     parser.add_argument("--apply", action="store_true", help="persist selected profiles after a passing holdout")
     args = parser.parse_args()
 
@@ -999,8 +1203,16 @@ def main() -> None:
     minimum_change_days = int(level_policy.get(
         "minimum_days_between_profile_changes", MIN_DAYS_BETWEEN_CHANGES
     ))
-    if not candidate_windows or selection_days < 28 or holdout_days < 7:
-        raise SystemExit("Formula V4 replay policy requires candidates, >=28 selection days and >=7 holdout days.")
+    history_days = int(formula_cfg.get("history_context_days", HISTORY_DAYS))
+    minimum_history_days = int(level_policy.get("minimum_history_days", MINIMUM_HISTORY_DAYS))
+    if (
+        not candidate_windows or selection_days < 28 or holdout_days < 7
+        or minimum_history_days < 98 or history_days < minimum_history_days
+    ):
+        raise SystemExit(
+            "Formula V4 replay policy requires >=28 selection days, >=7 holdout days, "
+            "and >=98 days of history context."
+        )
     registry = load_v4_registry(ROOT)
     requested = args.series_id or sorted(registry.keys())
     unknown = sorted(set(requested) - set(registry))
@@ -1019,24 +1231,33 @@ def main() -> None:
     )
 
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-    history_start_ms = now_ms - HISTORY_DAYS * DAY_MS
+    history_start_ms = now_ms - history_days * DAY_MS
     selection_start_ms = now_ms - (selection_days + holdout_days) * DAY_MS
     holdout_start_ms = now_ms - holdout_days * DAY_MS
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    snapshot_history = (
+        load_snapshot_history(args.snapshot_manifest, requested, history_start_ms, now_ms)
+        if args.snapshot_manifest else None
+    )
     output_dir = ROOT / args.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
 
     report: dict[str, Any] = {
-        "algorithm_revision": "4.1.0",
+        "algorithm_revision": "4.2.0",
         "core_baseline_store": core_baseline_store_meta,
         "calibration_quantile_method": "weighted_pooled_empirical_ecdf_global_temporal_sample_cap_512",
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
-        "history_days": HISTORY_DAYS,
+        "history_days": history_days,
+        "minimum_history_span_days": minimum_history_days,
         "selection_days": selection_days,
         "holdout_days": holdout_days,
         "hysteresis_relative_improvement": hysteresis,
         "minimum_days_between_profile_changes": minimum_change_days,
-        "source": "collector_v4_hot_cold_sqlite_read_only",
+        "source": (
+            "collector_v4_immutable_baseline_studio_snapshot"
+            if snapshot_history is not None
+            else "collector_v4_hot_cold_sqlite_read_only"
+        ),
         "adaptive_conformal": "deferred_pending_v4_empirical_band_acceptance",
         "series": {},
         "selection_applied": False,
@@ -1046,13 +1267,16 @@ def main() -> None:
 
     for series_id in requested:
         graph = registry[series_id]
-        rows, source_audit = read_graph_points(
-            graph,
-            project_root=ROOT,
-            lower_ms=history_start_ms,
-            upper_ms=now_ms,
-            now_ms=now_ms,
-        )
+        if snapshot_history is not None:
+            rows, source_audit = snapshot_history[series_id]
+        else:
+            rows, source_audit = read_graph_points(
+                graph,
+                project_root=ROOT,
+                lower_ms=history_start_ms,
+                upper_ms=now_ms,
+                now_ms=now_ms,
+            )
         if not rows:
             report["series"][series_id] = {"status": "NO_ELIGIBLE_SOURCE_ROWS", "collector_audit": source_audit}
             continue
@@ -1076,12 +1300,12 @@ def main() -> None:
             prepared, series_id, core_baseline_store
         )
         latest_ms = int(prepared["baseline_slot_timestamp_ms"].iloc[-1])
-        if latest_ms - int(prepared["baseline_slot_timestamp_ms"].iloc[0]) < 98 * DAY_MS:
+        if latest_ms - int(prepared["baseline_slot_timestamp_ms"].iloc[0]) < minimum_history_days * DAY_MS:
             report["series"][series_id] = {
-                "status": "INSUFFICIENT_100D_CONTEXT",
+                "status": "INSUFFICIENT_HISTORY_CONTEXT",
                 "history_rows": len(prepared),
                 "history_span_days": round((latest_ms - int(prepared["baseline_slot_timestamp_ms"].iloc[0])) / DAY_MS, 2),
-                "required_context_days": 98,
+                "required_context_days": minimum_history_days,
                 "collector_audit": source_audit,
             }
             continue
@@ -1188,6 +1412,18 @@ def main() -> None:
         stress_report: dict[str, Any] = {}
         data_quality_report: dict[str, Any] = {}
         if chosen is not None:
+            # The native causal six-week reference is a valid seasonal basis
+            # when no Core Active or unactivated Core candidate is configured.
+            # The helper requires >=80% support independently in Selection and
+            # Holdout, so no same-window baseline can leak future observations.
+            selected_reference_model = candidate_frames.get(float(chosen["window_hours"]))
+            active_baseline_meta = with_causal_reference_support(
+                active_baseline_meta,
+                selected_reference_model,
+                selection_start_ms,
+                holdout_start_ms,
+                latest_ms,
+            )
             admission_controls = {
                 key: current[key]
                 for key in (
@@ -1351,7 +1587,7 @@ def main() -> None:
     write_json_atomic(json_path, report)
 
     print("READ-ONLY TELEMETRY SOURCE: Collector V4 Hot/Cold SQLite")
-    print(f"History context: {HISTORY_DAYS} days · Selection: {selection_days} days · Holdout: {holdout_days} days")
+    print(f"History context: {history_days} days · Minimum span: {minimum_history_days} days · Selection: {selection_days} days · Holdout: {holdout_days} days")
     print(f"Series replayed: {len(report['series'])}")
     print(f"CSV: {csv_path}")
     print(f"JSON: {json_path}")

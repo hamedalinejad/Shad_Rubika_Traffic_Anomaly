@@ -354,6 +354,176 @@ class FormulaV4ReplayTests(unittest.TestCase):
         )
         self.assertTrue(any("missing: SHAD_RUBIKA_TRAFFIC" in item for item in failures))
 
+    def test_causal_six_week_reference_can_support_profile_apply_without_core_activation(self):
+        required = ["SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC"]
+        report = {
+            series_id: {
+                "status": "REPLAY_COMPLETED",
+                "active_core_baseline": {
+                    "status": "six_week_reference",
+                    "reference_source": "causal_six_week_formula_v4",
+                    "coverage_ratio": 0.90,
+                    "selection_reference_coverage_ratio": 0.92,
+                    "holdout_reference_coverage_ratio": 0.90,
+                },
+                "best_selection_candidate": 1.0,
+                "replay_acceptance": {"passed": True},
+                "selected_profile": {
+                    "level_window_hours": 1.0,
+                    "level_exclusion_hours": 0.25,
+                    "minimum_level_samples": 20,
+                },
+            }
+            for series_id in required
+        }
+        self.assertEqual(
+            replay.validate_profile_apply_readiness(required, set(required), report),
+            [],
+        )
+
+    def test_causal_six_week_reference_requires_coverage_in_both_windows(self):
+        required = ["SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC"]
+        report = {
+            series_id: {
+                "status": "REPLAY_COMPLETED",
+                "active_core_baseline": {
+                    "status": "six_week_reference",
+                    "coverage_ratio": 0.75,
+                    "selection_reference_coverage_ratio": 0.90,
+                    "holdout_reference_coverage_ratio": 0.75,
+                },
+                "best_selection_candidate": 1.0,
+                "replay_acceptance": {"passed": True},
+                "selected_profile": {
+                    "level_window_hours": 1.0,
+                    "level_exclusion_hours": 0.25,
+                    "minimum_level_samples": 20,
+                },
+            }
+            for series_id in required
+        }
+        failures = replay.validate_profile_apply_readiness(
+            required, set(required), report
+        )
+        self.assertTrue(any("causal six-week reference coverage must be at least 80%" in item for item in failures))
+        self.assertTrue(any("both the 28-day selection and 7-day holdout windows" in item for item in failures))
+
+    def test_replay_loads_the_exact_hash_verified_baseline_snapshot(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            series_id = "SHAD_RUBIKA_TRAFFIC"
+            parquet_path = root / "traffic.parquet"
+            parquet_path.write_bytes(b"immutable snapshot bytes")
+            parquet_hash = __import__("hashlib").sha256(parquet_path.read_bytes()).hexdigest()
+            snapshot_manifest = {
+                "artifact_type": "collector_v4_read_only_snapshot",
+                "series_id": series_id,
+                "data_version_id": "snapshot-version-1",
+                "snapshot_parquet_sha256": parquet_hash,
+                "snapshot_rows": 3,
+            }
+            manifest_path = root / "traffic.manifest.json"
+            manifest_path.write_text(json.dumps(snapshot_manifest), encoding="utf-8")
+            manifest_hash = __import__("hashlib").sha256(manifest_path.read_bytes()).hexdigest()
+            index_path = root / "snapshot-index.json"
+            index_path.write_text(json.dumps({
+                "schema_version": 1,
+                "series": {
+                    series_id: {
+                        "manifest_file": str(manifest_path),
+                        "manifest_sha256": manifest_hash,
+                        "parquet_file": str(parquet_path),
+                        "parquet_sha256": parquet_hash,
+                    }
+                },
+            }), encoding="utf-8")
+
+            frame = pd.DataFrame({
+                "series_id": [series_id] * 3,
+                "timestamp_ms": [1_000, 2_000, 3_000],
+                "value": [10.0, 20.0, 30.0],
+                "source_quality": ["accepted"] * 3,
+            })
+            with patch.object(replay.pd, "read_parquet", return_value=frame) as read_parquet:
+                loaded = replay.load_snapshot_history(
+                    index_path,
+                    [series_id],
+                    lower_ms=2_000,
+                    upper_ms=3_000,
+                )
+
+            read_parquet.assert_called_once_with(parquet_path)
+            rows, audit = loaded[series_id]
+            self.assertEqual([row["timestamp_ms"] for row in rows], [2_000, 3_000])
+            self.assertEqual(audit["data_version_id"], "snapshot-version-1")
+            self.assertTrue(audit["snapshot_reused"])
+
+    def test_replay_rejects_a_snapshot_if_its_parquet_hash_changes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            series_id = "SHAD_RUBIKA_TRAFFIC"
+            parquet_path = root / "traffic.parquet"
+            parquet_path.write_bytes(b"original")
+            original_hash = __import__("hashlib").sha256(parquet_path.read_bytes()).hexdigest()
+            snapshot_manifest = {
+                "artifact_type": "collector_v4_read_only_snapshot",
+                "series_id": series_id,
+                "data_version_id": "snapshot-version-1",
+                "snapshot_parquet_sha256": original_hash,
+            }
+            manifest_path = root / "traffic.manifest.json"
+            manifest_path.write_text(json.dumps(snapshot_manifest), encoding="utf-8")
+            manifest_hash = __import__("hashlib").sha256(manifest_path.read_bytes()).hexdigest()
+            index_path = root / "snapshot-index.json"
+            index_path.write_text(json.dumps({
+                "schema_version": 1,
+                "series": {
+                    series_id: {
+                        "manifest_file": str(manifest_path),
+                        "manifest_sha256": manifest_hash,
+                        "parquet_file": str(parquet_path),
+                        "parquet_sha256": original_hash,
+                    }
+                },
+            }), encoding="utf-8")
+            parquet_path.write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "Parquet SHA-256 mismatch"):
+                replay.load_snapshot_history(
+                    index_path, [series_id], lower_ms=0, upper_ms=10_000
+                )
+
+
+    def test_causal_reference_fallback_is_strictly_gated_for_selection_and_holdout(self):
+        timestamps = np.arange(10, dtype=np.int64) * 120_000
+        model = pd.DataFrame({
+            "timestamp_ms": timestamps,
+            "has_reference": [True, True, True, True, True, True, True, True, True, True],
+        })
+        result = replay.with_causal_reference_support(
+            {"status": "not_activated", "coverage_ratio": None},
+            model,
+            selection_start_ms=0,
+            holdout_start_ms=5 * 120_000,
+            latest_ms=9 * 120_000,
+        )
+        self.assertEqual(result["status"], "six_week_reference")
+        self.assertFalse(result["core_baseline_used"])
+        self.assertEqual(result["selection_reference_coverage_ratio"], 1.0)
+        self.assertEqual(result["holdout_reference_coverage_ratio"], 1.0)
+
+        weak_holdout = model.copy()
+        weak_holdout.loc[5:7, "has_reference"] = False
+        blocked = replay.with_causal_reference_support(
+            {"status": "not_activated", "coverage_ratio": None},
+            weak_holdout,
+            selection_start_ms=0,
+            holdout_start_ms=5 * 120_000,
+            latest_ms=9 * 120_000,
+        )
+        self.assertEqual(blocked["status"], "not_activated")
+        self.assertLess(blocked["holdout_reference_coverage_ratio"], 0.80)
+
+
     def test_profile_apply_fails_closed_on_missing_baseline_coverage_or_replay(self):
         required = [
             "SHAD_RUBIKA_SESSIONS",
@@ -379,7 +549,7 @@ class FormulaV4ReplayTests(unittest.TestCase):
             required, set(required), report
         )
         self.assertEqual(len(failures), 8)
-        self.assertTrue(any("no validated active or unactivated Core Baseline" in item for item in failures))
+        self.assertTrue(any("no validated Core Baseline or sufficiently supported causal six-week reference" in item for item in failures))
         self.assertTrue(any("coverage must be at least 80%" in item for item in failures))
         self.assertTrue(any("guardrails did not pass" in item for item in failures))
         self.assertTrue(any("no candidate had sufficient READY coverage" in item for item in failures))

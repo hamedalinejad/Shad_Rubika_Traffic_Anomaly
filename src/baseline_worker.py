@@ -10,6 +10,8 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
+import subprocess
 import sys
 import traceback
 import threading
@@ -103,6 +105,20 @@ def _read_json(path: Path) -> dict[str, Any] | None:
         return value if isinstance(value, dict) else None
     except (OSError, json.JSONDecodeError):
         return None
+
+
+def _formula_v4_minimum_history_days() -> int:
+    """Read the single configured minimum span used by the paired profile replay."""
+    baseline = _read_json(ROOT / "config" / "baseline.json") or {}
+    formula = ((baseline.get("algorithm") or {}).get("formula_v3") or {})
+    policy = formula.get("level_profile_policy") if isinstance(formula, dict) else {}
+    value = (policy or {}).get("minimum_history_days", 98)
+    if isinstance(value, bool):
+        raise ValueError("Formula V4 minimum_history_days must be an integer.")
+    days = int(value)
+    if days < 98:
+        raise ValueError("Formula V4 minimum_history_days cannot be below 98.")
+    return days
 
 
 def _panel_for_folder(folder: str) -> dict[str, str]:
@@ -230,6 +246,399 @@ def _sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _run_formula_v4_profile_replay(
+    run_dir: Path,
+    stop_file: Path,
+    snapshots_by_series: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Run the paired 28d/7d profile selection and persist only a passing pair."""
+    required_series = ("SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC")
+    minimum_history_days = _formula_v4_minimum_history_days()
+    output_dir = (run_dir / "formula_v4_replay").resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_argument = os.path.relpath(output_dir, ROOT).replace(os.sep, "/")
+    snapshot_index_path = run_dir / "formula_v4_snapshot_index.json"
+    snapshot_index: dict[str, Any] = {"schema_version": 1, "series": {}}
+    for series_id in required_series:
+        snapshot = snapshots_by_series.get(series_id)
+        if not isinstance(snapshot, dict):
+            raise RuntimeError(f"Baseline Studio immutable snapshot is missing for {series_id}.")
+        manifest_path = Path(str(snapshot.get("manifest_path") or "")).resolve()
+        parquet_path = Path(str(snapshot.get("parquet_path") or "")).resolve()
+        manifest_path.relative_to(run_dir.resolve())
+        parquet_path.relative_to(run_dir.resolve())
+        snapshot_manifest = _read_json(manifest_path)
+        if not isinstance(snapshot_manifest, dict):
+            raise RuntimeError(f"{series_id} snapshot manifest is missing or invalid.")
+        if (
+            snapshot_manifest.get("artifact_type") != "collector_v4_read_only_snapshot"
+            or str(snapshot_manifest.get("series_id") or "") != series_id
+            or str(snapshot_manifest.get("snapshot_parquet_sha256") or "").casefold()
+                != _sha256_file(parquet_path).casefold()
+        ):
+            raise RuntimeError(f"{series_id} snapshot identity or Parquet checksum is invalid.")
+        snapshot_index["series"][series_id] = {
+            "manifest_file": _provenance_path(manifest_path),
+            "manifest_sha256": _sha256_file(manifest_path),
+            "parquet_file": _provenance_path(parquet_path),
+            "parquet_sha256": str(snapshot_manifest["snapshot_parquet_sha256"]),
+        }
+    _write_json_atomic(snapshot_index_path, snapshot_index)
+    snapshot_index_argument = os.path.relpath(snapshot_index_path, ROOT).replace(os.sep, "/")
+    command = [
+        sys.executable, "-m", "scripts.replay_formula_v4",
+        "--series-id", required_series[0],
+        "--series-id", required_series[1],
+        "--apply",
+        "--output-dir", output_argument,
+        "--snapshot-manifest", snapshot_index_argument,
+    ]
+    if stop_file.is_file():
+        raise KeyboardInterrupt("Stop requested before Formula V4 profile Replay.")
+
+    try:
+        completed = subprocess.run(
+            command,
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError as exc:
+        return {
+            "status": "ERROR",
+            "selection_applied": False,
+            "minimum_history_days": minimum_history_days,
+            "error": f"Could not start Formula V4 Replay: {type(exc).__name__}: {exc}",
+        }
+
+    if stop_file.is_file():
+        raise KeyboardInterrupt("Stop requested after Formula V4 profile Replay.")
+
+    reports = sorted(
+        output_dir.glob("formula_v4_replay_*.json"),
+        key=lambda item: item.stat().st_mtime_ns,
+        reverse=True,
+    )
+    report_path = reports[0] if reports else None
+    report = _read_json(report_path) if report_path else None
+    if not isinstance(report, dict):
+        return {
+            "status": "ERROR",
+            "selection_applied": False,
+            "minimum_history_days": minimum_history_days,
+            "process_exit_code": int(completed.returncode),
+            "error": (
+                "Formula V4 Replay did not produce a readable JSON report. "
+                + (completed.stderr[-3000:] if completed.stderr else completed.stdout[-3000:])
+            ),
+        }
+
+    series_report = report.get("series") if isinstance(report.get("series"), dict) else {}
+    summaries: dict[str, dict[str, Any]] = {}
+    for series_id in required_series:
+        item = series_report.get(series_id) if isinstance(series_report.get(series_id), dict) else {}
+        profile = item.get("selected_profile") if isinstance(item.get("selected_profile"), dict) else {}
+        acceptance = item.get("replay_acceptance") if isinstance(item.get("replay_acceptance"), dict) else {}
+        validation = profile.get("validation_score") if isinstance(profile.get("validation_score"), dict) else {}
+        reference_basis = item.get("active_core_baseline") if isinstance(item.get("active_core_baseline"), dict) else {}
+        summaries[series_id] = {
+            "status": item.get("status"),
+            "reference_basis": reference_basis.get("reference_source") or reference_basis.get("status"),
+            "reference_coverage_ratio": reference_basis.get("coverage_ratio"),
+            "selection_reference_coverage_ratio": reference_basis.get("selection_reference_coverage_ratio"),
+            "holdout_reference_coverage_ratio": reference_basis.get("holdout_reference_coverage_ratio"),
+            "decision": item.get("decision"),
+            "selected_level_window_hours": profile.get("level_window_hours"),
+            "stress_guardrails_passed": acceptance.get("passed") is True,
+            "selection_score_28d": validation.get("selection_score_28d"),
+            "holdout_score_7d": validation.get("holdout_score_7d"),
+            "history_span_days": item.get("history_span_days"),
+            "required_context_days": item.get("required_context_days"),
+            "replay_failures": acceptance.get("failures") or [],
+        }
+
+    applied_series = set(report.get("applied_series") or [])
+    all_series_passed = all(
+        summaries[series_id]["status"] == "REPLAY_COMPLETED"
+        and summaries[series_id]["stress_guardrails_passed"] is True
+        and summaries[series_id]["selected_level_window_hours"] is not None
+        for series_id in required_series
+    )
+    selection_applied = (
+        completed.returncode == 0
+        and report.get("selection_applied") is True
+        and set(required_series).issubset(applied_series)
+        and all_series_passed
+    )
+    return {
+        "status": "APPLIED" if selection_applied else ("BLOCKED" if completed.returncode == 0 else "ERROR"),
+        "selection_applied": selection_applied,
+        "minimum_history_days": minimum_history_days,
+        "history_context_days": int(report.get("history_days") or 100),
+        "selection_days": int(report.get("selection_days") or 28),
+        "holdout_days": int(report.get("holdout_days") or 7),
+        "report_file": _provenance_path(report_path),
+        "applied_series": sorted(applied_series),
+        "series": summaries,
+        "apply_blocked_reasons": report.get("apply_blocked_reasons") or [],
+        "process_exit_code": int(completed.returncode),
+        "stdout_tail": completed.stdout[-2000:] if completed.stdout else "",
+        "stderr_tail": completed.stderr[-2000:] if completed.stderr else "",
+        "reason": None if selection_applied else (
+            "The paired profile Replay did not pass all per-series and cross-series acceptance gates. "
+            "The existing profile configuration was preserved."
+        ),
+    }
+
+
+def _prepare_formula_v4_live_checkpoints() -> dict[str, Any]:
+    """Warm and verify the real Formula V4 Live cache and Checkpoint for both graphs."""
+    import sys as _sys
+
+    dashboard_path = str(ROOT / "web-dashboard")
+    if dashboard_path not in _sys.path:
+        _sys.path.insert(0, dashboard_path)
+
+    from collector_v4.baseline_source import (
+        load_v4_registry,
+        read_graph_points,
+        read_graph_revision_token,
+    )
+    from dashboard_api import web_dashboard_live_formula_v3 as live_engine
+
+    required_series = ("SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC")
+    registry = load_v4_registry(ROOT)
+    baseline_config = _read_json(ROOT / "config" / "baseline.json") or {}
+    formula_cfg = (
+        (baseline_config.get("algorithm") or {}).get("formula_v3") or {}
+    )
+    formula_config_sha256 = hashlib.sha256(
+        json.dumps(
+            formula_cfg,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        ).encode("utf-8")
+    ).hexdigest()
+
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    requested: dict[str, list[int]] = {}
+    requested_last_slots: dict[str, int] = {}
+    current_revision_tokens: dict[str, str | None] = {}
+    source_audits: dict[str, dict[str, Any]] = {}
+    for series_id in required_series:
+        graph = registry.get(series_id)
+        if graph is None:
+            raise RuntimeError(f"{series_id} is missing from Collector V4 Registry.")
+        rows, audit = read_graph_points(
+            graph,
+            project_root=ROOT,
+            lower_ms=now_ms - 6 * 60 * 60 * 1000,
+            upper_ms=now_ms,
+            now_ms=now_ms,
+        )
+        latest_by_slot: dict[int, dict[str, Any]] = {}
+        for point in rows:
+            slot = int(point["baseline_slot_timestamp_ms"])
+            previous = latest_by_slot.get(slot)
+            if previous is None or int(point["timestamp_ms"]) >= int(previous["timestamp_ms"]):
+                latest_by_slot[slot] = point
+        selected = sorted(
+            latest_by_slot.values(),
+            key=lambda item: int(item["timestamp_ms"]),
+        )[-180:]
+        if not selected:
+            raise RuntimeError(
+                f"{series_id} has no model-eligible observations in the latest six-hour window; "
+                "a Live Checkpoint cannot be prepared from an empty or stale view."
+            )
+        requested[series_id] = [int(point["timestamp_ms"]) for point in selected]
+        requested_last_slots[series_id] = max(
+            int(point["baseline_slot_timestamp_ms"]) for point in selected
+        )
+        current_revision_tokens[series_id] = read_graph_revision_token(
+            graph, project_root=ROOT
+        )
+        source_audits[series_id] = audit
+
+    live_items = live_engine.build_live_formula_v3_shadow(requested, ROOT)
+    cache_path = ROOT / "data" / "baseline" / "formula_v3_live_cache.sqlite"
+    if not cache_path.is_file():
+        raise RuntimeError("Formula V4 Live evaluator returned without creating its derived cache.")
+
+    summaries: dict[str, dict[str, Any]] = {}
+    for series_id in required_series:
+        item = live_items.get(series_id) if isinstance(live_items, dict) else None
+        if not isinstance(item, dict):
+            item = {}
+        points = item.get("points") if isinstance(item.get("points"), list) else []
+        ready_points = sum(
+            1 for point in points
+            if isinstance(point, dict) and str(point.get("status") or "").upper() == "READY"
+        )
+        requested_points = len(requested[series_id])
+        matched_points = len(points)
+        formula_meta = item.get("formula_v3") if isinstance(item.get("formula_v3"), dict) else {}
+        diagnostics = formula_meta.get("diagnostics") if isinstance(formula_meta.get("diagnostics"), dict) else {}
+        source_feed_status = str(diagnostics.get("source_feed_status") or "UNKNOWN").upper()
+        requested_view_feed_scope = str(diagnostics.get("requested_view_feed_scope") or "UNKNOWN").upper()
+        current_revision = current_revision_tokens.get(series_id)
+        try:
+            with sqlite3.connect(str(cache_path)) as connection:
+                checkpoint = connection.execute(
+                    """SELECT schema_version,model_revision,config_signature,
+                              source_revision,last_timestamp_ms,diagnostics_json,updated_at_utc
+                       FROM formula_v4_live_checkpoint WHERE series_id=?""",
+                    (series_id,),
+                ).fetchone()
+                cached = connection.execute(
+                    """SELECT fingerprint,diagnostics_json,updated_at_utc
+                       FROM formula_v3_live_cache WHERE series_id=?""",
+                    (series_id,),
+                ).fetchone()
+        except sqlite3.Error as exc:
+            raise RuntimeError(
+                f"Cannot inspect persisted Formula V4 state for {series_id}: {exc}"
+            ) from exc
+
+        checkpoint_diagnostics: dict[str, Any] = {}
+        cache_diagnostics: dict[str, Any] = {}
+        try:
+            if checkpoint:
+                parsed = json.loads(checkpoint[5] or "{}")
+                checkpoint_diagnostics = parsed if isinstance(parsed, dict) else {}
+            if cached:
+                parsed = json.loads(cached[1] or "{}")
+                cache_diagnostics = parsed if isinstance(parsed, dict) else {}
+        except (TypeError, json.JSONDecodeError):
+            checkpoint_diagnostics = {}
+            cache_diagnostics = {}
+
+        expected_config_signature = diagnostics.get("checkpoint_config_signature")
+        expected_source_revision = diagnostics.get("checkpoint_source_revision")
+        expected_model_revision = getattr(live_engine, "_CACHE_MODEL_REVISION", None)
+        expected_checkpoint_schema = getattr(live_engine, "_CHECKPOINT_SCHEMA_VERSION", None)
+        expected_latest_slot = requested_last_slots[series_id]
+        expected_algorithm_revision = getattr(
+            live_engine, "_FORMULA_ALGORITHM_REVISION", None
+        )
+
+        checkpoint_signature_valid = bool(
+            checkpoint
+            and current_revision
+            and expected_config_signature
+            and str(checkpoint[2]) == str(expected_config_signature)
+            and str(checkpoint[3]) == str(current_revision)
+            and str(expected_source_revision) == str(current_revision)
+            and int(checkpoint[0]) == int(expected_checkpoint_schema)
+            and int(checkpoint[1]) == int(expected_model_revision)
+            and int(checkpoint[4]) == int(expected_latest_slot)
+            and str(diagnostics.get("collector_v4_revision_token") or "") == str(current_revision)
+            and str(diagnostics.get("formula_config_sha256") or "") == formula_config_sha256
+            and str(diagnostics.get("algorithm_revision") or "") == str(expected_algorithm_revision)
+            and str(checkpoint_diagnostics.get("checkpoint_config_signature") or "") == str(expected_config_signature)
+            and str(checkpoint_diagnostics.get("checkpoint_source_revision") or "") == str(current_revision)
+            and int(checkpoint_diagnostics.get("checkpoint_model_revision") or -1) == int(expected_model_revision)
+            and int(checkpoint_diagnostics.get("checkpoint_schema_version") or -1) == int(expected_checkpoint_schema)
+            and int(checkpoint_diagnostics.get("latest_input_timestamp_ms") or 0) == int(expected_latest_slot)
+        )
+        cache_signature_valid = bool(
+            cached
+            and checkpoint_signature_valid
+            and str(cache_diagnostics.get("live_cache_fingerprint") or "") == str(cached[0])
+            and str(cache_diagnostics.get("checkpoint_config_signature") or "") == str(expected_config_signature)
+            and str(cache_diagnostics.get("checkpoint_source_revision") or "") == str(current_revision)
+            and str(cache_diagnostics.get("formula_config_sha256") or "") == formula_config_sha256
+            and str(cache_diagnostics.get("algorithm_revision") or "") == str(expected_algorithm_revision)
+        )
+
+        checkpoint_persisted = checkpoint_signature_valid
+        cache_persisted = cache_signature_valid
+        current_slot_match = bool(
+            checkpoint and int(checkpoint[4]) == int(expected_latest_slot)
+        )
+        complete_ready = (
+            ready_points == requested_points
+            and matched_points == requested_points
+            and current_slot_match
+            and checkpoint_persisted
+            and cache_persisted
+            and source_feed_status == "FRESH"
+            and requested_view_feed_scope == "CURRENT_EDGE"
+            and current_revision is not None
+        )
+        summaries[series_id] = {
+            "status": (
+                "READY" if complete_ready
+                else "SOURCE_REVISION_UNAVAILABLE" if current_revision is None
+                else "CHECKPOINT_SIGNATURE_MISMATCH" if not checkpoint_signature_valid
+                else "CACHE_SIGNATURE_MISMATCH" if not cache_signature_valid
+                else "FEED_NOT_READY" if source_feed_status != "FRESH" or requested_view_feed_scope != "CURRENT_EDGE"
+                else "PARTIAL_READY" if ready_points > 0
+                else "WARMUP" if matched_points > 0
+                else "FAILED"
+            ),
+            "engine_status": item.get("status"),
+            "source": item.get("source"),
+            "source_feed_status": source_feed_status,
+            "source_feed_age_seconds": diagnostics.get("source_feed_age_seconds"),
+            "source_feed_limit_seconds": diagnostics.get("source_feed_limit_seconds"),
+            "requested_view_feed_scope": requested_view_feed_scope,
+            "ready_points": ready_points,
+            "matched_points": matched_points,
+            "requested_points": requested_points,
+            "requested_latest_slot_ms": expected_latest_slot,
+            "checkpoint_persisted": checkpoint_persisted,
+            "checkpoint_signature_valid": checkpoint_signature_valid,
+            "checkpoint_schema_version": int(checkpoint[0]) if checkpoint else None,
+            "checkpoint_model_revision": int(checkpoint[1]) if checkpoint else None,
+            "checkpoint_config_signature": checkpoint[2] if checkpoint else None,
+            "checkpoint_source_revision": checkpoint[3] if checkpoint else None,
+            "checkpoint_last_timestamp_ms": int(checkpoint[4]) if checkpoint else None,
+            "checkpoint_updated_at_utc": checkpoint[6] if checkpoint else None,
+            "cache_persisted": cache_persisted,
+            "cache_signature_valid": cache_signature_valid,
+            "cache_fingerprint": cached[0] if cached else None,
+            "cache_updated_at_utc": cached[2] if cached else None,
+            "algorithm_revision": diagnostics.get("algorithm_revision"),
+            "formula_config_sha256": diagnostics.get("formula_config_sha256"),
+            "current_source_revision": current_revision,
+            "history_context_rows": item.get("historical_context_rows") or item.get("collector_v4_rows"),
+            "source_audit": source_audits[series_id],
+            "reason": (
+                item.get("reason")
+                or (
+                    "The Collector logical source revision is unavailable."
+                    if current_revision is None
+                    else "The persisted Checkpoint does not match the current source Revision, Config, model version or latest slot."
+                    if not checkpoint_signature_valid
+                    else "The persisted Live Cache does not match the current Checkpoint fingerprint and signatures."
+                    if not cache_signature_valid
+                    else "Collector source feed is not FRESH for the current dashboard edge."
+                    if source_feed_status != "FRESH" or requested_view_feed_scope != "CURRENT_EDGE"
+                    else None
+                )
+            ),
+        }
+
+    prepared = all(item.get("status") == "READY" for item in summaries.values())
+    checkpoints_exist = all(
+        item.get("checkpoint_persisted") and item.get("cache_persisted")
+        for item in summaries.values()
+    )
+    return {
+        "status": "PREPARED" if prepared else ("PARTIALLY_PREPARED" if checkpoints_exist else "FAILED"),
+        "prepared_at_utc": _utc_now(),
+        "cache_file": str(cache_path.relative_to(ROOT)),
+        "window": "latest 180 canonical observations per graph (up to six hours)",
+        "formula_config_sha256": formula_config_sha256,
+        "series": summaries,
+    }
 
 
 def _raw_history_source(
@@ -471,6 +880,7 @@ def _run_manual(
     min_samples_ready: int = 3,
     creator_lock_held: bool = False,
     collector_v4_source: bool = False,
+    collector_v4_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     panel_started = time.perf_counter()
     if isinstance(total_panels, bool) or not isinstance(total_panels, int) or total_panels < 1:
@@ -485,21 +895,37 @@ def _run_manual(
     published_history_version_id: str | None = None
 
     if collector_v4_source:
-        from collector_v4.baseline_source import create_graph_snapshot
-        snapshot = create_graph_snapshot(
-            panel["series_id"],
-            manifest_path.parent / "collector_v4_snapshots",
-            project_root=ROOT,
-        )
-        historical_path = Path(snapshot["parquet_path"]).resolve()
+        if not isinstance(collector_v4_snapshot, dict):
+            raise RuntimeError(
+                "Collector V4 Baseline build requires the immutable snapshot captured "
+                "before profile Replay; an independent post-Replay read is not permitted."
+            )
+        manifest_file = Path(str(collector_v4_snapshot.get("manifest_path") or "")).resolve()
+        parquet_file = Path(str(collector_v4_snapshot.get("parquet_path") or "")).resolve()
+        manifest_file.relative_to(ROOT)
+        parquet_file.relative_to(ROOT)
+        snapshot_manifest = _read_json(manifest_file)
+        if (
+            not isinstance(snapshot_manifest, dict)
+            or snapshot_manifest.get("artifact_type") != "collector_v4_read_only_snapshot"
+            or str(snapshot_manifest.get("series_id") or "").casefold() != str(panel["series_id"]).casefold()
+            or str(snapshot_manifest.get("snapshot_parquet_sha256") or "").casefold()
+                != _sha256_file(parquet_file).casefold()
+        ):
+            raise RuntimeError(
+                f"Collector V4 snapshot identity or integrity validation failed for {panel['series_id']}."
+            )
+        historical_path = parquet_file
         source_provenance = {
             "source_type": "collector_v4_sqlite_snapshot",
-            "data_version_id": snapshot["manifest"]["data_version_id"],
-            "snapshot_manifest": str(Path(snapshot["manifest_path"]).resolve().relative_to(ROOT)),
+            "data_version_id": snapshot_manifest["data_version_id"],
+            "snapshot_manifest": str(manifest_file.relative_to(ROOT)),
+            "snapshot_manifest_sha256": _sha256_file(manifest_file),
             "snapshot_parquet": str(historical_path.relative_to(ROOT)),
-            "snapshot_parquet_sha256": snapshot["manifest"]["snapshot_parquet_sha256"],
-            "source_audit": snapshot["manifest"],
+            "snapshot_parquet_sha256": snapshot_manifest["snapshot_parquet_sha256"],
+            "source_audit": snapshot_manifest,
             "raw_sqlite_unchanged": True,
+            "shared_with_formula_v4_profile_replay": True,
         }
     elif raw_history_date or raw_history_run_id:
         if history_version_id:
@@ -802,6 +1228,8 @@ def _run_manual(
             min_samples=min_samples_ready,
             stop_file=stop_file,
         )
+        if collector_v4_source:
+            builder.meta["formula_v4_profile_replay"] = manifest.get("formula_v4_profile_replay") or {}
         builder.meta["pipeline_mode"] = pipeline_mode
         builder.meta["min_samples_ready"] = min_samples_ready
         if stop_file.is_file():
@@ -838,10 +1266,11 @@ def _run_manual(
             ready = int(preview_diagnostics.get("ready_slots") or 0)
         else:
             ready = int(builder.meta.get("ready_slots") or 0)
-        if ready <= 0 and not preview_only:
+        if ready <= 0 and (collector_v4_source or not preview_only):
             raise RuntimeError(
-                f"No READY slots were produced with min_samples_ready={min_samples_ready}. "
-                "The existing active Baseline was preserved."
+                f"{panel['series_id']}: no READY Formula V4/Baseline slots were produced "
+                f"with min_samples_ready={min_samples_ready}. "
+                "A zero-READY candidate is rejected and no artifact is published."
             )
         if stop_file.is_file():
             raise KeyboardInterrupt("Stop requested before Baseline publication.")
@@ -856,6 +1285,25 @@ def _run_manual(
         str(manifest.get("run_id") or "run") + "-" + str(panel.get("panel_folder") or folder)
     )
     preview_result = builder.meta.get("experimental_v3_preview") or {}
+    formula_meta = builder.meta.get("formula_v3") or {}
+    formula_config = (
+        builder.algorithm_config.get("formula_v3")
+        if isinstance(builder.algorithm_config, dict) else {}
+    )
+    formula_config_sha256 = hashlib.sha256(
+        json.dumps(
+            formula_config if isinstance(formula_config, dict) else {},
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        ).encode("utf-8")
+    ).hexdigest()
+    source_audit = (
+        source_provenance.get("source_audit")
+        if isinstance(source_provenance, dict)
+        and isinstance(source_provenance.get("source_audit"), dict)
+        else {}
+    )
     artifact_manifest = {
         "schema_version": 1,
         "artifact_type": "formula_v3_candidate",
@@ -868,8 +1316,17 @@ def _run_manual(
         "artifact_sha256": artifact_sha256,
         "artifact_size_bytes": int(artifact.stat().st_size),
         "algorithm": builder.meta.get("algorithm"),
-        "algorithm_version": builder.meta.get("algorithm_version"),
-        "artifact_schema_version": (builder.meta.get("formula_v3") or {}).get("artifact_schema_version"),
+        "algorithm_version": formula_meta.get("algorithm_version", builder.meta.get("algorithm_version")),
+        "algorithm_revision": formula_meta.get("algorithm_revision"),
+        "artifact_schema_version": formula_meta.get("artifact_schema_version"),
+        "formula_config_sha256": formula_config_sha256,
+        "source_data_version_id": (
+            source_provenance.get("data_version_id")
+            if isinstance(source_provenance, dict) else None
+        ),
+        "source_window_start_ms": source_audit.get("requested_window_start_ms"),
+        "source_window_end_ms": source_audit.get("requested_window_end_ms"),
+        "source_window_coverage_ratio": source_audit.get("requested_window_slot_coverage_ratio"),
         "created_at_utc": _utc_now(),
         "source_provenance": source_provenance or {},
         "window_start": builder.meta.get("window_start"),
@@ -877,6 +1334,7 @@ def _run_manual(
         "ready_slots": int(ready),
         "observed_slots": int(preview_result.get("rows") or len(frame)),
         "formula_v3": builder.meta.get("formula_v3") or {},
+        "formula_v4_profile_replay": builder.meta.get("formula_v4_profile_replay"),
         "report_files": builder.meta.get("files") or {},
     }
     _write_json_atomic(artifact_manifest_path, artifact_manifest)
@@ -959,6 +1417,7 @@ def _run_manual(
         "model_diagnostics": builder.meta.get("model_diagnostics"),
         "experimental_v3_preview": builder.meta.get("experimental_v3_preview"),
         "formula_v3": builder.meta.get("formula_v3"),
+        "formula_v4_profile_replay": builder.meta.get("formula_v4_profile_replay"),
         "rows_in_window": int(builder.meta.get("rows_in_window") or 0),
         "source_provenance": source_provenance,
     }
@@ -1060,6 +1519,11 @@ def run_worker(args: argparse.Namespace) -> int:
         manifest["max_parallel_panels"] = args.max_parallel_panels
 
         if args.mode == "manual":
+            if collector_v4_mode:
+                raise ValueError(
+                    "Collector V4 Formula V4 builds must use the coordinated two-series "
+                    "Baseline Studio workflow so Replay and artifacts share the same immutable snapshots."
+                )
             if not args.folder:
                 raise ValueError("manual mode requires --folder")
             result = _run_manual(
@@ -1118,6 +1582,23 @@ def run_worker(args: argparse.Namespace) -> int:
                         raise RuntimeError(f"Invalid selected History run for {folder}.")
                 expected.append(registry_by_folder[folder])
 
+            profile_replay_applied = False
+            collector_v4_snapshots: dict[str, dict[str, Any]] = {}
+            if collector_v4_mode:
+                minimum_history_days = _formula_v4_minimum_history_days()
+                if args.window_days < minimum_history_days:
+                    raise ValueError(
+                        f"Collector V4 Baseline build requires at least {minimum_history_days} days; "
+                        f"requested {args.window_days}. A shorter candidate cannot be marked Live-ready."
+                    )
+                required_series = {"SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"}
+                selected_series = {str(item.get("series_id") or "") for item in expected}
+                if selected_series != required_series:
+                    raise ValueError(
+                        "Collector V4 Baseline and Formula V4 Replay require both "
+                        "SHAD_RUBIKA_TRAFFIC and SHAD_RUBIKA_SESSIONS in the same run."
+                    )
+
             expected_panels_for_stop = expected
             manifest["selected_folders"] = requested
             manifest["expected_panels"] = len(expected)
@@ -1158,6 +1639,163 @@ def run_worker(args: argparse.Namespace) -> int:
                     stage="building_from_selected_history",
                 )
 
+            if collector_v4_mode:
+                from collector_v4.baseline_source import create_graph_snapshot
+
+                baseline_cfg = _read_json(ROOT / "config" / "baseline.json") or {}
+                formula_cfg = ((baseline_cfg.get("algorithm") or {}).get("formula_v3") or {})
+                history_context_days = int(formula_cfg.get("history_context_days") or 100)
+                if history_context_days < minimum_history_days:
+                    raise ValueError(
+                        f"Formula V4 history_context_days={history_context_days} is below "
+                        f"the {minimum_history_days}-day Replay minimum."
+                    )
+                minimum_source_coverage = float(
+                    formula_cfg.get("minimum_source_coverage_ratio", 0.98)
+                )
+                if not 0.0 < minimum_source_coverage <= 1.0:
+                    raise ValueError(
+                        "Formula V4 minimum_source_coverage_ratio must be between 0 and 1."
+                    )
+                max_source_lag_ms = max(
+                    30 * 60_000,
+                    int(
+                        (_read_json(ROOT / "collector_v4" / "registry.json") or {}).get(
+                            "max_source_lag_seconds", 1800
+                        )
+                    ) * 1000,
+                )
+                snapshot_upper_ms = int(time.time() * 1000)
+                snapshot_lower_ms = snapshot_upper_ms - history_context_days * 86_400_000
+                snapshot_summaries: dict[str, dict[str, Any]] = {}
+                for panel in expected:
+                    if stop_file.is_file():
+                        raise KeyboardInterrupt("Stop requested while capturing the shared Collector V4 snapshots.")
+                    series_id = str(panel["series_id"])
+                    _emit(
+                        manifest_path=manifest_path,
+                        progress_path=progress_path,
+                        manifest=manifest,
+                        stage="snapshotting_collector_v4",
+                        current_panel=series_id,
+                    )
+                    snapshot = create_graph_snapshot(
+                        series_id,
+                        run_dir / "collector_v4_snapshots",
+                        project_root=ROOT,
+                        lower_ms=snapshot_lower_ms,
+                        upper_ms=snapshot_upper_ms,
+                    )
+                    snapshot_manifest = snapshot["manifest"]
+                    source_audit = snapshot_manifest
+                    collection_health = (
+                        source_audit.get("collection_health")
+                        if isinstance(source_audit.get("collection_health"), dict) else {}
+                    )
+                    coverage_ratio = source_audit.get("requested_window_slot_coverage_ratio")
+                    try:
+                        coverage_ratio = float(coverage_ratio)
+                    except (TypeError, ValueError, OverflowError):
+                        coverage_ratio = 0.0
+                    first_source_ms = source_audit.get("source_timestamp_min_ms")
+                    last_source_ms = source_audit.get("source_timestamp_max_ms")
+                    try:
+                        first_source_ms = int(first_source_ms)
+                        last_source_ms = int(last_source_ms)
+                    except (TypeError, ValueError, OverflowError):
+                        raise RuntimeError(
+                            f"{series_id}: Collector V4 snapshot has no valid first/last source timestamp."
+                        )
+
+                    initial_status = str(
+                        collection_health.get("initial_collection_status") or ""
+                    ).casefold()
+                    if (
+                        collection_health.get("metadata_available") is not True
+                        or initial_status not in {"success", "success_with_quality_warnings"}
+                    ):
+                        raise RuntimeError(
+                            f"{series_id}: initial Collector history is not complete "
+                            f"(status={initial_status or 'unknown'}). Run Collector V4 recovery first."
+                        )
+                    if (
+                        collection_health.get("collection_ledger_available") is not True
+                        or collection_health.get("initial_chunk_ledger_complete") is not True
+                        or int(collection_health.get("unresolved_chunk_count") or 0) > 0
+                    ):
+                        raise RuntimeError(
+                            f"{series_id}: Collector V4 chunk ledger is incomplete or unresolved "
+                            f"(initial={collection_health.get('initial_chunk_status_counts')}, "
+                            f"window={collection_health.get('chunk_status_counts')}). "
+                            "Finish Collector V4 recovery before building a Baseline."
+                        )
+                    if coverage_ratio < minimum_source_coverage:
+                        raise RuntimeError(
+                            f"{series_id}: model-eligible source coverage is "
+                            f"{coverage_ratio:.2%}; minimum is {minimum_source_coverage:.2%}. "
+                            "The Baseline and Replay were not started."
+                        )
+                    if (
+                        first_source_ms > snapshot_lower_ms + max_source_lag_ms
+                        or last_source_ms < snapshot_upper_ms - max_source_lag_ms
+                    ):
+                        raise RuntimeError(
+                            f"{series_id}: source history does not span the requested "
+                            f"{history_context_days}-day Baseline window "
+                            f"(first={first_source_ms}, last={last_source_ms})."
+                        )
+
+                    # Preserve the exact immutable snapshot for Replay and the
+                    # candidate CSV only after source completeness is verified.
+                    collector_v4_snapshots[series_id] = snapshot
+                    snapshot_summaries[series_id] = {
+                        "data_version_id": snapshot_manifest.get("data_version_id"),
+                        "rows": snapshot_manifest.get("snapshot_rows"),
+                        "source_timestamp_min_ms": first_source_ms,
+                        "source_timestamp_max_ms": last_source_ms,
+                        "requested_window_slot_coverage_ratio": coverage_ratio,
+                        "initial_chunk_status_counts": collection_health.get("initial_chunk_status_counts"),
+                        "chunk_status_counts": collection_health.get("chunk_status_counts"),
+                        "snapshot_manifest": _provenance_path(Path(snapshot["manifest_path"])),
+                        "snapshot_parquet": _provenance_path(Path(snapshot["parquet_path"])),
+                        "snapshot_parquet_sha256": snapshot_manifest.get("snapshot_parquet_sha256"),
+                    }
+                    manifest["collector_v4_snapshots"] = snapshot_summaries
+                    _emit(
+                        manifest_path=manifest_path,
+                        progress_path=progress_path,
+                        manifest=manifest,
+                        stage="snapshotting_collector_v4",
+                        current_panel=series_id,
+                    )
+
+                _emit(
+                    manifest_path=manifest_path,
+                    progress_path=progress_path,
+                    manifest=manifest,
+                    stage="formula_v4_profile_replay",
+                    current_panel="SHAD_RUBIKA_TRAFFIC + SHAD_RUBIKA_SESSIONS",
+                )
+                replay_summary = _run_formula_v4_profile_replay(
+                    run_dir, stop_file, collector_v4_snapshots
+                )
+                manifest["formula_v4_profile_replay"] = replay_summary
+                profile_replay_applied = replay_summary.get("selection_applied") is True
+                if not profile_replay_applied:
+                    manifest.setdefault("errors", []).append({
+                        "stage": "formula_v4_profile_replay",
+                        "error_type": "ProfileReplayBlocked",
+                        "message": replay_summary.get("reason") or replay_summary.get("error")
+                            or "The paired Formula V4 profile Replay did not pass.",
+                    })
+                _emit(
+                    manifest_path=manifest_path,
+                    progress_path=progress_path,
+                    manifest=manifest,
+                    stage="formula_v4_profile_replay_completed",
+                    current_panel=None,
+                )
+
             def process_selected_panel(panel: dict[str, str]) -> None:
                 folder = panel["panel_folder"]
                 source = history_sources[folder]
@@ -1174,6 +1812,10 @@ def run_worker(args: argparse.Namespace) -> int:
                         raw_history_date=None if collector_v4_mode else str(source["date"]),
                         raw_history_run_id=None if collector_v4_mode else str(source["run_id"]),
                         collector_v4_source=collector_v4_mode,
+                        collector_v4_snapshot=(
+                            collector_v4_snapshots.get(str(panel["series_id"]))
+                            if collector_v4_mode else None
+                        ),
                         total_panels=len(expected),
                         pipeline_mode=args.mode,
                         min_samples_ready=args.min_samples_ready,
@@ -1247,11 +1889,58 @@ def run_worker(args: argparse.Namespace) -> int:
                 1 for item in manifest["panels"]
                 if item.get("status") not in {"COMPLETED", "NOT_STARTED", "STOPPED"}
             )
+            if collector_v4_mode and manifest["completed_panels"] == len(expected):
+                if profile_replay_applied:
+                    _emit(
+                        manifest_path=manifest_path,
+                        progress_path=progress_path,
+                        manifest=manifest,
+                        stage="preparing_formula_v4_live",
+                        current_panel="SHAD_RUBIKA_TRAFFIC + SHAD_RUBIKA_SESSIONS",
+                    )
+                    try:
+                        live_preparation = _prepare_formula_v4_live_checkpoints()
+                    except Exception as exc:
+                        live_preparation = {
+                            "status": "FAILED",
+                            "error": f"{type(exc).__name__}: {exc}",
+                            "series": {},
+                        }
+                else:
+                    live_preparation = {
+                        "status": "BLOCKED_PROFILE_REPLAY",
+                        "reason": "Profile Replay did not accept both graph profiles; Live Cache/Checkpoint warming was deliberately skipped.",
+                        "series": {},
+                    }
+                manifest["formula_v4_live_preparation"] = live_preparation
+                if (
+                    profile_replay_applied
+                    and live_preparation.get("status") == "PREPARED"
+                ):
+                    manifest["formula_v4_preparation_status"] = "READY_FOR_LIVE"
+                elif profile_replay_applied:
+                    manifest["formula_v4_preparation_status"] = "PARTIALLY_PREPARED"
+                    manifest.setdefault("errors", []).append({
+                        "stage": "preparing_formula_v4_live",
+                        "error_type": "LivePreparationIncomplete",
+                        "message": live_preparation.get("error")
+                            or "Both graph Checkpoints and fully READY cache tails were not confirmed.",
+                    })
+                else:
+                    manifest["formula_v4_preparation_status"] = "BLOCKED_PROFILE_REPLAY"
             if manifest.get("status") != "stopped":
-                manifest["status"] = (
-                    "completed" if manifest["completed_panels"] == len(expected)
-                    else ("completed_with_errors" if manifest["completed_panels"] else "failed")
-                )
+                build_completed = manifest["completed_panels"] == len(expected)
+                if collector_v4_mode and build_completed:
+                    manifest["status"] = (
+                        "completed"
+                        if manifest.get("formula_v4_preparation_status") == "READY_FOR_LIVE"
+                        else "completed_with_errors"
+                    )
+                else:
+                    manifest["status"] = (
+                        "completed" if build_completed
+                        else ("completed_with_errors" if manifest["completed_panels"] else "failed")
+                    )
 
         manifest["finished_at_utc"] = _utc_now()
         terminal_stage = str(manifest.get("status") or "failed")
