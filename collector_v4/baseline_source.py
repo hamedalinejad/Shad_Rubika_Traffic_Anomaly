@@ -292,6 +292,50 @@ def read_graph_points(
                         int(row[1]) for row in status_rows
                         if str(row[0]).casefold() != "success"
                     )
+
+                    initial_from = collection_health.get("initial_requested_from_ms")
+                    initial_to = collection_health.get("initial_requested_to_ms")
+                    initial_days = int((metadata.get("initial_collection") or {}).get("requested_days") or 0)
+                    initial_chunk_days = max(
+                        1,
+                        int((metadata.get("initial_collection") or {}).get("chunk_days") or 5),
+                    )
+                    if (
+                        isinstance(initial_from, int)
+                        and isinstance(initial_to, int)
+                        and initial_to > initial_from
+                    ):
+                        initial_chunk_ms = initial_chunk_days * 86_400_000
+                        expected_initial_chunks = (
+                            (initial_to - initial_from + initial_chunk_ms - 1) // initial_chunk_ms
+                        )
+                        initial_status_rows = hot_conn.execute(
+                            """SELECT status,COUNT(*) FROM collection_chunks
+                               WHERE historical_backfill=1
+                                 AND end_ms > ? AND start_ms < ?
+                               GROUP BY status""",
+                            (initial_from, initial_to),
+                        ).fetchall()
+                        initial_status_counts = {
+                            str(row[0]).casefold(): int(row[1])
+                            for row in initial_status_rows
+                        }
+                        actual_initial_chunks = sum(initial_status_counts.values())
+                        unresolved_initial_chunks = sum(
+                            count for status, count in initial_status_counts.items()
+                            if status != "success"
+                        )
+                        collection_health.update({
+                            "expected_initial_chunks": int(expected_initial_chunks),
+                            "initial_chunk_status_counts": initial_status_counts,
+                            "initial_chunk_count": actual_initial_chunks,
+                            "unresolved_initial_chunk_count": unresolved_initial_chunks,
+                            "initial_chunk_ledger_complete": (
+                                actual_initial_chunks == expected_initial_chunks
+                                and initial_status_counts.get("success", 0) == expected_initial_chunks
+                                and unresolved_initial_chunks == 0
+                            ),
+                        })
         finally:
             for conn in connections:
                 try:
