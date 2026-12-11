@@ -1204,7 +1204,7 @@ def main() -> None:
                 decision = "BLOCKED_STRESS_GUARDRAIL"
 
             profile_was_changed = decision in {
-                "SELECT_NEW_PROFILE", "SELECT_PROFILE_NO_READY_CONTROL"
+                "SELECT_NEW_PROFILE", "SELECT_PROFILE_NO_READY_CURRENT_CONTROL"
             }
             profile_to_store = {
                 **chosen_profile,
