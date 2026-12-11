@@ -258,12 +258,34 @@ def append_formula_v4_points(
             )
         return True
 
-    history_level_eligible = [
-        is_level_eligible({
-            name: values[index] for name, values in history_columns.items()
-        })
-        for index in range(len(history_timestamps))
-    ]
+    history_residual = pd.to_numeric(
+        history_columns.get("residual", []), errors="coerce"
+    ).to_numpy(dtype=np.float64)
+    history_sigma = pd.to_numeric(
+        history_columns.get("sigma", []), errors="coerce"
+    ).to_numpy(dtype=np.float64)
+    history_has_reference = np.asarray([
+        _bool(value)
+        for value in history_columns.get("has_reference", [False] * len(history_timestamps))
+    ], dtype=bool)
+    history_frozen = np.asarray([
+        _bool(value)
+        for value in history_columns.get(
+            "seasonal_reference_freeze_active", [False] * len(history_timestamps)
+        )
+    ], dtype=bool)
+    history_level_eligible = (
+        history_has_reference
+        & ~history_frozen
+        & np.isfinite(history_residual)
+        & np.isfinite(history_sigma)
+    )
+    if level_admission_sigma_limit is not None:
+        history_level_eligible &= (
+            np.abs(history_residual)
+            < level_admission_sigma_limit
+            * np.maximum(history_sigma, level_admission_sigma_floor_log)
+        )
 
     # Weekly reference lookup is immutable for old slots and updated only
     # when each new observation has been evaluated.
@@ -400,13 +422,15 @@ def append_formula_v4_points(
             and abs(seasonal_reference_score) >= seasonal_reference_sigma_limit
             and abs(residual) >= seasonal_reference_min_log_deviation
         )
-        previous_state = history.iloc[-1]
         previous_freeze_active = _bool(
-            previous_state.get("seasonal_reference_freeze_active")
+            history_last("seasonal_reference_freeze_active", False)
         )
-        previous_release_count = int(_number(
-            previous_state, "seasonal_reference_freeze_release_count", 0
-        ))
+        previous_release_raw = _finite(
+            history_last("seasonal_reference_freeze_release_count", 0)
+        )
+        previous_release_count = max(
+            0, int(previous_release_raw or 0)
+        )
         if seasonal_reference_break:
             seasonal_reference_freeze_active = True
             seasonal_reference_freeze_release_count = 0
@@ -972,6 +996,16 @@ def append_formula_v4_points(
             "seasonal_base_source": base_source,
             "status": status,
         })
-        history = pd.concat([history, pd.DataFrame([output[-1]])], ignore_index=True)
+        row = output[-1]
+
+        # Advance all state only after the current point has been evaluated,
+        # preserving strict-past Calibration semantics.
+        slot_values[timestamp] = value_log1p
+        if calibration_inlier:
+            calibration_sample = (timestamp, float(forecast_error))
+            calibration_global.append(calibration_sample)
+            calibration_primary[primary_bucket].append(calibration_sample)
+            calibration_secondary[secondary_bucket].append(calibration_sample)
+        append_history_row(row)
 
     return pd.DataFrame(output)
