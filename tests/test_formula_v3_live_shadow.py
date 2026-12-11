@@ -334,6 +334,51 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
                     self.assertTrue(cached["formula_v3"]["diagnostics"]["cache_preflight_hit"])
                     self.assertEqual(cached["points"][0]["timestamp_ms"], live_timestamp)
 
+            # A genuine append changes the raw SQLite revision. The engine must
+            # verify the old canonical prefix, then evaluate only this new row.
+            appended_timestamp = live_timestamp + grid_ms
+            for graph in graphs:
+                store = GraphStore(graph, root=project_root / "data" / "graphs")
+                with sqlite3.connect(str(store.hot_path)) as connection:
+                    connection.execute(
+                        """
+                        INSERT INTO raw_points(
+                            timestamp_ms, value, value_raw, collected_at_utc,
+                            source_lag_seconds, grid_status, query_hash
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            appended_timestamp,
+                            131.0,
+                            "131",
+                            "2026-12-01T00:02:00Z",
+                            0.0,
+                            "historical_backfill",
+                            "v4-test",
+                        ),
+                    )
+
+            incremental_results = build_live_formula_v3_shadow(
+                {
+                    "SHAD_RUBIKA_SESSIONS": [live_timestamp, appended_timestamp],
+                    "SHAD_RUBIKA_TRAFFIC": [live_timestamp, appended_timestamp],
+                },
+                project_root,
+            )
+            for series_id in ("SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC"):
+                with self.subTest(incremental_series_id=series_id):
+                    incremental = incremental_results[series_id]
+                    diagnostics = incremental["formula_v3"]["diagnostics"]
+                    self.assertEqual(
+                        incremental["source"], "collector_v4_incremental_checkpoint"
+                    )
+                    self.assertEqual(diagnostics["calculation_mode"], "incremental_append")
+                    self.assertEqual(diagnostics["incremental_recomputed_points"], 1)
+                    self.assertEqual(len(incremental["points"]), 2)
+                    self.assertEqual(
+                        incremental["points"][-1]["timestamp_ms"], appended_timestamp
+                    )
+
     def test_frozen_reference_does_not_claim_live_validation_without_exact_v4_value(self):
         grid_ms = 120_000
         week_ms = 7 * 86_400_000
