@@ -158,6 +158,7 @@ def build_formula_v3_walk_forward(
     alert_critical_streak = int(cfg.get("alert_critical_streak", 10))
     alert_critical_score = float(cfg.get("alert_critical_score", 1.5))
     alert_critical_score_streak = int(cfg.get("alert_critical_score_streak", 3))
+    alert_s95_margin = float(cfg.get("alert_s95_margin", 1.05))
     seasonal_reference_sigma_limit = float(cfg.get("seasonal_reference_sigma_limit", 2.5))
     seasonal_reference_min_log_deviation = float(cfg.get("seasonal_reference_min_log_deviation", 0.05))
     seasonal_reference_floor_log = float(cfg.get("seasonal_reference_floor_log", 0.01))
@@ -215,6 +216,8 @@ def build_formula_v3_walk_forward(
         raise ValueError("Formula V4 alert streaks must be positive.")
     if alert_critical_score <= 1 or seasonal_reference_sigma_limit <= 0:
         raise ValueError("Formula V4 alert score thresholds must be positive and critical score must exceed one.")
+    if not np.isfinite(alert_s95_margin) or alert_s95_margin < 1.0:
+        raise ValueError("Formula V4 alert_s95_margin must be finite and at least 1.0.")
     if seasonal_reference_min_log_deviation < 0:
         raise ValueError("Formula V4 seasonal reference minimum deviation cannot be negative.")
     if not np.isfinite(seasonal_reference_floor_log) or seasonal_reference_floor_log <= 0:
@@ -968,9 +971,13 @@ def build_formula_v3_walk_forward(
         (forecast_error < calibrated_quantiles["q025"])
         | (forecast_error > calibrated_quantiles["q975"])
     )
-    # Seasonal Reference breach was determined before Level/Calibration
-    # using ReferenceSigma alone; adaptive noise cannot conceal a reference break.
-    anomaly_evidence = outside_95 | seasonal_reference_break
+    # Keep the statistical band decision and reported S95 untouched. A small
+    # operational margin prevents a 1-2% boundary miss from creating a delayed
+    # persistence alert; independent Seasonal Reference breaks remain evidence.
+    alert_outside_95 = outside_95 & (
+        np.isfinite(s95) & (np.abs(s95) >= alert_s95_margin)
+    )
+    anomaly_evidence = alert_outside_95 | seasonal_reference_break
     anomaly_status = np.full(n, "NONE", dtype=object)
     anomaly_direction = np.full(n, "NONE", dtype=object)
     critical_score_streak_values = np.zeros(n, dtype=np.int16)
@@ -999,7 +1006,7 @@ def build_formula_v3_walk_forward(
             continue
         direction_signal = (
             forecast_error[index]
-            if outside_95[index] and np.isfinite(forecast_error[index])
+            if alert_outside_95[index] and np.isfinite(forecast_error[index])
             else residual[index]
         )
         point_direction = "UP" if direction_signal >= 0 else "DOWN"
@@ -1014,7 +1021,7 @@ def build_formula_v3_walk_forward(
             current_start_ms = int(timestamp)
             current_direction = point_direction
         current_streak += 1
-        score_value = s95[index]
+        score_value = s95[index] if alert_outside_95[index] else float("nan")
         if np.isfinite(score_value) and abs(float(score_value)) > alert_critical_score:
             critical_score_streak += 1
         else:
@@ -1195,6 +1202,7 @@ def build_formula_v3_walk_forward(
         "has_level": has_level,
         "calibrated": calibrated,
         "outside_95": outside_95,
+        "alert_outside_95": alert_outside_95,
         "anomaly_evidence": anomaly_evidence,
         "seasonal_base_source": seasonal_base_source,
         "active_baseline_sample_count": active_baseline_count,
@@ -1392,7 +1400,7 @@ def build_formula_v3_walk_forward(
     metadata = {
         "algorithm": "causal_weekly_reference_adaptive_level_hierarchical_error_calibration_v4",
         "algorithm_version": 4,
-        "algorithm_revision": "4.3.2",
+        "algorithm_revision": "4.3.3",
         "level_mask_version": 5,
         "artifact_schema_version": 3,
         "expected_output_scale": "raw",
@@ -1435,6 +1443,8 @@ def build_formula_v3_walk_forward(
         "calibration_minimum_effective_samples": calibration_min_effective_samples,
         "alert_policy": {
             "score": "signed error divided by its matching one-sided 95% empirical error width",
+            "s95_alert_margin": alert_s95_margin,
+            "s95_margin_policy": "The displayed statistical outside_95 flag and S95 remain raw; persistence alerts require abs(S95) >= configured margin. Seasonal Reference breaks remain independent evidence.",
             "warning": f"outside 95% band for {alert_warning_streak} consecutive samples",
             "critical": f"outside 95% band for {alert_critical_streak} samples or score > {alert_critical_score:g} for {alert_critical_score_streak} consecutive samples",
             "duration": "elapsed timestamp difference from first to current excursion point",
