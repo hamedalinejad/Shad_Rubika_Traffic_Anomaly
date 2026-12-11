@@ -1383,77 +1383,6 @@ def build_live_formula_v3_shadow(
                 revision_token = read_graph_revision_token(item, project_root=project_root)
                 revision_fingerprint = None
                 if revision_token is not None:
-                    checkpoint_result = _read_checkpoint(
-                        cache_path, series_id, config_signature, revision_token
-                    )
-                    if checkpoint_result is not None:
-                        checkpoint_frame, checkpoint_diagnostics = checkpoint_result
-                        checkpoint_points = _checkpoint_points(
-                            checkpoint_frame, timestamps
-                        )
-                        if checkpoint_points is not None:
-                            diagnostics = dict(checkpoint_diagnostics)
-                            diagnostics.update({
-                                "cache_hit": True,
-                                "cache_preflight_hit": True,
-                                "checkpoint_hit": True,
-                                "calculation_mode": "persistent_checkpoint_reuse",
-                                "history_context_start_ms": lower_ms,
-                                "history_context_end_ms": upper_ms,
-                            })
-                            _apply_feed_freshness(
-                                checkpoint_points, diagnostics, project_root,
-                                series_id,
-                                _finite(diagnostics.get("latest_input_timestamp_ms")),
-                            )
-                            ready_count = sum(
-                                1 for point in checkpoint_points
-                                if str(point.get("status") or "").upper() == "READY"
-                            )
-                            matched_count = len(checkpoint_points)
-                            requested_count = len(timestamps)
-                            readiness_status = _shadow_readiness_status(
-                                ready_count, matched_count, requested_count
-                            )
-                            results[series_id] = {
-                                "status": readiness_status,
-                                "reason": (
-                                    None if readiness_status == "shadow_ready"
-                                    else f"Live Formula V4 is partially READY: {ready_count:,}/{requested_count:,} requested points are READY."
-                                    if readiness_status == "shadow_partial_ready"
-                                    else "Live Formula V4 has no READY samples in the requested timestamps."
-                                ),
-                                "source": "collector_v4_incremental_checkpoint",
-                                "historical_context_source": diagnostics.get("historical_context_source"),
-                                "historical_context_artifact": None,
-                                "historical_context_rows": int(diagnostics.get("historical_context_rows") or 0),
-                                "collector_v4_source_audit": diagnostics.get("collector_v4_source_audit") or {},
-                                "collector_v4_rows": int(diagnostics.get("collector_v4_rows") or 0),
-                                "frozen_reference_points": [],
-                                "frozen_reference_meta": {
-                                    "mode": "frozen_historical_v4_test_only",
-                                    "status": "unavailable",
-                                    "reason": "Frozen historical references are not stored in the operational checkpoint.",
-                                    "not_operational_ready": True,
-                                },
-                                "formula_v3": {
-                                    "algorithm": "causal_weekly_reference_adaptive_level_hierarchical_error_calibration_v4",
-                                    "algorithm_version": 4,
-                                    "diagnostics": {
-                                        **diagnostics,
-                                        "ready_points": ready_count,
-                                        "matched_points": matched_count,
-                                        "requested_points": requested_count,
-                                        "matched_coverage_ratio": round(matched_count / requested_count, 6) if requested_count else 0.0,
-                                        "ready_coverage_ratio": round(ready_count / requested_count, 6) if requested_count else 0.0,
-                                        "ready_coverage_of_matched_ratio": round(ready_count / matched_count, 6) if matched_count else 0.0,
-                                    },
-                                },
-                                "matched_rows": matched_count,
-                                "points": checkpoint_points,
-                            }
-                            continue
-                if revision_token is not None:
                     # A valid raw revision token identifies the complete Hot/Cold
                     # snapshot for this graph. Request bounds are not part of cache
                     # identity: dashboard windows slide, while the derived tail remains
@@ -1532,6 +1461,77 @@ def build_live_formula_v3_shadow(
                             "points": cached,
                         }
                         continue
+                if revision_token is not None:
+                    checkpoint_result = _read_checkpoint(
+                        cache_path, series_id, config_signature, revision_token
+                    )
+                    if checkpoint_result is not None:
+                        checkpoint_frame, checkpoint_diagnostics = checkpoint_result
+                        checkpoint_points = _checkpoint_points(
+                            checkpoint_frame, timestamps
+                        )
+                        if checkpoint_points is not None:
+                            diagnostics = dict(checkpoint_diagnostics)
+                            diagnostics.update({
+                                "cache_hit": True,
+                                "cache_preflight_hit": True,
+                                "checkpoint_hit": True,
+                                "calculation_mode": "persistent_checkpoint_reuse",
+                                "history_context_start_ms": lower_ms,
+                                "history_context_end_ms": upper_ms,
+                            })
+                            _apply_feed_freshness(
+                                checkpoint_points, diagnostics, project_root,
+                                series_id,
+                                _finite(diagnostics.get("latest_input_timestamp_ms")),
+                            )
+                            ready_count = sum(
+                                1 for point in checkpoint_points
+                                if str(point.get("status") or "").upper() == "READY"
+                            )
+                            matched_count = len(checkpoint_points)
+                            requested_count = len(timestamps)
+                            readiness_status = _shadow_readiness_status(
+                                ready_count, matched_count, requested_count
+                            )
+                            results[series_id] = {
+                                "status": readiness_status,
+                                "reason": (
+                                    None if readiness_status == "shadow_ready"
+                                    else f"Live Formula V4 is partially READY: {ready_count:,}/{requested_count:,} requested points are READY."
+                                    if readiness_status == "shadow_partial_ready"
+                                    else "Live Formula V4 has no READY samples in the requested timestamps."
+                                ),
+                                "source": "collector_v4_incremental_checkpoint",
+                                "historical_context_source": diagnostics.get("historical_context_source"),
+                                "historical_context_artifact": None,
+                                "historical_context_rows": int(diagnostics.get("historical_context_rows") or 0),
+                                "collector_v4_source_audit": diagnostics.get("collector_v4_source_audit") or {},
+                                "collector_v4_rows": int(diagnostics.get("collector_v4_rows") or 0),
+                                "frozen_reference_points": [],
+                                "frozen_reference_meta": {
+                                    "mode": "frozen_historical_v4_test_only",
+                                    "status": "unavailable",
+                                    "reason": "Frozen historical references are not stored in the operational checkpoint.",
+                                    "not_operational_ready": True,
+                                },
+                                "formula_v3": {
+                                    "algorithm": "causal_weekly_reference_adaptive_level_hierarchical_error_calibration_v4",
+                                    "algorithm_version": 4,
+                                    "diagnostics": {
+                                        **diagnostics,
+                                        "ready_points": ready_count,
+                                        "matched_points": matched_count,
+                                        "requested_points": requested_count,
+                                        "matched_coverage_ratio": round(matched_count / requested_count, 6) if requested_count else 0.0,
+                                        "ready_coverage_ratio": round(ready_count / requested_count, 6) if requested_count else 0.0,
+                                        "ready_coverage_of_matched_ratio": round(ready_count / matched_count, 6) if matched_count else 0.0,
+                                    },
+                                },
+                                "matched_rows": matched_count,
+                                "points": checkpoint_points,
+                            }
+                            continue
                 source_rows, source_audit = read_graph_points(
                     item, project_root=project_root, lower_ms=lower_ms, upper_ms=upper_ms
                 )
