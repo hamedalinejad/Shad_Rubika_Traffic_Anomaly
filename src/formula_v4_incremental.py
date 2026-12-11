@@ -133,6 +133,10 @@ def append_formula_v4_points(
     alert_critical_score_streak = int(cfg.get("alert_critical_score_streak", 3))
     seasonal_reference_sigma_limit = float(cfg.get("seasonal_reference_sigma_limit", 3.0))
     seasonal_reference_min_log_deviation = float(cfg.get("seasonal_reference_min_log_deviation", 0.05))
+    seasonal_reference_floor_log = float(cfg.get("seasonal_reference_floor_log", 0.01))
+    seasonal_reference_freeze_release_samples = int(
+        cfg.get("seasonal_reference_freeze_release_samples", 3)
+    )
     minimum_reference_samples = int(cfg.get("minimum_reference_samples", 18))
     minimum_reference_weeks = int(cfg.get("minimum_reference_weeks", 4))
 
@@ -146,6 +150,8 @@ def append_formula_v4_points(
         "warning_start_ms", "critical_score_streak", "data_quality_status",
         "flatline_start_ms", "flatline_transitions", "level_rate_limited",
         "active_baseline_ready",
+        "seasonal_reference_freeze_active",
+        "seasonal_reference_freeze_release_count",
     }
     missing = sorted(required - set(checkpoint.columns))
     if missing:
@@ -256,12 +262,47 @@ def append_formula_v4_points(
                 )
             )
         )
+        seasonal_scale = max(
+            sigma if np.isfinite(sigma) else 0.0,
+            seasonal_reference_floor_log,
+        )
+        seasonal_reference_score = (
+            residual / seasonal_scale
+            if np.isfinite(residual) and seasonal_scale > 0 else float("nan")
+        )
+        seasonal_reference_break = bool(
+            has_reference
+            and abs(seasonal_reference_score) >= seasonal_reference_sigma_limit
+            and abs(residual) >= seasonal_reference_min_log_deviation
+        )
+        previous_state = history.iloc[-1]
+        previous_freeze_active = _bool(
+            previous_state.get("seasonal_reference_freeze_active")
+        )
+        previous_release_count = int(_number(
+            previous_state, "seasonal_reference_freeze_release_count", 0
+        ))
+        if seasonal_reference_break:
+            seasonal_reference_freeze_active = True
+            seasonal_reference_freeze_release_count = 0
+        elif previous_freeze_active:
+            seasonal_reference_freeze_release_count = previous_release_count + 1
+            seasonal_reference_freeze_active = (
+                seasonal_reference_freeze_release_count
+                < seasonal_reference_freeze_release_samples
+            )
+            if not seasonal_reference_freeze_active:
+                seasonal_reference_freeze_release_count = 0
+        else:
+            seasonal_reference_freeze_active = False
+            seasonal_reference_freeze_release_count = 0
+
         eligible = bool(valid_residual and has_reference)
         admission_sigma = (
             max(sigma, level_admission_sigma_floor_log)
             if np.isfinite(sigma) else float("nan")
         )
-        level_base_compatible = eligible
+        level_base_compatible = eligible and not seasonal_reference_freeze_active
         if level_admission_sigma_limit is not None:
             level_base_compatible = bool(
                 level_base_compatible and np.isfinite(admission_sigma)
@@ -272,6 +313,10 @@ def append_formula_v4_points(
         # therefore the current residual is included in its own local median.
         trend_history_mask = (
             history.get("has_reference", pd.Series(False, index=history.index)).map(_bool)
+            & ~history.get(
+                "seasonal_reference_freeze_active",
+                pd.Series(False, index=history.index),
+            ).map(_bool)
             & np.isfinite(pd.to_numeric(history["residual"], errors="coerce"))
             & np.isfinite(pd.to_numeric(history["sigma"], errors="coerce"))
         )
@@ -321,6 +366,10 @@ def append_formula_v4_points(
 
         prior_history_mask = (
             history.get("has_reference", pd.Series(False, index=history.index)).map(_bool)
+            & ~history.get(
+                "seasonal_reference_freeze_active",
+                pd.Series(False, index=history.index),
+            ).map(_bool)
             & np.isfinite(pd.to_numeric(history["residual"], errors="coerce"))
             & np.isfinite(pd.to_numeric(history["sigma"], errors="coerce"))
         )
@@ -406,7 +455,11 @@ def append_formula_v4_points(
         previous_level = _finite(previous.get("level"))
         previous_update = _finite(previous.get("last_level_update_timestamp_ms"))
         level_rate_limited = False
-        if not np.isfinite(level_candidate) or level_count < minimum_level_samples:
+        if (
+            seasonal_reference_freeze_active
+            or not np.isfinite(level_candidate)
+            or level_count < minimum_level_samples
+        ):
             level = previous_level if previous_level is not None else float("nan")
             last_update = previous_update if previous_update is not None else float("nan")
             staleness = (
@@ -441,6 +494,7 @@ def append_formula_v4_points(
         )
         calibration_inlier = bool(
             forecast_error_valid
+            and not seasonal_reference_freeze_active
             and abs(forecast_error) <= max(0.08, winsor_clip_scale * adaptation_scale)
         )
 
@@ -572,19 +626,8 @@ def append_formula_v4_points(
                 )
             )
 
-        seasonal_scale = max(
-            sigma if np.isfinite(sigma) else adaptation_scale_floor,
-            adaptation_scale,
-            adaptation_scale_floor,
-        )
-        seasonal_reference_score = (
-            residual / seasonal_scale if np.isfinite(residual) else float("nan")
-        )
-        seasonal_reference_break = bool(
-            has_reference
-            and abs(seasonal_reference_score) >= seasonal_reference_sigma_limit
-            and abs(residual) >= seasonal_reference_min_log_deviation
-        )
+        # Seasonal Reference score and freeze were computed before Level and
+        # Calibration from ReferenceSigma alone, matching the batch evaluator.
         anomaly_evidence = bool(outside_95 or seasonal_reference_break)
 
         previous = history.iloc[-1].to_dict()
@@ -783,6 +826,8 @@ def append_formula_v4_points(
             "s95": s95,
             "seasonal_reference_score": seasonal_reference_score,
             "seasonal_reference_break": seasonal_reference_break,
+            "seasonal_reference_freeze_active": seasonal_reference_freeze_active,
+            "seasonal_reference_freeze_release_count": seasonal_reference_freeze_release_count,
             "calibration_q025": q["q025"],
             "calibration_q10": q["q10"],
             "calibration_q25": q["q25"],
