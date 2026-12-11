@@ -287,21 +287,31 @@ def _attach_active_core_baseline(
     series_id: str,
     store: Any | None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Attach validated active Core Baseline values in log1p units by Tehran slot."""
+    """Attach a validated active or preview Baseline in log1p units by Tehran slot."""
     prepared = frame.copy()
     row_count = len(prepared)
     prepared["active_baseline_log1p"] = np.full(row_count, np.nan, dtype=np.float64)
     prepared["active_baseline_sigma_log"] = np.full(row_count, np.nan, dtype=np.float64)
     prepared["active_baseline_count"] = np.full(row_count, np.nan, dtype=np.float64)
     prepared["active_baseline_ready"] = np.zeros(row_count, dtype=bool)
+    prepared["active_baseline_source"] = np.full(row_count, "", dtype=object)
 
-    pointer = store.active_pointer_for_series(series_id) if store is not None else None
+    active_pointer = store.active_pointer_for_series(series_id) if store is not None else None
+    candidate_pointer = (
+        (getattr(store, "_formula_v4_candidate_pointers", {}) or {}).get(series_id)
+        if store is not None else None
+    )
+    pointer = active_pointer or candidate_pointer
     manifest = store.manifest_for_series(series_id) if store is not None else None
+    is_candidate = bool(candidate_pointer and not active_pointer)
+    baseline_source = (
+        "validated_candidate_baseline" if is_candidate else "active_core_baseline"
+    )
     if store is None or not pointer:
         return prepared, {
             "status": "not_activated" if store is not None else "unavailable",
             "reason": (
-                "The series has no validated active Core Baseline pointer."
+                "No valid active pointer or validated unactivated Baseline version exists."
                 if store is not None else "Core Baseline store could not be loaded."
             ),
             "baseline_id": None,
@@ -363,13 +373,21 @@ def _attach_active_core_baseline(
     prepared["active_baseline_sigma_log"] = sigma_values
     prepared["active_baseline_count"] = counts
     prepared["active_baseline_ready"] = ready_flags
+    prepared.loc[ready_flags, "active_baseline_source"] = baseline_source
+    source_status = (
+        "candidate_not_activated" if is_candidate else "active"
+    )
     return prepared, {
-        "status": "active" if ready_slots else "active_without_ready_slots",
+        "status": source_status if ready_slots else (
+            "candidate_without_ready_slots" if is_candidate else "active_without_ready_slots"
+        ),
         "reason": None if ready_slots else (
-            "The active pointer is valid, but no model input timestamp matched a READY baseline slot."
+            "The Baseline artifact is valid, but no model input timestamp matched a READY baseline slot."
         ),
         "baseline_id": pointer.get("baseline_id"),
         "panel_folder": pointer.get("panel_folder"),
+        "source": baseline_source,
+        "core_activation_required": is_candidate,
         "minimum_samples_ready": (
             manifest.get("_min_samples_ready", manifest.get("min_samples_ready"))
             if isinstance(manifest, dict) else None
@@ -378,7 +396,6 @@ def _attach_active_core_baseline(
         "model_input_rows": row_count,
         "coverage_ratio": round(ready_slots / row_count, 6) if row_count else 0.0,
     }
-
 
 
 def _read_json(path: Path) -> dict[str, Any]:
