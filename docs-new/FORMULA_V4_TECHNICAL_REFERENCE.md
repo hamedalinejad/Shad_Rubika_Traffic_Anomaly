@@ -31,9 +31,9 @@ The reference remains independent from the adaptive correction. A sustained shif
 
 The independent Seasonal Reference break score is:
 
-\\[
-S_{ref,t}=\\frac{|r_t|}{\\max(ReferenceSigma_t, ReferenceFloor)}
-\\]
+\[
+S_{ref,t}=\frac{|r_t|}{\max(ReferenceSigma_t, ReferenceFloor)}
+\]
 
 `AdaptationScale` is deliberately excluded from this denominator. The configured `seasonal_reference_floor_log` is 0.01; the current break threshold is 2.5 and the minimum absolute log1p deviation is 0.05. A qualified break freezes Level updates and prevents its samples from training Calibration or entering Level/Trend history. Freeze releases only after three consecutive qualified observations with `Sref < 1.5` and absolute residual below 0.05. Missing or unqualified reference observations do not count as recovery.
 
