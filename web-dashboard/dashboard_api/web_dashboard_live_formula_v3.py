@@ -35,6 +35,9 @@ _WEEK_MS = 7 * _DAY_MS
 _HISTORY_MS = 100 * _DAY_MS
 _CACHE_TAIL_ROWS = 6_000
 _CACHE_MODEL_REVISION = 18
+_FORMULA_ALGORITHM_VERSION = 4
+_FORMULA_ALGORITHM_REVISION = "4.2.0"
+_FORMULA_ARTIFACT_SCHEMA_VERSION = 3
 _CHECKPOINT_SCHEMA_VERSION = 1
 _CHECKPOINT_RETENTION_MS = 100 * _DAY_MS
 _MAX_INCREMENTAL_APPEND_POINTS = 120
@@ -1515,6 +1518,9 @@ def build_live_formula_v3_shadow(
                             "history_context_start_ms": lower_ms,
                             "history_context_end_ms": upper_ms,
                             "formula_config_sha256": formula_config_sha256,
+                            "algorithm_version": _FORMULA_ALGORITHM_VERSION,
+                            "algorithm_revision": _FORMULA_ALGORITHM_REVISION,
+                            "artifact_schema_version": _FORMULA_ARTIFACT_SCHEMA_VERSION,
                             "source_data_version_id": (
                                 (cached_diagnostics.get("collector_v4_source_audit") or {}).get("data_version_id")
                             ),
@@ -1591,6 +1597,9 @@ def build_live_formula_v3_shadow(
                                 "history_context_start_ms": lower_ms,
                                 "history_context_end_ms": upper_ms,
                                 "formula_config_sha256": formula_config_sha256,
+                                "algorithm_version": _FORMULA_ALGORITHM_VERSION,
+                                "algorithm_revision": _FORMULA_ALGORITHM_REVISION,
+                                "artifact_schema_version": _FORMULA_ARTIFACT_SCHEMA_VERSION,
                                 "source_data_version_id": (
                                     (diagnostics.get("collector_v4_source_audit") or {}).get("data_version_id")
                                 ),
@@ -1709,6 +1718,9 @@ def build_live_formula_v3_shadow(
                         "history_source": "collector_v4_hot_cold_sqlite",
                         "collector_v4_source_audit": source_audit,
                         "formula_config_sha256": formula_config_sha256,
+                        "algorithm_version": _FORMULA_ALGORITHM_VERSION,
+                        "algorithm_revision": _FORMULA_ALGORITHM_REVISION,
+                        "artifact_schema_version": _FORMULA_ARTIFACT_SCHEMA_VERSION,
                         "source_data_version_id": source_audit.get("data_version_id"),
                     })
                     cached_diagnostics.setdefault("minimum_global_calibration_samples", minimum_calibration_samples)
@@ -1861,6 +1873,9 @@ def build_live_formula_v3_shadow(
                         "collector_v4_source_audit": source_audit,
                         "source_data_version_id": source_audit.get("data_version_id"),
                         "formula_config_sha256": formula_config_sha256,
+                        "algorithm_version": _FORMULA_ALGORITHM_VERSION,
+                        "algorithm_revision": _FORMULA_ALGORITHM_REVISION,
+                        "artifact_schema_version": _FORMULA_ARTIFACT_SCHEMA_VERSION,
                         "collector_v4_revision_token": revision_token,
                         "active_core_baseline": active_baseline_meta,
                         "active_core_baseline_store": core_baseline_store_meta,
@@ -1936,6 +1951,8 @@ def build_live_formula_v3_shadow(
                 diagnostics.update({
                     "series_id": metadata.get("series_id") or series_id,
                     "algorithm_revision": metadata.get("algorithm_revision"),
+                    "algorithm_version": metadata.get("algorithm_version"),
+                    "artifact_schema_version": metadata.get("artifact_schema_version"),
                     "series_override_applied": metadata.get("series_override_applied") is True,
                     "effective_level_parameters": metadata.get("effective_level_parameters") or diagnostics.get("effective_level_parameters") or {},
                 })
@@ -1962,6 +1979,9 @@ def build_live_formula_v3_shadow(
                     "collector_v4_revision_token": revision_token,
                     "source_data_version_id": source_audit.get("data_version_id"),
                     "formula_config_sha256": formula_config_sha256,
+                    "algorithm_version": _FORMULA_ALGORITHM_VERSION,
+                    "algorithm_revision": _FORMULA_ALGORITHM_REVISION,
+                    "artifact_schema_version": _FORMULA_ARTIFACT_SCHEMA_VERSION,
                 })
                 # Same-slot previous-week value is a causal seasonal-naive
                 # benchmark. It is included only when that exact past slot exists.
