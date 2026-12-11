@@ -112,6 +112,9 @@ def append_formula_v4_points(
     alert_critical_score_streak = int(cfg.get("alert_critical_score_streak", 3))
     alert_s95_margin = float(cfg.get("alert_s95_margin", 1.05))
     seasonal_reference_sigma_limit = float(cfg.get("seasonal_reference_sigma_limit", 2.5))
+    seasonal_reference_release_sigma_limit = float(
+        cfg.get("seasonal_reference_release_sigma_limit", 1.5)
+    )
     seasonal_reference_min_log_deviation = float(cfg.get("seasonal_reference_min_log_deviation", 0.05))
     seasonal_reference_floor_log = float(cfg.get("seasonal_reference_floor_log", 0.01))
     seasonal_reference_freeze_release_samples = int(
@@ -122,6 +125,14 @@ def append_formula_v4_points(
 
     if not np.isfinite(seasonal_reference_floor_log) or seasonal_reference_floor_log <= 0:
         raise ValueError("Formula V4 seasonal_reference_floor_log must be finite and positive.")
+    if (
+        not np.isfinite(seasonal_reference_release_sigma_limit)
+        or seasonal_reference_release_sigma_limit <= 0
+        or seasonal_reference_release_sigma_limit >= seasonal_reference_sigma_limit
+    ):
+        raise ValueError(
+            "Formula V4 Seasonal Reference release threshold must be positive and below the break threshold."
+        )
     if seasonal_reference_freeze_release_samples < 1:
         raise ValueError("Formula V4 seasonal_reference_freeze_release_samples must be positive.")
     if not np.isfinite(alert_s95_margin) or alert_s95_margin < 1.0:
@@ -440,22 +451,27 @@ def append_formula_v4_points(
             seasonal_reference_freeze_active = True
             seasonal_reference_freeze_release_count = 0
             seasonal_reference_freeze_break_streak = previous_break_streak + 1
-        elif previous_freeze_active and has_reference and previous_break_streak <= 1:
-            # An isolated point break is quarantined; the first valid normal
-            # observation proves resolution and resumes causal learning.
-            seasonal_reference_freeze_active = False
-            seasonal_reference_freeze_release_count = 0
-            seasonal_reference_freeze_break_streak = 0
         elif previous_freeze_active and has_reference:
-            seasonal_reference_freeze_release_count = previous_release_count + 1
-            seasonal_reference_freeze_active = (
-                seasonal_reference_freeze_release_count
-                < seasonal_reference_freeze_release_samples
+            release_qualified = bool(
+                np.isfinite(seasonal_reference_score)
+                and abs(seasonal_reference_score) < seasonal_reference_release_sigma_limit
+                and abs(residual) < seasonal_reference_min_log_deviation
             )
-            if not seasonal_reference_freeze_active:
-                seasonal_reference_freeze_release_count = 0
-                seasonal_reference_freeze_break_streak = 0
+            if release_qualified:
+                seasonal_reference_freeze_release_count = previous_release_count + 1
+                seasonal_reference_freeze_active = (
+                    seasonal_reference_freeze_release_count
+                    < seasonal_reference_freeze_release_samples
+                )
+                if not seasonal_reference_freeze_active:
+                    seasonal_reference_freeze_release_count = 0
+                    seasonal_reference_freeze_break_streak = 0
+                else:
+                    seasonal_reference_freeze_break_streak = previous_break_streak
             else:
+                # Don't let a brief sub-threshold dip end a sustained event.
+                seasonal_reference_freeze_active = True
+                seasonal_reference_freeze_release_count = 0
                 seasonal_reference_freeze_break_streak = previous_break_streak
         elif previous_freeze_active:
             seasonal_reference_freeze_active = True
