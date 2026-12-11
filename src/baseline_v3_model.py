@@ -160,6 +160,9 @@ def build_formula_v3_walk_forward(
     alert_critical_score_streak = int(cfg.get("alert_critical_score_streak", 3))
     alert_s95_margin = float(cfg.get("alert_s95_margin", 1.05))
     seasonal_reference_sigma_limit = float(cfg.get("seasonal_reference_sigma_limit", 2.5))
+    seasonal_reference_release_sigma_limit = float(
+        cfg.get("seasonal_reference_release_sigma_limit", 1.5)
+    )
     seasonal_reference_min_log_deviation = float(cfg.get("seasonal_reference_min_log_deviation", 0.05))
     seasonal_reference_floor_log = float(cfg.get("seasonal_reference_floor_log", 0.01))
     seasonal_reference_freeze_release_samples = int(
@@ -216,6 +219,14 @@ def build_formula_v3_walk_forward(
         raise ValueError("Formula V4 alert streaks must be positive.")
     if alert_critical_score <= 1 or seasonal_reference_sigma_limit <= 0:
         raise ValueError("Formula V4 alert score thresholds must be positive and critical score must exceed one.")
+    if (
+        not np.isfinite(seasonal_reference_release_sigma_limit)
+        or seasonal_reference_release_sigma_limit <= 0
+        or seasonal_reference_release_sigma_limit >= seasonal_reference_sigma_limit
+    ):
+        raise ValueError(
+            "Formula V4 Seasonal Reference release threshold must be positive and below the break threshold."
+        )
     if not np.isfinite(alert_s95_margin) or alert_s95_margin < 1.0:
         raise ValueError("Formula V4 alert_s95_margin must be finite and at least 1.0.")
     if seasonal_reference_min_log_deviation < 0:
@@ -436,18 +447,22 @@ def build_formula_v3_walk_forward(
             release_count = 0
             break_streak += 1
         elif freeze_active and qualified_reference[index]:
-            if break_streak <= 1:
-                # One isolated spike is quarantined, then the first valid
-                # normal sample proves that its reference break has resolved.
-                freeze_active = False
-                release_count = 0
-                break_streak = 0
-            else:
+            release_qualified = bool(
+                np.isfinite(seasonal_reference_score[index])
+                and abs(seasonal_reference_score[index]) < seasonal_reference_release_sigma_limit
+                and abs(residual[index]) < seasonal_reference_min_log_deviation
+            )
+            if release_qualified:
                 release_count += 1
                 if release_count >= seasonal_reference_freeze_release_samples:
                     freeze_active = False
                     release_count = 0
                     break_streak = 0
+            else:
+                # Hysteresis: a temporary dip below the break threshold is not
+                # a recovery. Require the score and absolute shift to return
+                # to their normal reference region before releasing Freeze.
+                release_count = 0
         elif not freeze_active:
             break_streak = 0
         seasonal_reference_freeze_active[index] = freeze_active
@@ -1400,7 +1415,7 @@ def build_formula_v3_walk_forward(
     metadata = {
         "algorithm": "causal_weekly_reference_adaptive_level_hierarchical_error_calibration_v4",
         "algorithm_version": 4,
-        "algorithm_revision": "4.3.3",
+        "algorithm_revision": "4.3.4",
         "level_mask_version": 5,
         "artifact_schema_version": 3,
         "expected_output_scale": "raw",
@@ -1415,10 +1430,13 @@ def build_formula_v3_walk_forward(
         "reference_sigma_formula": "active READY or fully validated candidate Core Baseline log-scale spread when present; otherwise 1.4826 * MAD of up to 42 six-week references; descriptive only and not used to size bands",
         "seasonal_reference_score_formula": "abs(actual_log1p - seasonal_base_log1p) / max(reference_sigma_log, seasonal_reference_floor_log); adaptation_scale is deliberately excluded",
         "seasonal_reference_floor_log": seasonal_reference_floor_log,
+        "seasonal_reference_release_sigma_limit": seasonal_reference_release_sigma_limit,
         "seasonal_reference_freeze_policy": (
             "A qualified isolated Seasonal Reference break freezes that point and releases on the first "
             "qualified normal sample; a multi-point break keeps Level and Calibration frozen until "
-            f"{seasonal_reference_freeze_release_samples} consecutive qualified non-break samples."
+            f"{seasonal_reference_freeze_release_samples} consecutive qualified samples with "
+            f"Sref<{seasonal_reference_release_sigma_limit:g} and |residual| below "
+            f"{seasonal_reference_min_log_deviation:g}."
         ),
         "adaptation_scale_formula": "max(1.4826 * rolling median absolute residual after local 1h median trend removal, configured per-series floor)",
         "level_admission_policy": "per-series causal residual admission and configurable 1- or 2-pass Winsorization; optional base-relative and prior-Level sigma gates; current rolling sample count and fresh update required",
