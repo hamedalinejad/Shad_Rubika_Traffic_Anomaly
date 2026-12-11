@@ -122,6 +122,67 @@ type DcnPayload = {
   panels: DcnPanel[];
 };
 
+const SHAD_RUBIKA_LIVE_REFRESH_MS = 120_000;
+const SHAD_RUBIKA_TAIL_OVERLAP_MS = 15 * 60_000;
+const SHAD_RUBIKA_FORMULA_SERIES_IDS = new Set([
+  "SHAD_RUBIKA_TRAFFIC",
+  "SHAD_RUBIKA_SESSIONS",
+]);
+
+type PendingFormulaTimestamps = { current: Record<string, Set<number>> };
+
+function mergeTimestampRows<T extends { timestamp_ms: number }>(
+  current: T[] | undefined,
+  incoming: T[] | undefined,
+): T[] {
+  const byTimestamp = new Map<number, T>();
+  for (const point of current || []) {
+    const timestamp = Number(point.timestamp_ms);
+    if (Number.isSafeInteger(timestamp) && timestamp > 0) byTimestamp.set(timestamp, point);
+  }
+  for (const point of incoming || []) {
+    const timestamp = Number(point.timestamp_ms);
+    if (Number.isSafeInteger(timestamp) && timestamp > 0) byTimestamp.set(timestamp, point);
+  }
+  return [...byTimestamp.values()].sort((left, right) => left.timestamp_ms - right.timestamp_ms);
+}
+
+function queueFormulaTimestamps(
+  target: PendingFormulaTimestamps,
+  incoming: Record<string, number[]>,
+): void {
+  for (const [seriesId, timestamps] of Object.entries(incoming)) {
+    if (!timestamps.length) continue;
+    const pending = target.current[seriesId] || new Set<number>();
+    for (const timestamp of timestamps) {
+      if (Number.isSafeInteger(timestamp) && timestamp > 0) pending.add(timestamp);
+    }
+    if (pending.size) target.current[seriesId] = pending;
+  }
+}
+
+function snapshotFormulaTimestamps(target: PendingFormulaTimestamps): Record<string, number[]> {
+  return Object.fromEntries(
+    Object.entries(target.current)
+      .map(([seriesId, timestamps]) => [seriesId, [...timestamps].sort((left, right) => left - right)] as const)
+      .filter(([, timestamps]) => timestamps.length > 0),
+  );
+}
+
+function clearCompletedFormulaTimestamps(
+  target: PendingFormulaTimestamps,
+  requested: Record<string, number[]>,
+  items: Record<string, any>,
+): void {
+  for (const [seriesId, timestamps] of Object.entries(requested)) {
+    if (String(items?.[seriesId]?.status || "") === "shadow_processing") continue;
+    const pending = target.current[seriesId];
+    if (!pending) continue;
+    for (const timestamp of timestamps) pending.delete(timestamp);
+    if (!pending.size) delete target.current[seriesId];
+  }
+}
+
 const LINE_COLORS = [
   "#2563eb", "#0891b2", "#059669", "#d97706", "#7c3aed", "#db2777",
   "#0f766e", "#ea580c", "#4f46e5", "#65a30d", "#0284c7", "#c026d3",
@@ -437,10 +498,22 @@ function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
   );
 }
 
-type QueryAnalyticsProps = { panels: DcnPanel[]; search: string; historical?: boolean; chartRangeKey?: string };
+type QueryAnalyticsProps = {
+  panels: DcnPanel[];
+  search: string;
+  historical?: boolean;
+  chartRangeKey?: string;
+  refreshIntervalSeconds?: number;
+};
 
 /** One independent live chart per unique collected series; repeated panel references are deduplicated. */
-function QueryAnalytics({ panels, search, historical = false, chartRangeKey = "default" }: QueryAnalyticsProps) {
+function QueryAnalytics({
+  panels,
+  search,
+  historical = false,
+  chartRangeKey = "default",
+  refreshIntervalSeconds = 30,
+}: QueryAnalyticsProps) {
   const uniqueCards = new Map<string, { key: string; panel: DcnPanel; series: DcnSeries; panelTitles: string[] }>();
   for (const panel of panels) {
     panel.series.forEach((series, index) => {
@@ -563,7 +636,11 @@ function QueryAnalytics({ panels, search, historical = false, chartRangeKey = "d
         <div><i className="query-dot query-dot-baseline" /><strong>{activeBaselineCount}</strong><span>Series with active Baseline</span></div>
         <div><i className="query-dot query-dot-ready" /><strong>{formulaV3MatchedCount}</strong><span>Formula V3 fully READY</span></div>
         <div><i className="query-dot query-dot-empty" /><strong>{formulaV3PartialCount}</strong><span>Formula V3 partially READY</span></div>
-        <small>Latest data auto-refreshes every 30 seconds; historical windows stay fixed · Formula V3 evaluates all selected timestamps (up to 10,000 per series)</small>
+        <small>
+          {historical
+            ? "Historical window is fixed · Live tail polling is paused while browsing history"
+            : `Latest source tail refreshes every ${refreshIntervalSeconds} seconds · Formula V4 is updated only for changed source timestamps · Baseline curves are not reloaded during tail polling`}
+        </small>
       </div>
       {queryCards.length ? (
         <div className="query-analytics-grid">
@@ -821,7 +898,10 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
   const requestSequence = useRef(0);
   const refreshInFlight = useRef(false);
   const refreshPending = useRef(false);
+  const liveTailRefreshInFlight = useRef(false);
   const formulaPollInFlight = useRef(false);
+  const pendingFormulaTimestamps = useRef<Record<string, Set<number>>>({});
+  const dataRef = useRef<DcnPayload | null>(null);
   const refreshCallback = useRef<(() => Promise<void>) | null>(null);
   const componentMounted = useRef(true);
   const formulaV4Pending = dashboardType === "shad-rubika" && (data?.panels || []).some(
@@ -836,6 +916,10 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       requestSequence.current += 1;
     };
   }, []);
+
+  useEffect(() => {
+    dataRef.current = data;
+  }, [data]);
 
   useEffect(() => {
     if (dashboardType !== "shad-rubika") {
@@ -858,17 +942,22 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
     return () => { active = false; };
   }, [dashboardType]);
   const refresh = useCallback(async () => {
-    // Coalesce overlapping refreshes, but do not drop a changed historical
-    // window while an expensive Formula V3 calculation is already running.
+    // A manual or range-change refresh takes precedence over the lightweight
+    // tail poll. The tail poll will hand off once its bounded read completes.
+    if (liveTailRefreshInFlight.current) {
+      refreshPending.current = true;
+      return;
+    }
     if (refreshInFlight.current) {
       refreshPending.current = true;
       return;
     }
     refreshInFlight.current = true;
     const requestId = ++requestSequence.current;
+    const isShadRubika = dashboardType === "shad-rubika";
+    if (isShadRubika) pendingFormulaTimestamps.current = {};
     setLoading(true);
     try {
-      const isShadRubika = dashboardType === "shad-rubika";
       const rangeDurationMs = Number(rangeHours) * 60 * 60 * 1000;
       const rangeToMs = rangeEndMs ?? Date.now();
       const rangeFromMs = rangeToMs - rangeDurationMs;
@@ -885,15 +974,17 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       if (requestId !== requestSequence.current) return;
       if (result.status !== "ok") throw new Error(result.error || "Source dashboard data is unavailable.");
 
-      // Publish the Collector snapshot before awaiting the experimental Formula V4
-      // request. The source telemetry chart must never depend on model readiness or
-      // on the duration of the 100-day walk-forward calculation.
-      setData({ ...result, panels: (result.panels || []) as DcnPanel[] } as DcnPayload);
+      // The first source snapshot is published immediately. Baseline and
+      // Formula V4 enrichments remain separate requests and cannot delay the
+      // Observed chart from appearing.
+      const sourceSnapshot = { ...result, panels: (result.panels || []) as DcnPanel[] } as DcnPayload;
+      dataRef.current = sourceSnapshot;
+      setData(sourceSnapshot);
       setLastUpdatedAt(Date.now());
       setError("");
 
       const seriesTimestamps: Record<string, number[]> = {};
-      for (const panel of (result.panels || []) as DcnPanel[]) {
+      for (const panel of sourceSnapshot.panels) {
         for (const series of panel.series || []) {
           const sid = String(series.series_id || "").trim();
           if (!sid || !series.points?.length || seriesTimestamps[sid]) continue;
@@ -904,28 +995,34 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
         }
       }
 
+      const formulaRequestTimestamps = isShadRubika
+        ? Object.fromEntries(Object.entries(seriesTimestamps).filter(([seriesId]) =>
+            SHAD_RUBIKA_FORMULA_SERIES_IDS.has(seriesId),
+          ))
+        : seriesTimestamps;
+
       let baselineItems: Record<string, any> = {};
       let formulaV3Items: Record<string, any> = {};
       if (Object.keys(seriesTimestamps).length) {
-        const shadowEntries = Object.entries(seriesTimestamps).map(([seriesId, timestamps]) => [
-          seriesId,
-          timestamps,
-        ] as const);
+        if (isShadRubika) {
+          queueFormulaTimestamps(pendingFormulaTimestamps, formulaRequestTimestamps);
+        }
+        const formulaEntries = Object.entries(formulaRequestTimestamps);
         const [baselineResult, shadowItems] = await Promise.all([
           fetchBaselineCurves(seriesTimestamps).catch(() => null),
           (async () => {
             const combined: Record<string, any> = {};
-            // The API intentionally limits each request to 250 Series / 50,000
-            // timestamps. Process every dashboard Series in bounded batches,
-            // sequentially, so large dashboards are complete without a burst
-            // of expensive concurrent model rebuilds.
-            for (let start = 0; start < shadowEntries.length; start += 250) {
-              const batch = Object.fromEntries(shadowEntries.slice(start, start + 250));
+            // The initial/range-change build evaluates the selected window once.
+            // Follow-up polling is restricted to pending timestamps, never to
+            // the entire dashboard window after every source-tail update.
+            for (let start = 0; start < formulaEntries.length; start += 250) {
+              const batchEntries = formulaEntries.slice(start, start + 250);
+              const batch = Object.fromEntries(batchEntries);
               try {
-                const result = await fetchFormulaV3ShadowCurves(batch);
-                Object.assign(combined, result?.items || {});
+                const response = await fetchFormulaV3ShadowCurves(batch);
+                Object.assign(combined, response?.items || {});
               } catch (reason) {
-                for (const [seriesId] of shadowEntries.slice(start, start + 250)) {
+                for (const [seriesId] of batchEntries) {
                   combined[seriesId] = {
                     status: "shadow_unavailable",
                     reason: errorMessage(reason),
@@ -939,9 +1036,17 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
         ]);
         baselineItems = baselineResult?.items || {};
         formulaV3Items = shadowItems;
+        if (isShadRubika) {
+          clearCompletedFormulaTimestamps(
+            pendingFormulaTimestamps,
+            formulaRequestTimestamps,
+            formulaV3Items,
+          );
+        }
       }
+
       if (requestId !== requestSequence.current) return;
-      const panelsWithBaselines = (result.panels || []).map((panel: DcnPanel) => ({
+      const panelsWithBaselines = sourceSnapshot.panels.map((panel: DcnPanel) => ({
         ...panel,
         series: (panel.series || []).map((series) => {
           const baseline = series.series_id ? baselineItems[series.series_id] : null;
@@ -969,7 +1074,9 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
           };
         }),
       }));
-      setData({ ...result, panels: panelsWithBaselines } as DcnPayload);
+      const enrichedSnapshot = { ...sourceSnapshot, panels: panelsWithBaselines };
+      dataRef.current = enrichedSnapshot;
+      setData(enrichedSnapshot);
       setLastUpdatedAt(Date.now());
       setError("");
     } catch (reason) {
@@ -986,26 +1093,148 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
     }
   }, [limit, dashboardType, rangeHours, rangeEndMs]);
 
+  const refreshLiveTail = useCallback(async () => {
+    if (dashboardType !== "shad-rubika" || rangeEndMs !== null) return;
+    if (refreshInFlight.current || liveTailRefreshInFlight.current) return;
+
+    const initial = dataRef.current;
+    if (!initial?.panels?.length) return;
+    liveTailRefreshInFlight.current = true;
+    const nowMs = Date.now();
+    const rangeFromMs = nowMs - Number(rangeHours) * 60 * 60 * 1000;
+
+    try {
+      // Use the slower of the two primary graph tails as the catch-up anchor.
+      // The overlap mirrors Collector V4's 900-second incremental overlap so
+      // delayed and corrected source rows are reconciled without rereading the
+      // full six-hour window.
+      const primaryLatest: number[] = [];
+      for (const panel of initial.panels) {
+        for (const series of panel.series || []) {
+          if (!SHAD_RUBIKA_FORMULA_SERIES_IDS.has(String(series.series_id || ""))) continue;
+          const latest = (series.points || []).reduce(
+            (maximum, point) => Math.max(maximum, Number(point.timestamp_ms) || 0),
+            0,
+          );
+          if (latest > 0) primaryLatest.push(latest);
+        }
+      }
+      const tailAnchor = primaryLatest.length ? Math.min(...primaryLatest) : nowMs;
+      const tailFromMs = Math.max(rangeFromMs, tailAnchor - SHAD_RUBIKA_TAIL_OVERLAP_MS);
+      const tailResult = await fetchSourceDashboard(
+        "shad-rubika",
+        Number(limit),
+        tailFromMs,
+        nowMs,
+      );
+      if (tailResult.status !== "ok") {
+        throw new Error(tailResult.error || "Shad/Rubika source tail is unavailable.");
+      }
+
+      const latestData = dataRef.current || initial;
+      const tailSeriesById = new Map<string, DcnSeries>();
+      for (const panel of (tailResult.panels || []) as DcnPanel[]) {
+        for (const series of panel.series || []) {
+          const seriesId = String(series.series_id || "").trim();
+          if (seriesId && !tailSeriesById.has(seriesId)) tailSeriesById.set(seriesId, series);
+        }
+      }
+
+      const formulaUpdates: Record<string, number[]> = {};
+      for (const [seriesId, incoming] of tailSeriesById.entries()) {
+        if (!SHAD_RUBIKA_FORMULA_SERIES_IDS.has(seriesId)) continue;
+        const currentSeries = latestData.panels
+          .flatMap((panel) => panel.series || [])
+          .find((series) => series.series_id === seriesId);
+        if (!currentSeries) continue;
+        const existingByTimestamp = new Map(
+          (currentSeries.points || []).map((point) => [point.timestamp_ms, point]),
+        );
+        const changedTimestamps = (incoming.points || [])
+          .filter((point) => {
+            const timestamp = Number(point.timestamp_ms);
+            if (!Number.isSafeInteger(timestamp) || timestamp <= 0) return false;
+            const previous = existingByTimestamp.get(timestamp);
+            return !previous || Number(previous.value) !== Number(point.value);
+          })
+          .map((point) => Number(point.timestamp_ms));
+        if (changedTimestamps.length) formulaUpdates[seriesId] = changedTimestamps;
+      }
+
+      const updatedPayload: DcnPayload = {
+        ...latestData,
+        panels: latestData.panels.map((panel) => ({
+          ...panel,
+          series: (panel.series || []).map((series) => {
+            const seriesId = String(series.series_id || "").trim();
+            const incoming = seriesId ? tailSeriesById.get(seriesId) : undefined;
+            if (!incoming) return series;
+            const incomingPoints = incoming.points || [];
+            const sourceFailed = [
+              "source_unavailable",
+              "bus_unavailable",
+              "invalid_registry",
+              "invalid_bus_schema",
+              "table_missing",
+            ].includes(String(incoming.status || ""));
+            const changedFormulaTail = Boolean(formulaUpdates[seriesId]?.length);
+            return {
+              ...series,
+              points: mergeTimestampRows(series.points || [], incomingPoints)
+                .filter((point) => point.timestamp_ms >= rangeFromMs && point.timestamp_ms <= nowMs),
+              status: sourceFailed
+                ? incoming.status
+                : incomingPoints.length
+                  ? "ready"
+                  : series.status,
+              reason: sourceFailed
+                ? incoming.reason || "Collector source tail could not be read."
+                : incomingPoints.length
+                  ? null
+                  : series.reason,
+              source: incoming.source || series.source,
+              source_audit: incoming.source_audit || series.source_audit,
+              semantic: incoming.semantic || series.semantic,
+              unit: incoming.unit || series.unit,
+              formula_v3_status: changedFormulaTail ? "shadow_processing" : series.formula_v3_status,
+              formula_v3_reason: changedFormulaTail
+                ? "New Collector V4 observations are queued for incremental Formula V4 evaluation."
+                : series.formula_v3_reason,
+            };
+          }),
+        })),
+      };
+
+      if (Object.keys(formulaUpdates).length) {
+        queueFormulaTimestamps(pendingFormulaTimestamps, formulaUpdates);
+      }
+      dataRef.current = updatedPayload;
+      setData(updatedPayload);
+      setLastUpdatedAt(nowMs);
+      setError("");
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      liveTailRefreshInFlight.current = false;
+      if (refreshPending.current) {
+        refreshPending.current = false;
+        if (componentMounted.current && refreshCallback.current) {
+          void refreshCallback.current();
+        }
+      }
+    }
+  }, [dashboardType, limit, rangeHours, rangeEndMs]);  }, [limit, dashboardType, rangeHours, rangeEndMs]);
+
   useEffect(() => {
     refreshCallback.current = refresh;
   }, [refresh]);
 
   const pollFormulaV4 = useCallback(async () => {
-    if (dashboardType !== "shad-rubika" || !data?.panels?.length) return;
-    if (refreshInFlight.current || formulaPollInFlight.current) return;
+    if (dashboardType !== "shad-rubika") return;
+    if (refreshInFlight.current || liveTailRefreshInFlight.current || formulaPollInFlight.current) return;
 
-    const seriesTimestamps: Record<string, number[]> = {};
-    for (const panel of data.panels as DcnPanel[]) {
-      for (const series of panel.series || []) {
-        const seriesId = String(series.series_id || "").trim();
-        if (!seriesId || !series.points?.length || seriesTimestamps[seriesId]) continue;
-        seriesTimestamps[seriesId] = [...new Set(series.points
-          .map((point) => Number(point.timestamp_ms))
-          .filter((timestamp) => Number.isSafeInteger(timestamp) && timestamp > 0))]
-          .sort((a, b) => a - b);
-      }
-    }
-    const entries = Object.entries(seriesTimestamps);
+    const requestedTimestamps = snapshotFormulaTimestamps(pendingFormulaTimestamps);
+    const entries = Object.entries(requestedTimestamps);
     if (!entries.length) return;
 
     formulaPollInFlight.current = true;
@@ -1014,74 +1243,88 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       for (let start = 0; start < entries.length; start += 250) {
         const batchEntries = entries.slice(start, start + 250);
         const batch = Object.fromEntries(batchEntries);
-        try {
-          const result = await fetchFormulaV3ShadowCurves(batch);
-          Object.assign(combined, result?.items || {});
-        } catch (reason) {
-          for (const [seriesId] of batchEntries) {
-            combined[seriesId] = {
-              status: "shadow_unavailable",
-              reason: errorMessage(reason),
-              points: [],
-            };
-          }
-        }
+        const result = await fetchFormulaV3ShadowCurves(batch);
+        Object.assign(combined, result?.items || {});
       }
       if (!componentMounted.current) return;
-      setData((current) => {
-        if (!current) return current;
-        return {
+
+      // Clear only timestamps reported by a completed/non-processing response.
+      // Any newer timestamps queued while this request was in flight remain
+      // pending and will be submitted by the next status poll.
+      clearCompletedFormulaTimestamps(
+        pendingFormulaTimestamps,
+        requestedTimestamps,
+        combined,
+      );
+
+      const current = dataRef.current;
+      if (current) {
+        const updated: DcnPayload = {
           ...current,
-          panels: current.panels.map((panel: DcnPanel) => ({
+          panels: current.panels.map((panel) => ({
             ...panel,
             series: (panel.series || []).map((series) => {
-              const formulaV4 = series.series_id
-                ? combined[series.series_id]
-                : null;
+              const formulaV4 = series.series_id ? combined[series.series_id] : null;
               if (!formulaV4) return series;
               return {
                 ...series,
-                formula_v3_points: formulaV4.points || [],
-                formula_v3_historical_points: formulaV4.historical_artifact_points || [],
-                formula_v3_historical_source: formulaV4.historical_artifact_source || null,
-                formula_v3_historical_run_id: formulaV4.historical_artifact_id || null,
-                formula_v3_historical_build_metrics: formulaV4.historical_build_metrics || null,
-                formula_v3_frozen_points: formulaV4.frozen_reference_points || [],
-                formula_v3_frozen_meta: formulaV4.frozen_reference_meta || null,
+                formula_v3_points: mergeTimestampRows(
+                  series.formula_v3_points || [],
+                  formulaV4.points || [],
+                ),
+                formula_v3_historical_points: mergeTimestampRows(
+                  series.formula_v3_historical_points || [],
+                  formulaV4.historical_artifact_points || [],
+                ),
+                formula_v3_historical_source: formulaV4.historical_artifact_source ?? series.formula_v3_historical_source ?? null,
+                formula_v3_historical_run_id: formulaV4.historical_artifact_id ?? series.formula_v3_historical_run_id ?? null,
+                formula_v3_historical_build_metrics: formulaV4.historical_build_metrics ?? series.formula_v3_historical_build_metrics ?? null,
+                formula_v3_frozen_points: mergeTimestampRows(
+                  series.formula_v3_frozen_points || [],
+                  formulaV4.frozen_reference_points || [],
+                ),
+                formula_v3_frozen_meta: formulaV4.frozen_reference_meta ?? series.formula_v3_frozen_meta ?? null,
                 formula_v3_status: formulaV4.status || "shadow_unavailable",
-                formula_v3_source: formulaV4.source || null,
-                formula_v3_reason: formulaV4.reason || null,
-                formula_v3_run_id: formulaV4.baseline_id || null,
-                formula_v3_meta: formulaV4.formula_v3 || null,
-                formula_v3_live_meta: formulaV4.live_formula_v3 || formulaV4.formula_v3 || null,
-                formula_v3_build_metrics: formulaV4.build_metrics || null,
+                formula_v3_source: formulaV4.source ?? series.formula_v3_source ?? null,
+                formula_v3_reason: formulaV4.reason ?? null,
+                formula_v3_run_id: formulaV4.baseline_id ?? series.formula_v3_run_id ?? null,
+                formula_v3_meta: formulaV4.formula_v3 ?? series.formula_v3_meta ?? null,
+                formula_v3_live_meta: formulaV4.live_formula_v3 || formulaV4.formula_v3 || series.formula_v3_live_meta || null,
+                formula_v3_build_metrics: formulaV4.build_metrics ?? series.formula_v3_build_metrics ?? null,
               };
             }),
           })),
         };
-      });
+        dataRef.current = updated;
+        setData(updated);
+      }
     } catch (reason) {
       if (componentMounted.current) setError(errorMessage(reason));
     } finally {
       formulaPollInFlight.current = false;
     }
-  }, [dashboardType, data?.panels]);
+  }, [dashboardType]);  }, [dashboardType, data?.panels]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
   useEffect(() => {
-    // Source telemetry and active Core Baseline are refreshed independently
-    // of the Formula V4 background worker. Never turn a model poll into a full
-    // dashboard reload.
-    const timer = dashboardType === "shad-rubika" && rangeEndMs !== null
-      ? null
-      : window.setInterval(() => void refresh(), 30000);
-    return () => {
-      if (timer !== null) window.clearInterval(timer);
-    };
-  }, [refresh, dashboardType, rangeEndMs]);
+    // Shad/Rubika follows the Collector V4 two-minute cadence. Only a bounded
+    // source tail is fetched; Core Baseline curves and historical Formula V4
+    // windows are not requested again during automatic live updates.
+    if (dashboardType === "shad-rubika") {
+      if (rangeEndMs !== null) return;
+      const timer = window.setInterval(
+        () => void refreshLiveTail(),
+        SHAD_RUBIKA_LIVE_REFRESH_MS,
+      );
+      return () => window.clearInterval(timer);
+    }
+
+    const timer = window.setInterval(() => void refresh(), 30000);
+    return () => window.clearInterval(timer);
+  }, [refresh, refreshLiveTail, dashboardType, rangeEndMs]);
 
   useEffect(() => {
     if (!formulaV4Pending || dashboardType !== "shad-rubika") return;
@@ -1203,7 +1446,13 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       ) : (
         <div className="dcn-empty-chart">The source dashboard contains no panels to display.</div>
       )}
-      <QueryAnalytics panels={filteredPanels} search={search} historical={dashboardType === "shad-rubika" && rangeEndMs !== null} chartRangeKey={dashboardType === "shad-rubika" ? rangeHours + ":" + (rangeEndMs ?? "latest") : "live"} />
+      <QueryAnalytics
+        panels={filteredPanels}
+        search={search}
+        historical={dashboardType === "shad-rubika" && rangeEndMs !== null}
+        chartRangeKey={dashboardType === "shad-rubika" ? rangeHours + ":" + (rangeEndMs ?? "latest") : "live"}
+        refreshIntervalSeconds={dashboardType === "shad-rubika" ? SHAD_RUBIKA_LIVE_REFRESH_MS / 1000 : 30}
+      />
     </div>
   );
 }
