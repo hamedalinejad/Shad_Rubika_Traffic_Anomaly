@@ -1474,7 +1474,7 @@ def build_live_formula_v3_shadow(
             # Six weeks of references + 56 days of seasonal calibration + Level lookback
             # require just under 98 days. Read a 100-day causal context from
             # Collector V4 SQLite; never fall back to the legacy Bus or old CSV.
-            lower_ms = min(timestamps) - _HISTORY_MS
+            lower_ms = upper_ms - _HISTORY_MS
             frozen_points: list[dict[str, Any]] = []
             frozen_meta: dict[str, Any] = {
                 "mode": "frozen_historical_v4_test_only",
