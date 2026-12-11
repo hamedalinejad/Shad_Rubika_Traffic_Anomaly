@@ -98,6 +98,8 @@ def build_formula_v3_walk_forward(
         "level_window_hours",
         "level_exclusion_hours",
         "minimum_level_samples",
+        "level_admission_sigma_limit",
+        "level_admission_sigma_floor_log",
         "selection_status",
         "selected_at_utc",
         "validation_score",
@@ -110,7 +112,10 @@ def build_formula_v3_walk_forward(
         )
     cfg.update({
         key: value for key, value in selected_profile.items()
-        if key in {"level_window_hours", "level_exclusion_hours", "minimum_level_samples"}
+        if key in {
+            "level_window_hours", "level_exclusion_hours", "minimum_level_samples",
+            "level_admission_sigma_limit", "level_admission_sigma_floor_log",
+        }
     })
     level_profile_source = str(selected_profile.get("selection_status") or "global_default")
     weeks = int(cfg.get("history_weeks", 6))
@@ -127,6 +132,14 @@ def build_formula_v3_walk_forward(
     winsor_clip_scale = float(cfg.get("winsor_clip_scale", 4.0))
     max_level_abs_log = float(cfg.get("max_level_abs_log", 0.80))
     max_level_step_log_per_sample = float(cfg.get("max_level_step_log_per_sample", 0.003))
+    raw_level_admission_sigma_limit = cfg.get("level_admission_sigma_limit")
+    level_admission_sigma_limit = (
+        None if raw_level_admission_sigma_limit in (None, "")
+        else float(raw_level_admission_sigma_limit)
+    )
+    level_admission_sigma_floor_log = float(
+        cfg.get("level_admission_sigma_floor_log", 0.07)
+    )
     calibration_primary_days = float(cfg.get("calibration_primary_days", 56))
     calibration_fallback_days = float(cfg.get("calibration_fallback_days", 14))
     calibration_min_primary_samples = int(cfg.get("calibration_min_primary_samples", 4))
@@ -162,6 +175,15 @@ def build_formula_v3_walk_forward(
         raise ValueError("Formula V4 max_level_abs_log must be finite and positive.")
     if not np.isfinite(max_level_step_log_per_sample) or max_level_step_log_per_sample <= 0:
         raise ValueError("Formula V4 max_level_step_log_per_sample must be finite and positive.")
+    if level_admission_sigma_limit is not None and (
+        not np.isfinite(level_admission_sigma_limit) or level_admission_sigma_limit <= 0
+    ):
+        raise ValueError("Formula V4 level_admission_sigma_limit must be finite and positive.")
+    if (
+        not np.isfinite(level_admission_sigma_floor_log)
+        or level_admission_sigma_floor_log <= 0
+    ):
+        raise ValueError("Formula V4 level_admission_sigma_floor_log must be finite and positive.")
     if calibration_primary_days < 28 or calibration_fallback_days <= 0:
         raise ValueError("Formula V4 calibration requires at least 28 primary days and a positive fallback window.")
     if min(calibration_min_primary_samples, calibration_min_secondary_samples,
@@ -355,12 +377,23 @@ def build_formula_v3_walk_forward(
     utc_index = pd.to_datetime(timestamps, unit="ms", utc=True)
 
     # Reference Sigma is descriptive uncertainty of the six-week reference.
-    # It does not admit Level samples and does not set prediction band widths.
+    # It never sizes prediction bands. A per-series compatibility guard may
+    # use max(ReferenceSigma, 0.07) only to decide which residuals can train Level.
     reference_sigma = sigma.copy()
+    level_admission_sigma = (
+        np.maximum(reference_sigma, level_admission_sigma_floor_log)
+        if level_admission_sigma_limit is not None else None
+    )
+    level_admission_mask = valid_residual & qualified_reference
+    if level_admission_sigma_limit is not None:
+        level_admission_mask &= (
+            np.isfinite(level_admission_sigma)
+            & (np.abs(residual) < level_admission_sigma_limit * level_admission_sigma)
+        )
     shifted_index = utc_index + pd.Timedelta(hours=level_exclusion_hours)
     query_index = shifted_index.union(utc_index).sort_values()
     residual_source = pd.Series(
-        np.where(valid_residual & qualified_reference, residual, np.nan),
+        np.where(level_admission_mask, residual, np.nan),
         index=shifted_index,
     ).reindex(query_index)
 
@@ -387,17 +420,24 @@ def build_formula_v3_walk_forward(
         adaptation_scale_floor,
     )
 
-    # First admission stage: winsorize causal residuals around the prior Level.
-    # No hard rejection is made against ReferenceSigma.
+    # V4's default path uses causal Winsorization without a hard ReferenceSigma
+    # rejection. Sessions opts into the V3.1-compatible two-stage 3-sigma gate:
+    # first against Seasonal Base, then against the prior Level.
     prior_level = _rolling_median(
         residual_source, f"{level_window_hours:g}h"
     )
+    centered_level_admission_mask = level_admission_mask & np.isfinite(prior_level)
+    if level_admission_sigma_limit is not None:
+        centered_level_admission_mask &= (
+            np.abs(residual - prior_level)
+            < level_admission_sigma_limit * level_admission_sigma
+        )
     winsor_radius = np.maximum(
         adaptation_scale_floor,
         winsor_clip_scale * adaptation_scale,
     )
     first_winsorized = np.where(
-        valid_residual & qualified_reference & np.isfinite(prior_level),
+        centered_level_admission_mask,
         np.clip(residual, prior_level - winsor_radius, prior_level + winsor_radius),
         np.nan,
     )
@@ -410,7 +450,7 @@ def build_formula_v3_walk_forward(
 
     # Second admission stage: winsorize around the newly available causal center.
     second_winsorized = np.where(
-        valid_residual & qualified_reference & np.isfinite(preliminary_level),
+        centered_level_admission_mask & np.isfinite(preliminary_level),
         np.clip(
             residual,
             preliminary_level - winsor_radius,
@@ -1166,7 +1206,11 @@ def build_formula_v3_walk_forward(
         "rows_calibration_warmup": int((status == "CALIBRATION_WARMUP").sum()),
         "rows_insufficient_reference": int((status == "INSUFFICIENT_REFERENCE").sum()),
         "rows_insufficient_level": int((status == "INSUFFICIENT_LEVEL").sum()),
-        "level_candidates": int((valid_residual & qualified_reference).sum()),
+        "level_candidates": int(level_admission_mask.sum()),
+        "level_admission_rejected": int(
+            np.count_nonzero(valid_residual & qualified_reference)
+            - np.count_nonzero(level_admission_mask)
+        ),
         "level_winsorized": int(np.isfinite(clean_residual).sum()),
         "level_samples_clipped": int(np.count_nonzero(
             np.isfinite(clean_residual) & (
@@ -1199,6 +1243,11 @@ def build_formula_v3_walk_forward(
             "max_absolute_log_correction": max_level_abs_log,
             "historical_p99_window_days": 84,
             "max_step_log_per_sample": max_level_step_log_per_sample,
+            "admission_sigma_limit": level_admission_sigma_limit,
+            "admission_sigma_floor_log": (
+                level_admission_sigma_floor_log
+                if level_admission_sigma_limit is not None else None
+            ),
         },
         "level_sample_count_median": float(np.median(level_count[level_count > 0])) if np.any(level_count > 0) else 0.0,
         "level_sample_count_current_median": float(np.median(level_count)),
