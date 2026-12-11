@@ -437,15 +437,12 @@ def build_formula_v3_walk_forward(
     # freeze, preventing a one-sample dip from re-admitting a persistent shift.
     seasonal_reference_freeze_active = np.zeros(n, dtype=bool)
     seasonal_reference_freeze_release_count = np.zeros(n, dtype=np.int16)
-    seasonal_reference_freeze_break_streak = np.zeros(n, dtype=np.int16)
     freeze_active = False
     release_count = 0
-    break_streak = 0
     for index in range(n):
         if seasonal_reference_break[index]:
             freeze_active = True
             release_count = 0
-            break_streak += 1
         elif freeze_active and qualified_reference[index]:
             release_qualified = bool(
                 np.isfinite(seasonal_reference_score[index])
@@ -457,17 +454,13 @@ def build_formula_v3_walk_forward(
                 if release_count >= seasonal_reference_freeze_release_samples:
                     freeze_active = False
                     release_count = 0
-                    break_streak = 0
             else:
                 # Hysteresis: a temporary dip below the break threshold is not
                 # a recovery. Require the score and absolute shift to return
                 # to their normal reference region before releasing Freeze.
                 release_count = 0
-        elif not freeze_active:
-            break_streak = 0
         seasonal_reference_freeze_active[index] = freeze_active
         seasonal_reference_freeze_release_count[index] = release_count
-        seasonal_reference_freeze_break_streak[index] = break_streak
 
     level_admission_sigma = (
         np.maximum(reference_sigma, level_admission_sigma_floor_log)
@@ -1239,7 +1232,6 @@ def build_formula_v3_walk_forward(
         "seasonal_reference_break": seasonal_reference_break,
         "seasonal_reference_freeze_active": seasonal_reference_freeze_active,
         "seasonal_reference_freeze_release_count": seasonal_reference_freeze_release_count,
-        "seasonal_reference_freeze_break_streak": seasonal_reference_freeze_break_streak,
         "calibration_q025": calibrated_quantiles["q025"],
         "calibration_q10": calibrated_quantiles["q10"],
         "calibration_q25": calibrated_quantiles["q25"],
@@ -1415,7 +1407,7 @@ def build_formula_v3_walk_forward(
     metadata = {
         "algorithm": "causal_weekly_reference_adaptive_level_hierarchical_error_calibration_v4",
         "algorithm_version": 4,
-        "algorithm_revision": "4.3.4",
+        "algorithm_revision": "4.3.5",
         "level_mask_version": 5,
         "artifact_schema_version": 3,
         "expected_output_scale": "raw",
@@ -1432,9 +1424,8 @@ def build_formula_v3_walk_forward(
         "seasonal_reference_floor_log": seasonal_reference_floor_log,
         "seasonal_reference_release_sigma_limit": seasonal_reference_release_sigma_limit,
         "seasonal_reference_freeze_policy": (
-            "A qualified isolated Seasonal Reference break freezes that point and releases on the first "
-            "qualified normal sample; a multi-point break keeps Level and Calibration frozen until "
-            f"{seasonal_reference_freeze_release_samples} consecutive qualified samples with "
+            "A qualified Seasonal Reference break freezes Level and Calibration learning; Freeze releases "
+            f"only after {seasonal_reference_freeze_release_samples} consecutive qualified samples with "
             f"Sref<{seasonal_reference_release_sigma_limit:g} and |residual| below "
             f"{seasonal_reference_min_log_deviation:g}."
         ),
