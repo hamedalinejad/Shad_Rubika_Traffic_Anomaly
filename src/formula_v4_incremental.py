@@ -434,7 +434,7 @@ def append_formula_v4_points(
         if seasonal_reference_break:
             seasonal_reference_freeze_active = True
             seasonal_reference_freeze_release_count = 0
-        elif previous_freeze_active:
+        elif previous_freeze_active and has_reference:
             seasonal_reference_freeze_release_count = previous_release_count + 1
             seasonal_reference_freeze_active = (
                 seasonal_reference_freeze_release_count
@@ -442,6 +442,9 @@ def append_formula_v4_points(
             )
             if not seasonal_reference_freeze_active:
                 seasonal_reference_freeze_release_count = 0
+        elif previous_freeze_active:
+            seasonal_reference_freeze_active = True
+            seasonal_reference_freeze_release_count = previous_release_count
         else:
             seasonal_reference_freeze_active = False
             seasonal_reference_freeze_release_count = 0
