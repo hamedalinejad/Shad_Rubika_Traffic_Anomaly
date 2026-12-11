@@ -731,7 +731,7 @@ def _checkpoint_prefix_is_unchanged(
     old_last = int(old["timestamp_ms"].iloc[-1])
     # Only a forward append can advance this checkpoint. Historical reads or
     # a source window that no longer covers the checkpoint tail are rebuilt.
-    if current_first > old_last or current_last <= old_last:
+    if current_first > old_last or current_last < old_last:
         return False, pd.DataFrame(), 0
 
     # The checkpoint deliberately retains 100 days, while the dashboard asks
