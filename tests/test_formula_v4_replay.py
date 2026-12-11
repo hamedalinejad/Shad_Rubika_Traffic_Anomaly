@@ -199,6 +199,27 @@ class FormulaV4ReplayTests(unittest.TestCase):
         sparse = replay.calculate_metrics(frame.iloc[:20].copy())
         self.assertEqual(sparse["coverage_95_2h_windows"], 0)
 
+    def test_profile_config_preserves_sessions_v31_admission_guard(self):
+        base = {
+            "level_profiles": {
+                "SHAD_RUBIKA_SESSIONS": {
+                    "level_admission_sigma_limit": 3.0,
+                    "level_admission_sigma_floor_log": 0.07,
+                    "selection_status": "v3_1_compatibility_guard_pending_replay",
+                }
+            }
+        }
+        sessions = replay.profile_config(
+            base, "SHAD_RUBIKA_SESSIONS", 6.0, 0.5, 90
+        )["level_profiles"]["SHAD_RUBIKA_SESSIONS"]
+        traffic = replay.profile_config(
+            base, "SHAD_RUBIKA_TRAFFIC", 1.0, 0.25, 20
+        )["level_profiles"]["SHAD_RUBIKA_TRAFFIC"]
+        self.assertEqual(sessions["level_admission_sigma_limit"], 3.0)
+        self.assertEqual(sessions["level_admission_sigma_floor_log"], 0.07)
+        self.assertNotIn("level_admission_sigma_limit", traffic)
+        self.assertNotIn("level_admission_sigma_floor_log", traffic)
+
     def test_profile_apply_requires_both_series_and_passing_baselines(self):
         def ready_result(baseline_status="candidate_not_activated", coverage=0.91):
             return {
