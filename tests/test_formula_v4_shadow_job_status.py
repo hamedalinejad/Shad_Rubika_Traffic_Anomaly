@@ -2,9 +2,14 @@
 from __future__ import annotations
 
 import hashlib
+import sys
 import unittest
 from concurrent.futures import Future
+from pathlib import Path
 from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "web-dashboard"))
 
 from dashboard_api import baseline_builder
 
