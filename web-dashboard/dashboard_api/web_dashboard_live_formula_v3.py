@@ -768,8 +768,12 @@ def _checkpoint_prefix_is_unchanged(
     new_rows = current_frame.loc[
         pd.to_numeric(current_frame["baseline_slot_timestamp_ms"], errors="coerce") > old_last
     ].copy()
+    # A Collector revision can change because an excluded/stale/conflict row
+    # was inserted or repaired without changing the canonical model input.
+    # Once every retained canonical checkpoint row is proven identical and no
+    # late rows exist, an empty append is still a valid checkpoint reuse.
     if new_rows.empty:
-        return False, pd.DataFrame(), 0
+        return True, pd.DataFrame(), 0
     return True, new_rows.reset_index(drop=True), len(new_rows)
 
 
