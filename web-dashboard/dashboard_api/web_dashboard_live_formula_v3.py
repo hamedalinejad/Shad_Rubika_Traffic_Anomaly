@@ -802,6 +802,13 @@ def _write_checkpoint(
     ):
         raise ValueError("Refusing to persist an invalid Formula V4 checkpoint.")
 
+    # Persist the exact signatures next to the state they identify. Baseline
+    # preparation can verify that the durable Checkpoint and display cache
+    # belong to the current algorithm, config, and source revision.
+    diagnostics["checkpoint_config_signature"] = config_signature
+    diagnostics["checkpoint_source_revision"] = source_revision
+    diagnostics["checkpoint_model_revision"] = _CACHE_MODEL_REVISION
+    diagnostics["checkpoint_schema_version"] = _CHECKPOINT_SCHEMA_VERSION
     diagnostics_payload = json.dumps(
         diagnostics, ensure_ascii=False, separators=(",", ":"), default=str
     )
@@ -1513,7 +1520,11 @@ def _write_cached(
     diagnostics: dict[str, Any] | None = None,
 ) -> None:
     payload = json.dumps(points[-_CACHE_TAIL_ROWS:], ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-    diagnostics_payload = json.dumps(diagnostics or {}, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    cache_diagnostics = diagnostics if diagnostics is not None else {}
+    cache_diagnostics["live_cache_fingerprint"] = fingerprint
+    diagnostics_payload = json.dumps(
+        cache_diagnostics, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+    )
     now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     with _cache_connection(cache_path) as conn:
         conn.execute(
