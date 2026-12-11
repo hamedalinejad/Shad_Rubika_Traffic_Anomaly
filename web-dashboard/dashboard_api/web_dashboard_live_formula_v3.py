@@ -726,21 +726,28 @@ def _checkpoint_prefix_is_unchanged(
 
     current_first = int(current["timestamp_ms"].iloc[0])
     current_last = int(current["timestamp_ms"].iloc[-1])
+    old_first = int(old["timestamp_ms"].iloc[0])
     old_last = int(old["timestamp_ms"].iloc[-1])
-    if current_first > old_last:
+    # Only a forward append can advance this checkpoint. Historical reads or
+    # a source window that no longer covers the checkpoint tail are rebuilt.
+    if current_first > old_last or current_last <= old_last:
         return False, pd.DataFrame(), 0
 
-    old_overlap = old.loc[
-        (old["timestamp_ms"] >= current_first)
-        & (old["timestamp_ms"] <= current_last)
+    # The checkpoint deliberately retains 100 days, while the dashboard asks
+    # for 100 days before the oldest displayed sample. Ignore current rows that
+    # precede the checkpoint retention edge; they are not model state inputs.
+    comparable_current = current.loc[
+        (current["timestamp_ms"] >= old_first)
+        & (current["timestamp_ms"] <= old_last)
     ]
     current_map = {
         int(ts): float(value)
-        for ts, value in zip(current["timestamp_ms"], current["value_raw"])
+        for ts, value in zip(comparable_current["timestamp_ms"], comparable_current["value_raw"])
     }
     old_map = {
         int(ts): float(value)
-        for ts, value in zip(old_overlap["timestamp_ms"], old_overlap["value_raw"])
+        for ts, value in zip(old["timestamp_ms"], old["value_raw"])
+        if int(ts) <= current_last
     }
     for timestamp, old_value in old_map.items():
         new_value = current_map.get(timestamp)
@@ -749,9 +756,9 @@ def _checkpoint_prefix_is_unchanged(
         ):
             return False, pd.DataFrame(), 0
 
-    old_timestamps = set(int(value) for value in old["timestamp_ms"])
+    old_timestamps = set(old_map)
     late_rows = [
-        int(ts) for ts in current["timestamp_ms"]
+        int(ts) for ts in comparable_current["timestamp_ms"]
         if int(ts) <= old_last and int(ts) not in old_timestamps
     ]
     if late_rows:
@@ -760,6 +767,8 @@ def _checkpoint_prefix_is_unchanged(
     new_rows = current_frame.loc[
         pd.to_numeric(current_frame["baseline_slot_timestamp_ms"], errors="coerce") > old_last
     ].copy()
+    if new_rows.empty:
+        return False, pd.DataFrame(), 0
     return True, new_rows.reset_index(drop=True), len(new_rows)
 
 
@@ -1810,6 +1819,12 @@ def build_live_formula_v3_shadow(
                 })
                 diagnostics.update({
                     "cache_hit": False,
+                    "checkpoint_hit": False,
+                    "calculation_mode": "full_rebuild",
+                    "checkpoint_rebuild_reason": (
+                        "no_compatible_checkpoint" if checkpoint_result is None
+                        else "source_history_changed_or_non_append"
+                    ),
                     "history_context_days": int(round(_HISTORY_MS / _DAY_MS)),
                     "history_context_start_ms": lower_ms,
                     "history_context_end_ms": upper_ms,
@@ -1832,11 +1847,15 @@ def build_live_formula_v3_shadow(
                     if pd.notna(timestamp) and pd.notna(value)
                     and math.isfinite(float(timestamp)) and math.isfinite(float(value))
                 }
+                model["benchmark_last_week"] = [
+                    raw_value_by_slot.get(int(slot_timestamp) - _WEEK_MS)
+                    for slot_timestamp in model["timestamp_ms"]
+                ]
                 by_timestamp: dict[int, dict[str, Any]] = {}
                 for _, row in model.iterrows():
                     slot_timestamp = int(row["timestamp_ms"])
                     point = _safe_point(row)
-                    point["benchmark_last_week"] = raw_value_by_slot.get(slot_timestamp - _WEEK_MS)
+                    point["benchmark_last_week"] = row.get("benchmark_last_week")
                     by_timestamp[slot_timestamp] = point
                 # The UI's timestamps are the source timestamps. Match them to
                 # their canonical two-minute slot, preserving exact source time
@@ -1870,10 +1889,18 @@ def build_live_formula_v3_shadow(
                     int(diagnostics.get("latest_input_timestamp_ms") or 0),
                 )
                 if points:
-                    # Persist the most recent derived tail, not the full raw
-                    # history. Collector V4 Hot/Cold SQLite remains authoritative.
-                    tail = list(by_timestamp.values())[-_CACHE_TAIL_ROWS:]
-                    _write_cached(cache_path, series_id, fingerprint, tail, diagnostics)
+                    # The checkpoint includes the causal intermediate state
+                    # required to advance the next point after a process restart.
+                    # It is independent of the display cache tail.
+                    checkpoint_revision = revision_token or bus_fingerprint
+                    _write_checkpoint(
+                        cache_path, series_id, config_signature,
+                        checkpoint_revision, model, diagnostics,
+                    )
+                    _write_cached(
+                        cache_path, series_id, fingerprint,
+                        _checkpoint_cache_tail(model), diagnostics,
+                    )
                 readiness_status = _shadow_readiness_status(
                     ready_count, matched_count, requested_count
                 )
