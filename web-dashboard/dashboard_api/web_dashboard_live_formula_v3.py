@@ -34,9 +34,9 @@ _DAY_MS = 86_400_000
 _WEEK_MS = 7 * _DAY_MS
 _HISTORY_MS = 100 * _DAY_MS
 _CACHE_TAIL_ROWS = 6_000
-_CACHE_MODEL_REVISION = 23
+_CACHE_MODEL_REVISION = 24
 _FORMULA_ALGORITHM_VERSION = 4
-_FORMULA_ALGORITHM_REVISION = "4.3.3"
+_FORMULA_ALGORITHM_REVISION = "4.3.5"
 _FORMULA_ARTIFACT_SCHEMA_VERSION = 3
 _CHECKPOINT_SCHEMA_VERSION = 4
 _CHECKPOINT_RETENTION_MS = 100 * _DAY_MS
@@ -53,7 +53,6 @@ _CHECKPOINT_REQUIRED_COLUMNS = frozenset({
     "active_baseline_ready",
     "seasonal_reference_freeze_active",
     "seasonal_reference_freeze_release_count",
-    "seasonal_reference_freeze_break_streak",
 })
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LOCK = threading.RLock()
