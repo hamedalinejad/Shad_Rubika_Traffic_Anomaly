@@ -1173,6 +1173,25 @@ def _run_manual(
         str(manifest.get("run_id") or "run") + "-" + str(panel.get("panel_folder") or folder)
     )
     preview_result = builder.meta.get("experimental_v3_preview") or {}
+    formula_meta = builder.meta.get("formula_v3") or {}
+    formula_config = (
+        builder.algorithm_config.get("formula_v3")
+        if isinstance(builder.algorithm_config, dict) else {}
+    )
+    formula_config_sha256 = hashlib.sha256(
+        json.dumps(
+            formula_config if isinstance(formula_config, dict) else {},
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        ).encode("utf-8")
+    ).hexdigest()
+    source_audit = (
+        source_provenance.get("source_audit")
+        if isinstance(source_provenance, dict)
+        and isinstance(source_provenance.get("source_audit"), dict)
+        else {}
+    )
     artifact_manifest = {
         "schema_version": 1,
         "artifact_type": "formula_v3_candidate",
@@ -1185,8 +1204,17 @@ def _run_manual(
         "artifact_sha256": artifact_sha256,
         "artifact_size_bytes": int(artifact.stat().st_size),
         "algorithm": builder.meta.get("algorithm"),
-        "algorithm_version": builder.meta.get("algorithm_version"),
-        "artifact_schema_version": (builder.meta.get("formula_v3") or {}).get("artifact_schema_version"),
+        "algorithm_version": formula_meta.get("algorithm_version", builder.meta.get("algorithm_version")),
+        "algorithm_revision": formula_meta.get("algorithm_revision"),
+        "artifact_schema_version": formula_meta.get("artifact_schema_version"),
+        "formula_config_sha256": formula_config_sha256,
+        "source_data_version_id": (
+            source_provenance.get("data_version_id")
+            if isinstance(source_provenance, dict) else None
+        ),
+        "source_window_start_ms": source_audit.get("requested_window_start_ms"),
+        "source_window_end_ms": source_audit.get("requested_window_end_ms"),
+        "source_window_coverage_ratio": source_audit.get("requested_window_slot_coverage_ratio"),
         "created_at_utc": _utc_now(),
         "source_provenance": source_provenance or {},
         "window_start": builder.meta.get("window_start"),
