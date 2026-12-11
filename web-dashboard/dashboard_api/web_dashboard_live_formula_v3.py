@@ -34,11 +34,11 @@ _DAY_MS = 86_400_000
 _WEEK_MS = 7 * _DAY_MS
 _HISTORY_MS = 100 * _DAY_MS
 _CACHE_TAIL_ROWS = 6_000
-_CACHE_MODEL_REVISION = 20
+_CACHE_MODEL_REVISION = 21
 _FORMULA_ALGORITHM_VERSION = 4
 _FORMULA_ALGORITHM_REVISION = "4.3.1"
 _FORMULA_ARTIFACT_SCHEMA_VERSION = 3
-_CHECKPOINT_SCHEMA_VERSION = 2
+_CHECKPOINT_SCHEMA_VERSION = 3
 _CHECKPOINT_RETENTION_MS = 100 * _DAY_MS
 _MAX_INCREMENTAL_APPEND_POINTS = 120
 _CHECKPOINT_REQUIRED_COLUMNS = frozenset({
@@ -603,6 +603,14 @@ def _cache_connection(path: Path) -> sqlite3.Connection:
             updated_at_utc TEXT NOT NULL
         )
     """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS formula_v4_live_checkpoint_delta (
+            series_id TEXT NOT NULL,
+            timestamp_ms INTEGER NOT NULL,
+            row_json TEXT NOT NULL,
+            PRIMARY KEY(series_id, timestamp_ms)
+        ) WITHOUT ROWID
+    """)
     # Restart-safe migration for cache databases created by earlier V3 builds.
     columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(formula_v3_live_cache)")}
     if "diagnostics_json" not in columns:
@@ -703,6 +711,11 @@ def _read_checkpoint(
             """,
             (series_id,),
         ).fetchone()
+        delta_rows = conn.execute(
+            """SELECT row_json FROM formula_v4_live_checkpoint_delta
+               WHERE series_id=? ORDER BY timestamp_ms""",
+            (series_id,),
+        ).fetchall()
     if not row:
         return None
     schema_version, model_revision, stored_config, stored_revision, last_ms, compressed, diagnostics_raw = row
@@ -722,6 +735,18 @@ def _read_checkpoint(
         # existing BLOB column. This avoids JSON materialization of every row
         # and preserves numeric/boolean dtypes across process restarts.
         frame = pd.read_parquet(io.BytesIO(compressed))
+        if delta_rows:
+            delta_records = [json.loads(item[0]) for item in delta_rows]
+            delta_frame = pd.DataFrame.from_records(delta_records)
+            base_last_timestamp = int(
+                pd.to_numeric(frame["timestamp_ms"], errors="coerce").iloc[-1]
+            ) if not frame.empty else 0
+            delta_frame = delta_frame.loc[
+                pd.to_numeric(delta_frame["timestamp_ms"], errors="coerce")
+                > base_last_timestamp
+            ]
+            if not delta_frame.empty:
+                frame = pd.concat([frame, delta_frame], ignore_index=True)
         diagnostics = json.loads(diagnostics_raw or "{}")
         expected_last_timestamp = int(last_ms)
     except Exception:
@@ -751,6 +776,8 @@ def _write_checkpoint(
     source_revision: str,
     frame: pd.DataFrame,
     diagnostics: dict[str, Any],
+    *,
+    append_only: bool = False,
 ) -> None:
     if frame is None or frame.empty:
         return
@@ -760,6 +787,7 @@ def _write_checkpoint(
             "missing state columns: "
             + ", ".join(sorted(_CHECKPOINT_REQUIRED_COLUMNS - set(frame.columns)))
         )
+
     newest = int(pd.to_numeric(frame["timestamp_ms"], errors="coerce").iloc[-1])
     retained = frame.loc[
         pd.to_numeric(frame["timestamp_ms"], errors="coerce")
@@ -769,18 +797,94 @@ def _write_checkpoint(
         retained, series_id=series_id, last_timestamp_ms=newest
     ):
         raise ValueError("Refusing to persist an invalid Formula V4 checkpoint.")
-    checkpoint_buffer = io.BytesIO()
-    retained.to_parquet(
-        checkpoint_buffer,
-        index=False,
-        compression="zstd",
-    )
-    compressed = checkpoint_buffer.getvalue()
+
     diagnostics_payload = json.dumps(
         diagnostics, ensure_ascii=False, separators=(",", ":"), default=str
     )
     now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+    def parquet_bytes(value: pd.DataFrame) -> bytes:
+        buffer = io.BytesIO()
+        value.to_parquet(buffer, index=False, compression="zstd")
+        return buffer.getvalue()
+
     with _cache_connection(cache_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute(
+            """SELECT schema_version,model_revision,config_signature,
+                      last_timestamp_ms,history_zlib
+               FROM formula_v4_live_checkpoint WHERE series_id=?""",
+            (series_id,),
+        ).fetchone()
+        can_append = bool(
+            append_only
+            and existing is not None
+            and int(existing[0]) == _CHECKPOINT_SCHEMA_VERSION
+            and int(existing[1]) == _CACHE_MODEL_REVISION
+            and str(existing[2]) == config_signature
+            and newest >= int(existing[3])
+        )
+
+        if can_append:
+            previous_last = int(existing[3])
+            new_rows = retained.loc[
+                pd.to_numeric(retained["timestamp_ms"], errors="coerce") > previous_last
+            ].reset_index(drop=True)
+            if not new_rows.empty:
+                new_last = int(pd.to_numeric(new_rows["timestamp_ms"], errors="coerce").iloc[-1])
+                if not _checkpoint_frame_is_valid(
+                    new_rows, series_id=series_id, last_timestamp_ms=new_last
+                ):
+                    raise ValueError("Refusing to append invalid Formula V4 checkpoint rows.")
+                records = json.loads(
+                    new_rows.to_json(
+                        orient="records",
+                        double_precision=15,
+                        force_ascii=False,
+                    )
+                )
+                conn.executemany(
+                    """INSERT OR REPLACE INTO formula_v4_live_checkpoint_delta(
+                           series_id,timestamp_ms,row_json
+                       ) VALUES(?,?,?)""",
+                    [
+                        (
+                            series_id,
+                            int(record["timestamp_ms"]),
+                            json.dumps(
+                                record,
+                                ensure_ascii=False,
+                                separators=(",", ":"),
+                                allow_nan=False,
+                            ),
+                        )
+                        for record in records
+                    ],
+                )
+
+            delta_count = int(conn.execute(
+                "SELECT COUNT(*) FROM formula_v4_live_checkpoint_delta WHERE series_id=?",
+                (series_id,),
+            ).fetchone()[0] or 0)
+            # Compact only after a meaningful batch has accumulated; normal
+            # two-minute appends persist just their new rows.
+            if delta_count >= 500:
+                base_blob = parquet_bytes(retained)
+                conn.execute(
+                    "DELETE FROM formula_v4_live_checkpoint_delta WHERE series_id=?",
+                    (series_id,),
+                )
+            else:
+                base_blob = existing[4]
+        else:
+            # A full walk-forward or non-append source mutation replaces the
+            # base checkpoint and discards every delta from the old revision.
+            base_blob = parquet_bytes(retained)
+            conn.execute(
+                "DELETE FROM formula_v4_live_checkpoint_delta WHERE series_id=?",
+                (series_id,),
+            )
+
         conn.execute(
             """
             INSERT INTO formula_v4_live_checkpoint(
@@ -799,12 +903,17 @@ def _write_checkpoint(
                 updated_at_utc=excluded.updated_at_utc
             """,
             (
-                series_id, _CHECKPOINT_SCHEMA_VERSION, _CACHE_MODEL_REVISION,
-                config_signature, source_revision, newest, compressed,
-                diagnostics_payload, now,
+                series_id,
+                _CHECKPOINT_SCHEMA_VERSION,
+                _CACHE_MODEL_REVISION,
+                config_signature,
+                source_revision,
+                newest,
+                base_blob,
+                diagnostics_payload,
+                now,
             ),
         )
-
 
 def _checkpoint_prefix_is_unchanged(
     checkpoint: pd.DataFrame,
@@ -1910,6 +2019,7 @@ def build_live_formula_v3_shadow(
                         _write_checkpoint(
                             cache_path, series_id, config_signature,
                             checkpoint_revision, model, diagnostics,
+                            append_only=True,
                         )
                         _write_cached(
                             cache_path, series_id, fingerprint,
