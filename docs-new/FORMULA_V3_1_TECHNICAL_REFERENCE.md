@@ -4,30 +4,33 @@ Scope: branch `newbaseline-v3.1` only. This document describes the Collector V4 
 
 ## 1. Change policy
 
-Formula V3 retains the six-week seasonal Base, MAD scale, log1p/expm1 transform, causal 14-day calibration, 50%/80% quantiles, and strict READY gates. Only observations admitted by the existing three-sigma rules may train the adaptive Level or calibration quantiles. The last qualified Level and last qualified calibration are held when new samples are rejected, so a sustained out-of-band anomaly cannot widen its own bands. Revision 3.1.4 adds a narrowly scoped, traffic-only faster Level profile; Sessions and all other series retain the previous 24-hour/2-hour Level settings.
+Formula V3.1 retains the six-week seasonal Base, MAD scale, log1p/expm1 transform, causal 14-day calibration, 50%/80% quantiles, and strict reference/calibration readiness gates. Only observations with sufficient independent weekly references may train the adaptive Level. The 3-sigma bound is now a **Winsorization limit, not a hard admission/rejection gate**: qualified residuals outside the bound are clipped and remain in the rolling Level calculation. This avoids freezing Level when a persistent regime change moves observations away from the old seasonal Base or the previous Level. Calibration remains separate: only finite past values with `abs(Z) < 3` train its quantiles.
 
-Old rule (problematic):
-
-```text
-residual_i = log1p(value_i) - Base_i
-accept_i   = abs(residual_i / sigma_i) < 3
-```
-
-This tests a persistent level shift against the old seasonal Base. With sigma floor 0.07, the threshold is 0.21 in log space: a positive step of about 23.4% (and a negative step of about 18.9%) can be rejected indefinitely, so Level cannot learn the shift.
-
-New causal rule:
+Previous hard-gate behaviour (problematic):
 
 ```text
 residual_i = log1p(value_i) - Base_i
-prior_level_i = median(residual_j) for j in [i-26h, i-2h]
-accept_i = abs((residual_i - prior_level_i) / sigma_i) < 3
+accept_i   = abs((residual_i - prior_level_i) / sigma_i) < 3
 clean_residual_i = residual_i when accepted, otherwise missing
-Level_t = median(clean_residual_i) for i in [t-26h, t-2h]
 ```
 
-The prior Level for candidate i is calculated only from earlier, baseline-compatible observations (abs(residual / sigma) < 3). The default 2-hour exclusion is retained for Sessions and other series; Shad/Rubika Traffic uses a 15-minute exclusion and a 1-hour trailing window so the center can follow a genuine intraday traffic regime change without waiting multiple hours. A robust trailing median is used, never a future/centered window. A candidate must also be within 3 sigma of that prior Level to enter the production Level window. The last qualified Level and its readiness evidence are held when new points are rejected. Calibration quantiles use only finite abs(Z) < 3 observations; the last qualified quantiles and readiness are held if inlier coverage falls below the required minimum. No sigma floor, band multiplier, calibration coverage threshold, or admission threshold is relaxed.
+A persistent shift could fail this gate repeatedly. The rejected samples then disappeared from the Level window, while the last qualified Level was forward-filled. Expected consequently remained anchored to the old correction even though the observations had moved to a new regime.
 
-This is a targeted correction, not a new forecasting model. No sigma floor reduction, band widening, calibration relaxation, synthetic filling, or forced READY was introduced.
+Current causal rule:
+
+```text
+residual_i = log1p(value_i) - Base_i
+qualified_i = sufficient reference samples and sufficient independent weeks
+prior_seed_i = clip(residual_i, -3*sigma_i, +3*sigma_i) when qualified
+prior_level_i = median(prior_seed_j in [i-window-exclusion, i-exclusion])
+clean_residual_i = prior_level_i
+                  + clip(residual_i - prior_level_i, -3*sigma_i, +3*sigma_i)
+Level_t = median(clean_residual_i in [t-window-exclusion, t-exclusion])
+```
+
+The prior Level uses only earlier observations. The timestamp shift by the configured exclusion preserves the strictly causal interval `[i-window-exclusion, i-exclusion]`. A residual outside either 3-sigma Winsorization bound is clipped, not removed. The median therefore remains robust to isolated spikes while a persistent shift can gradually enter Level. If no finite causal prior or qualified reference is available, the last qualified Level and its readiness evidence are held as before.
+
+This is a targeted correction to Level admission. It does not change the seasonal Base, Sigma floor, calibration admission, band multipliers, calibration coverage threshold, or Core/Active Baseline behaviour.
 
 ## 2. Formula V3.1 mathematics
 
@@ -51,24 +54,32 @@ A point needs at least 18 reference samples from at least 4 distinct prior weeks
 
 ### Adaptive Level
 
-The default Level profile (including Shad/Rubika Sessions) uses accepted residuals in [t−26h, t−2h]:
+The residual is measured against the six-week seasonal reference:
 
 ```text
 residual_i = x_i - Base_i
-Level_t = median(clean_residual_i in [t−26h, t−2h])
+```
+
+Only observations with at least 18 reference samples from at least 4 independent weeks can train Level. For each qualified observation, the model first clips the residual at `±3*sigma_i` to create the causal prior-Level source. It then clips the difference from that prior Level at the same `±3*sigma_i` bound. Both operations are Winsorization; neither is a hard 3-sigma rejection test. The final Level remains a trailing median, never a centered or future-looking window.
+
+The effective per-series profiles in `config/baseline.json` are:
+
+| Series | Level lookback | End exclusion | Level window | Minimum samples |
+|---|---:|---:|---|---:|
+| Shad/Rubika Sessions | 6 h | 30 min | `[t−6.5h, t−30m]` | 90 |
+| Shad/Rubika Traffic | 1 h | 15 min | `[t−75m, t−15m]` | 20 |
+| Other series | 24 h | 2 h | `[t−26h, t−2h]` | 180 |
+
+At a two-minute cadence, the Sessions window contains up to 180 candidate observations and the Traffic window up to 30. The minimums allow some missing or reference-unqualified observations without changing the six-week Base or the calibration policy.
+
+```text
+Level_t = median(clean_residual_i in the active causal Level window)
 ExpectedLog_t = max(0, Base_t + Level_t)
 Expected_t = expm1(ExpectedLog_t)
 Z_t = (x_t - ExpectedLog_t) / sigma_t
 ```
 
-The default profile requires at least 180 accepted Level samples. Shad/Rubika Traffic has an explicit per-series profile in config/baseline.json:
-
-```text
-Level_t = median(clean_residual_i in [t−75m, t−15m])
-minimum accepted Level samples = 20
-```
-
-At a two-minute cadence, the traffic window supplies up to 30 candidates while leaving a seven-to-eight-sample causal exclusion gap. The minimum of 20 allows a small number of missing/filtered observations without making Level unready. Both profiles use the same robust median and the same three-sigma admission/hold rules. The traffic override changes only the center's adaptation speed; it does not widen Sigma or prediction bands.
+The last qualified Level and its qualified sample-count evidence are held when the causal prior or current Level candidate is unavailable. This preserves the prior estimate rather than replacing it with zero or fabricating new observations. The Level adjustment is distinct from the seasonal Base; a sustained genuine regime change can therefore move Expected away from Base. The correction remains winsorized at each observation, rather than being forced to equal the raw residual.
 
 ### Causal calibration and bands
 
@@ -162,13 +173,13 @@ The elapsed-time table below assumes a completely empty database and continuous,
 | 2 days | Same |
 | 1 week | Still insufficient prior-week reference count/week diversity |
 | About 4 weeks | Seasonal references begin to qualify for some timestamps |
-| About 4 weeks + 26 hours | Level window can become populated with qualified residuals |
+| About 4 weeks + 6.5 hours (Sessions) / 1.25 hours (Traffic) | The relevant per-series Level window can become populated, subject to its minimum accepted-sample count |
 | About 6 weeks | 14-day calibration reaches the 95% threshold; READY begins, subject to complete data |
 | 90 days | Approximately 53% of all requested historical slots can be READY because the early causal warm-up remains non-READY |
 
 If 90 days are already present before starting/restarting the dashboard, the latest 180-point chart window (about six hours at two-minute cadence) can be READY immediately. At +1h, +2h, +6h, +12h, +1d, +2d, +1w after restart, the existing history still supplies the references; only the newest observations are added and recalculated. These intervals do not represent a new model warm-up.
 
-After each new sample, the Live service recomputes the selected causal context when its source fingerprint changes. The first two hours of new observations are intentionally excluded from the Level training window, and the 14-day calibration uses only earlier Z values. One hour or two hours of new data therefore cannot instantly redefine Level or calibration. After six to twelve hours of a genuine sustained step, the prior trailing median begins to recognize the shift; the Level median then follows as accepted shifted samples populate its 24-hour window. Full stable adaptation can take up to roughly a day or longer depending on missing data, outlier filtering, and the median's 50% breakdown point.
+After each new sample, the Live service recomputes the selected causal context when its source fingerprint changes. The Level exclusion is profile-specific: 30 minutes for Sessions and 15 minutes for Traffic; the configured lookback is 6 hours and 1 hour respectively. A sustained change can begin to influence Level only after enough qualified, past-only samples are available in that window. The 14-day calibration remains strictly past-only and has its own 95% coverage requirement; it is not shortened when the Level profile changes.
 
 ## 8. Regression tests and deployment checks
 
@@ -195,11 +206,11 @@ Revision 3.1.4 therefore applies only to SHAD_RUBIKA_TRAFFIC:
 | End exclusion | 2 h | 15 min |
 | Minimum accepted samples | 180 | 20 |
 | Sigma floor | 0.07 | 0.07 |
-| Level admission | 3σ | 3σ |
+| Level Winsorization bound | 3σ | 3σ |
 | Calibration history | 14 d | 14 d |
 | Calibration minimum coverage | 95% | 95% |
 
-This keeps the seasonal Base and uncertainty model intact while allowing the center to track normal intraday variation faster. A single extreme value is still screened by the existing mask; the Level remains the median of accepted historical residuals. The 15-minute causal gap keeps the point being scored, and the immediately preceding samples, out of its own Level estimate.
+This keeps the seasonal Base and uncertainty model intact while allowing the center to track normal intraday variation faster. A single extreme value is clipped at the Winsorization bound and remains only one bounded observation in the robust median; it is not allowed to dominate the Level. The 15-minute causal gap keeps the point being scored, and the immediately preceding samples, out of its own Level estimate.
 
 A deterministic window check with residuals shifting from 0.14 to 0.03 log units produced a traffic Level of 0.03 using the new [t−75m,t−15m] window, compared with 0.14 under the old [t−26h,t−2h] window. This demonstrates the intended direction of change; it is not a substitute for a full replay against the production Hot/Cold SQLite history. Existing Formula V3 remains preview/shadow-only.
 
