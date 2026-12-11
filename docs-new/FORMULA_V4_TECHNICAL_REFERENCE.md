@@ -39,26 +39,20 @@ r_t = \log(1+Actual_t)-Base_t
 
 AdaptationScale is calculated from the residual after removing a causal local median trend. The implementation uses a one-hour local median and a six-hour rolling median absolute detrended residual, scaled by 1.4826, with a configurable per-series floor.
 
-The old hard rejection gates have been removed:
+Level admission and Winsorization are separate controls. A profile may set `level_admission_sigma_limit` to reject residuals that are too far from Seasonal Base or the causal Prior Level. The optional `level_admission_sigma_floor_log` is used only for those admission tests; it does not change ReferenceSigma, AdaptationScale, prediction bands, or calibration width.
 
-- \(|r_t/ReferenceSigma_t|<3\)
-- \(|(r_t-PriorLevel_t)/ReferenceSigma_t|<3\)
-- the dependent \`baseline_compatible\` mask
+The Level estimator supports one or two causal Winsorization passes. Both paths first calculate a causal Prior Level from qualified residuals. One-pass mode clips each eligible residual once around that Prior Level and sends the result directly to the final rolling Level median. It does not calculate an intermediate `preliminary_level` median and does not apply a second clip. Two-pass mode retains the original V4 sequence: first clip, intermediate rolling median, second clip, then final rolling median. The radius is `max(level_winsor_radius_floor_log, winsor_clip_scale × AdaptationScale)`.
 
-They are replaced by two causal Winsorization stages around robust Level estimates. Large values are clipped to the permitted local range rather than discarded from the adaptation source. The model still requires qualified seasonal reference evidence before a row can train Level.
-
-The default V4 path uses causal Winsorization without a hard ReferenceSigma rejection. A series may explicitly configure `level_admission_sigma_limit` to restore the V3.1-compatible admission contract for Level training: a residual must first be within the configured number of admission sigmas from Seasonal Base, then within the same limit from the causal prior Level. The optional `level_admission_sigma_floor_log` is used only for these admission tests; it does not change ReferenceSigma, AdaptationScale, prediction bands, or calibration width.
-
-Shad/Rubika Sessions currently opts into the V3.1-compatible 3-sigma gate with a 0.07 log1p admission floor, pending actual-data Replay. Shad/Rubika Traffic does not enable this gate and keeps the V4 Level path. Large Sessions deviations therefore remain visible against Seasonal Base rather than being learned automatically into Level.
+Shad/Rubika Sessions uses the V3.1-compatible 3-sigma admission gates with a 0.07 log1p admission floor, a single Winsor pass, and a 0.07 log1p Winsor-radius floor. Traffic keeps the existing two-pass V4 estimator. The Sessions controls are preview/shadow settings and remain pending the real 28-day selection plus 7-day holdout Replay; they are not a Core activation.
 
 The effective Level window and exclusion are per-series profile values. The rolling sample count reported at each timestamp is the count in the **current** Level window; it is never forward-filled from an earlier qualified window. If current evidence is insufficient, the previous Level value is frozen, but the point cannot become READY from that old value alone. Each point exposes `last_level_update_timestamp_ms` and `level_staleness_ms`, and readiness additionally requires current Level support plus a fresh update.
 
 Current carried-forward profiles are intentionally marked pending replay:
 
-| Series | Window | Exclusion | Minimum accepted samples | Meaning |
-|---|---:|---:|---:|---|
-| Shad/Rubika Traffic | 1 h | 15 min | 20 | Existing faster traffic control; not yet re-selected by V4 replay |
-| Shad/Rubika Sessions | 6 h | 30 min | 90 | Existing Sessions control; not yet re-selected by V4 replay |
+| Series | Window | Exclusion | Minimum accepted samples | Level estimator | Meaning |
+|---|---:|---:|---:|---|---|
+| Shad/Rubika Traffic | 1 h | 15 min | 20 | Two Winsor passes | Existing Traffic path retained |
+| Shad/Rubika Sessions | 1 h | 15 min | 20 | One Winsor pass; radius floor 0.07 | Focused low-latency correction; pending real-data Replay |
 
 Level has two independent constraints:
 
