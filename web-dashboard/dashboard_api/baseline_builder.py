@@ -1837,8 +1837,17 @@ def _shadow_previous_revision_preview(
     return response
 
 
+def _shadow_response_with_calculation_id(
+    response: dict[str, Any], calculation_id: str, status: str
+) -> dict[str, Any]:
+    result = dict(response)
+    result["calculation_id"] = calculation_id
+    result["calculation_status"] = status
+    return result
+
+
 def _shadow_curves_background(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    """Start/poll the expensive walk-forward build without blocking the HTTP worker."""
+    """Start the expensive walk-forward build; subsequent reads use its ID."""
     group_key, identity, series_ids = _shadow_background_identity(payload)
     with _SHADOW_BACKGROUND_LOCK:
         state = _SHADOW_BACKGROUND_JOBS.get(group_key)
@@ -1848,7 +1857,9 @@ def _shadow_curves_background(payload: dict[str, Any]) -> tuple[int, dict[str, A
                 preview = _shadow_previous_revision_preview(
                     state.get("last_completed_result"), payload, series_ids
                 )
-                return 202, preview
+                return 202, _shadow_response_with_calculation_id(
+                    preview, str(state.get("identity") or identity), "shadow_processing"
+                )
             try:
                 completed = future.result()
             except Exception as exc:
@@ -1858,7 +1869,9 @@ def _shadow_curves_background(payload: dict[str, Any]) -> tuple[int, dict[str, A
                 ) from exc
             if state.get("identity") == identity:
                 state["last_completed_result"] = completed
-                return 200, completed
+                return 200, _shadow_response_with_calculation_id(
+                    completed, identity, "completed"
+                )
             # The source revision/window moved while the previous build was
             # running. Preserve its overlapping causal points as a non-READY
             # preview, then queue one build for the newest request.
@@ -1869,7 +1882,10 @@ def _shadow_curves_background(payload: dict[str, Any]) -> tuple[int, dict[str, A
                 "last_completed_result": completed,
                 "started_at_monotonic": time.monotonic(),
             }
-            return 202, _shadow_previous_revision_preview(completed, payload, series_ids)
+            preview = _shadow_previous_revision_preview(completed, payload, series_ids)
+            return 202, _shadow_response_with_calculation_id(
+                preview, identity, "shadow_processing"
+            )
         future = _SHADOW_BACKGROUND_EXECUTOR.submit(_shadow_curves_payload, payload)
         _SHADOW_BACKGROUND_JOBS[group_key] = {
             "identity": identity,
@@ -1877,10 +1893,87 @@ def _shadow_curves_background(payload: dict[str, Any]) -> tuple[int, dict[str, A
             "last_completed_result": None,
             "started_at_monotonic": time.monotonic(),
         }
-        return 202, _shadow_processing_payload(series_ids)
+        return 202, _shadow_response_with_calculation_id(
+            _shadow_processing_payload(series_ids), identity, "shadow_processing"
+        )
+
+
+def _shadow_curves_background_status(
+    series_ids: list[str], calculation_id: str
+) -> dict[str, Any]:
+    """Read job state and return its result without resending model timestamps."""
+    normalized_ids = sorted({
+        str(series_id).strip()
+        for series_id in series_ids
+        if str(series_id).strip()
+    })
+    if not normalized_ids or len(normalized_ids) > 250:
+        raise BaselineStudioError("series_ids must contain between 1 and 250 Series IDs.")
+    if not calculation_id or len(calculation_id) != 64:
+        raise BaselineStudioError("A valid Formula V4 calculation_id is required.")
+
+    group_key = hashlib.sha256("|".join(normalized_ids).encode("utf-8")).hexdigest()
+    with _SHADOW_BACKGROUND_LOCK:
+        state = _SHADOW_BACKGROUND_JOBS.get(group_key)
+        if state is None:
+            return {
+                "ok": True,
+                "calculation_status": "not_found",
+                "calculation_id": calculation_id,
+                "items": {},
+            }
+        current_id = str(state.get("identity") or "")
+        if current_id != calculation_id:
+            return {
+                "ok": True,
+                "calculation_status": "superseded",
+                "calculation_id": calculation_id,
+                "current_calculation_id": current_id or None,
+                "items": {},
+            }
+        future: Future = state["future"]
+        if not future.done():
+            return {
+                "ok": True,
+                "calculation_status": "shadow_processing",
+                "calculation_id": calculation_id,
+                "items": _shadow_processing_payload(normalized_ids)["items"],
+            }
+        try:
+            completed = future.result()
+        except Exception as exc:
+            _SHADOW_BACKGROUND_JOBS.pop(group_key, None)
+            return {
+                "ok": False,
+                "calculation_status": "failed",
+                "calculation_id": calculation_id,
+                "error": f"{type(exc).__name__}: {exc}",
+                "items": {},
+            }
+        state["last_completed_result"] = completed
+        return {
+            "ok": True,
+            "calculation_status": "completed",
+            "calculation_id": calculation_id,
+            "items": completed.get("items") if isinstance(completed, dict) else {},
+            "mode": completed.get("mode") if isinstance(completed, dict) else "shadow_only",
+        }
 
 
 def handle_baseline_builder_get(handler, path: str, parsed, services: dict | None = None) -> bool:
+    if path == "/api/baselines/builder/shadow-curves/status":
+        query = parse_qs(parsed.query)
+        raw_ids = str((query.get("series_ids") or [""])[0]).split(",")
+        calculation_id = str((query.get("calculation_id") or [""])[0]).strip()
+        try:
+            response = _shadow_curves_background_status(raw_ids, calculation_id)
+            handler.send_json(200, response)
+        except BaselineStudioError as exc:
+            handler.send_json(400, {"ok": False, "error": str(exc)})
+        except Exception as exc:
+            handler.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        return True
+
     if path == "/api/baselines/builder/info":
         try:
             handler.send_json(200, _info_payload())
