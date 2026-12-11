@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -13,7 +14,11 @@ sys.path.insert(0, str(ROOT / "web-dashboard"))
 
 from src.baseline_v3_model import build_formula_v3_walk_forward
 from src.formula_v4_incremental import append_formula_v4_points
-from dashboard_api.web_dashboard_live_formula_v3 import _checkpoint_prefix_is_unchanged
+from dashboard_api.web_dashboard_live_formula_v3 import (
+    _checkpoint_prefix_is_unchanged,
+    _read_checkpoint,
+    _write_checkpoint,
+)
 
 
 GRID_MS = 120_000
@@ -122,6 +127,44 @@ class FormulaV4IncrementalTests(unittest.TestCase):
                     actual[field].astype(str).tolist(),
                     expected[field].astype(str).tolist(),
                 )
+
+    def test_checkpoint_is_durable_and_invalidated_by_source_or_config_revision(self):
+        frame = pd.DataFrame({
+            "timestamp_ms": [60_000, 180_000, 300_000],
+            "value_raw": [100.0, 101.0, 102.0],
+            "calibrated": [False, True, True],
+            "level": [0.0, 0.01, 0.02],
+        })
+        diagnostics = {
+            "calculation_mode": "full_rebuild",
+            "latest_input_timestamp_ms": 300_000,
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = Path(temporary) / "formula_v4_checkpoint.sqlite"
+            _write_checkpoint(
+                cache, "SHAD_RUBIKA_SESSIONS", "config-signature",
+                "collector-revision-1", frame, diagnostics,
+            )
+            restored = _read_checkpoint(
+                cache, "SHAD_RUBIKA_SESSIONS", "config-signature",
+                "collector-revision-1",
+            )
+            self.assertIsNotNone(restored)
+            restored_frame, restored_diagnostics = restored
+            pd.testing.assert_frame_equal(
+                restored_frame, frame, check_dtype=False
+            )
+            self.assertEqual(
+                restored_diagnostics["calculation_mode"], "full_rebuild"
+            )
+            self.assertIsNone(_read_checkpoint(
+                cache, "SHAD_RUBIKA_SESSIONS", "changed-config",
+                "collector-revision-1",
+            ))
+            self.assertIsNone(_read_checkpoint(
+                cache, "SHAD_RUBIKA_SESSIONS", "config-signature",
+                "collector-revision-2",
+            ))
 
     def test_checkpoint_accepts_pure_append_and_rejects_edits_deletions_and_late_rows(self):
         complete = _observations(days=2)
