@@ -546,9 +546,10 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
             )
 
         initial_window_healthy = False
+        initial_integrity_audited = False
         initial_chunk_status: dict[str, int] = {}
         expected_initial_chunk_count = 0
-        if initial_complete and has_initial_bounds:
+        if (initial_complete or initial_in_progress) and has_initial_bounds:
             requested_from = int(initial["requested_from_ms"])
             requested_to = int(initial["requested_to_ms"])
             first_is_present = (
@@ -575,6 +576,7 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
                 interval_seconds=interval_seconds,
                 minimum_coverage_ratio=minimum_storage_coverage,
             )
+            initial_integrity_audited = True
             initial_chunk_status = store.historical_chunk_status_counts(
                 expected_initial_ranges
             )
@@ -653,7 +655,10 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
             # Rebuild the recovery ledger from the actual Hot/Cold rows when a
             # formerly completed history has lost data. This repairs successful
             # ledger rows that no longer describe the contents of SQLite.
-            if not (initial_complete and initial_window_healthy):
+            if not initial_integrity_audited and (
+                initial_complete
+                or float(stored_coverage.get("coverage_ratio") or 0.0) < minimum_storage_coverage
+            ):
                 if initial_complete:
                     store.mark_initial_collection_incomplete(
                         "Stored Hot/Cold coverage, original bounds or exact historical chunk integrity no longer matches the completed initial collection."
