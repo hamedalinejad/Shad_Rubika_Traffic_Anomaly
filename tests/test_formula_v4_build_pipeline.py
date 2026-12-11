@@ -1,6 +1,7 @@
 """Regression tests for the coordinated Formula V4 Baseline Studio workflow."""
 from __future__ import annotations
 
+import hashlib
 import json
 import tempfile
 import unittest
@@ -41,6 +42,27 @@ class FormulaV4BuildPipelineTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             run_dir = Path(temporary) / "run"
             stop_file = run_dir / "stop.request"
+            snapshot_root = run_dir / "snapshots"
+            snapshot_root.mkdir(parents=True)
+            snapshots = {}
+            for series_id in REQUIRED_SERIES:
+                parquet_path = snapshot_root / f"{series_id}.parquet"
+                parquet_path.write_bytes(f"immutable-{series_id}".encode("ascii"))
+                parquet_hash = hashlib.sha256(parquet_path.read_bytes()).hexdigest()
+                snapshot_manifest = {
+                    "artifact_type": "collector_v4_read_only_snapshot",
+                    "series_id": series_id,
+                    "data_version_id": f"version-{series_id}",
+                    "snapshot_parquet_sha256": parquet_hash,
+                    "snapshot_rows": 43200,
+                }
+                manifest_path = snapshot_root / f"{series_id}.manifest.json"
+                manifest_path.write_text(json.dumps(snapshot_manifest), encoding="utf-8")
+                snapshots[series_id] = {
+                    "parquet_path": parquet_path,
+                    "manifest_path": manifest_path,
+                    "manifest": snapshot_manifest,
+                }
             captured = {}
 
             def fake_run(command, *, cwd, capture_output, text, encoding, errors, check):
@@ -52,6 +74,17 @@ class FormulaV4BuildPipelineTests(unittest.TestCase):
 
                 output_dir = Path(cwd) / command[command.index("--output-dir") + 1]
                 output_dir.mkdir(parents=True, exist_ok=True)
+                snapshot_index_path = Path(cwd) / command[command.index("--snapshot-manifest") + 1]
+                snapshot_index = json.loads(snapshot_index_path.read_text(encoding="utf-8"))
+                self.assertEqual(set(snapshot_index["series"]), set(REQUIRED_SERIES))
+                for series_id in REQUIRED_SERIES:
+                    entry = snapshot_index["series"][series_id]
+                    self.assertTrue(Path(entry["manifest_file"]).is_file())
+                    self.assertTrue(Path(entry["parquet_file"]).is_file())
+                    self.assertEqual(
+                        hashlib.sha256(Path(entry["parquet_file"]).read_bytes()).hexdigest(),
+                        entry["parquet_sha256"],
+                    )
                 series = {}
                 for series_id in REQUIRED_SERIES:
                     passed = both_pass or series_id == REQUIRED_SERIES[0]
@@ -95,10 +128,13 @@ class FormulaV4BuildPipelineTests(unittest.TestCase):
                 return SimpleNamespace(returncode=0, stdout="replay complete", stderr="")
 
             with patch.object(baseline_worker.subprocess, "run", side_effect=fake_run):
-                result = baseline_worker._run_formula_v4_profile_replay(run_dir, stop_file)
+                result = baseline_worker._run_formula_v4_profile_replay(
+                    run_dir, stop_file, snapshots
+                )
 
             command = captured["command"]
             self.assertIn("--apply", command)
+            self.assertIn("--snapshot-manifest", command)
             requested = [
                 command[index + 1]
                 for index, value in enumerate(command[:-1])

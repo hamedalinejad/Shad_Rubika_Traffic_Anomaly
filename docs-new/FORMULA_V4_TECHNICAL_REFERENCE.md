@@ -208,10 +208,11 @@ The apply path backs up `config/baseline.json` and atomically updates only the s
 For the Collector V4 Shad/Rubika source, Baseline Studio is a coordinated two-Series workflow:
 
 1. It requires both Traffic and Sessions and at least 98 days of requested history; the default is 100 days.
-2. The Worker runs the paired 28-day selection / 7-day holdout Replay with `--apply`.
-3. If both Series pass, the selected profiles are persisted before the final per-Series Formula V4 artifacts are built, so those artifacts record and use the selected profile.
-4. The Worker then evaluates the latest 180 canonical observations per graph through the same Live Formula V4 engine. It verifies that both the derived display cache and restart-safe checkpoint were persisted.
-5. A run is marked `READY_FOR_LIVE` only when both graph windows are fully READY and both caches/checkpoints exist. Any failed Replay gate or incomplete preparation leaves the run at `completed_with_errors`; Core Active Baseline remains unchanged.
+2. Before Replay, the Worker captures a bounded 100-day immutable Hot/Cold snapshot for each graph and records each `data_version_id`, manifest hash and Parquet hash in the run.
+3. The paired 28-day selection / 7-day holdout Replay reads those exact snapshot files after SHA-256 verification; it does not reread the live SQLite stores during this run.
+4. If both Series pass, the selected profiles are persisted before the final per-Series Formula V4 artifacts are built from the same verified Parquet snapshots, so Replay and Baseline share identical historical inputs.
+5. The Worker then evaluates the latest 180 canonical observations per graph through the same Live Formula V4 engine against current Collector data. It verifies that both the derived display cache and restart-safe checkpoint were persisted.
+6. A run is marked `READY_FOR_LIVE` only when both graph windows are fully READY, both source feeds are FRESH at the current dashboard edge, and both caches/checkpoints exist. Any failed Replay gate or incomplete preparation leaves the run at `completed_with_errors`; Core Active Baseline remains unchanged.
 
 History Collection builds remain independent previews and do not trigger the Shad/Rubika paired Replay.
 

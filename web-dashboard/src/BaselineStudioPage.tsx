@@ -674,6 +674,19 @@ export function BaselineStudioPage() {
               <div><span>Finished</span><strong>{formatTime(shownManifest.finished_at_utc)}</strong></div>
               <div className="wide"><span>Report folder</span><strong>{shownManifest.storage?.run_directory || "—"}</strong></div>
             </div>
+            {shownManifest.collector_v4_snapshots && (
+              <div className="baseline-history-progress">
+                <strong>Immutable Collector V4 input snapshots</strong>
+                {Object.entries(shownManifest.collector_v4_snapshots).map(([seriesId, snapshot]: [string, any]) => (
+                  <small key={seriesId}>
+                    {seriesId}: {snapshot.rows?.toLocaleString?.() ?? "—"} rows ·
+                    {" "}data version {snapshot.data_version_id || "—"} ·
+                    {" "}SHA-256 {snapshot.snapshot_parquet_sha256 || "not recorded"}
+                  </small>
+                ))}
+                <span>These exact Parquet snapshots were shared by profile Replay and Baseline artifact generation.</span>
+              </div>
+            )}
             {shownManifest.formula_v4_profile_replay && (
               <div className="baseline-history-progress">
                 <strong>Formula V4 profile Replay · {shownManifest.formula_v4_profile_replay.status || "UNKNOWN"}</strong>

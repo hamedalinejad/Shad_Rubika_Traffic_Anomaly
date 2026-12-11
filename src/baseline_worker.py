@@ -251,6 +251,7 @@ def _sha256_file(path: Path) -> str:
 def _run_formula_v4_profile_replay(
     run_dir: Path,
     stop_file: Path,
+    snapshots_by_series: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
     """Run the paired 28d/7d profile selection and persist only a passing pair."""
     required_series = ("SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC")
@@ -258,12 +259,41 @@ def _run_formula_v4_profile_replay(
     output_dir = (run_dir / "formula_v4_replay").resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     output_argument = os.path.relpath(output_dir, ROOT).replace(os.sep, "/")
+    snapshot_index_path = run_dir / "formula_v4_snapshot_index.json"
+    snapshot_index: dict[str, Any] = {"schema_version": 1, "series": {}}
+    for series_id in required_series:
+        snapshot = snapshots_by_series.get(series_id)
+        if not isinstance(snapshot, dict):
+            raise RuntimeError(f"Baseline Studio immutable snapshot is missing for {series_id}.")
+        manifest_path = Path(str(snapshot.get("manifest_path") or "")).resolve()
+        parquet_path = Path(str(snapshot.get("parquet_path") or "")).resolve()
+        manifest_path.relative_to(run_dir.resolve())
+        parquet_path.relative_to(run_dir.resolve())
+        snapshot_manifest = _read_json(manifest_path)
+        if not isinstance(snapshot_manifest, dict):
+            raise RuntimeError(f"{series_id} snapshot manifest is missing or invalid.")
+        if (
+            snapshot_manifest.get("artifact_type") != "collector_v4_read_only_snapshot"
+            or str(snapshot_manifest.get("series_id") or "") != series_id
+            or str(snapshot_manifest.get("snapshot_parquet_sha256") or "").casefold()
+                != _sha256_file(parquet_path).casefold()
+        ):
+            raise RuntimeError(f"{series_id} snapshot identity or Parquet checksum is invalid.")
+        snapshot_index["series"][series_id] = {
+            "manifest_file": _provenance_path(manifest_path),
+            "manifest_sha256": _sha256_file(manifest_path),
+            "parquet_file": _provenance_path(parquet_path),
+            "parquet_sha256": str(snapshot_manifest["snapshot_parquet_sha256"]),
+        }
+    _write_json_atomic(snapshot_index_path, snapshot_index)
+    snapshot_index_argument = os.path.relpath(snapshot_index_path, ROOT).replace(os.sep, "/")
     command = [
         sys.executable, "-m", "scripts.replay_formula_v4",
         "--series-id", required_series[0],
         "--series-id", required_series[1],
         "--apply",
         "--output-dir", output_argument,
+        "--snapshot-manifest", snapshot_index_argument,
     ]
     if stop_file.is_file():
         raise KeyboardInterrupt("Stop requested before Formula V4 profile Replay.")
@@ -739,6 +769,7 @@ def _run_manual(
     min_samples_ready: int = 3,
     creator_lock_held: bool = False,
     collector_v4_source: bool = False,
+    collector_v4_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     panel_started = time.perf_counter()
     if isinstance(total_panels, bool) or not isinstance(total_panels, int) or total_panels < 1:
@@ -753,21 +784,37 @@ def _run_manual(
     published_history_version_id: str | None = None
 
     if collector_v4_source:
-        from collector_v4.baseline_source import create_graph_snapshot
-        snapshot = create_graph_snapshot(
-            panel["series_id"],
-            manifest_path.parent / "collector_v4_snapshots",
-            project_root=ROOT,
-        )
-        historical_path = Path(snapshot["parquet_path"]).resolve()
+        if not isinstance(collector_v4_snapshot, dict):
+            raise RuntimeError(
+                "Collector V4 Baseline build requires the immutable snapshot captured "
+                "before profile Replay; an independent post-Replay read is not permitted."
+            )
+        manifest_file = Path(str(collector_v4_snapshot.get("manifest_path") or "")).resolve()
+        parquet_file = Path(str(collector_v4_snapshot.get("parquet_path") or "")).resolve()
+        manifest_file.relative_to(ROOT)
+        parquet_file.relative_to(ROOT)
+        snapshot_manifest = _read_json(manifest_file)
+        if (
+            not isinstance(snapshot_manifest, dict)
+            or snapshot_manifest.get("artifact_type") != "collector_v4_read_only_snapshot"
+            or str(snapshot_manifest.get("series_id") or "").casefold() != str(panel["series_id"]).casefold()
+            or str(snapshot_manifest.get("snapshot_parquet_sha256") or "").casefold()
+                != _sha256_file(parquet_file).casefold()
+        ):
+            raise RuntimeError(
+                f"Collector V4 snapshot identity or integrity validation failed for {panel['series_id']}."
+            )
+        historical_path = parquet_file
         source_provenance = {
             "source_type": "collector_v4_sqlite_snapshot",
-            "data_version_id": snapshot["manifest"]["data_version_id"],
-            "snapshot_manifest": str(Path(snapshot["manifest_path"]).resolve().relative_to(ROOT)),
+            "data_version_id": snapshot_manifest["data_version_id"],
+            "snapshot_manifest": str(manifest_file.relative_to(ROOT)),
+            "snapshot_manifest_sha256": _sha256_file(manifest_file),
             "snapshot_parquet": str(historical_path.relative_to(ROOT)),
-            "snapshot_parquet_sha256": snapshot["manifest"]["snapshot_parquet_sha256"],
-            "source_audit": snapshot["manifest"],
+            "snapshot_parquet_sha256": snapshot_manifest["snapshot_parquet_sha256"],
+            "source_audit": snapshot_manifest,
             "raw_sqlite_unchanged": True,
+            "shared_with_formula_v4_profile_replay": True,
         }
     elif raw_history_date or raw_history_run_id:
         if history_version_id:
@@ -1332,6 +1379,11 @@ def run_worker(args: argparse.Namespace) -> int:
         manifest["max_parallel_panels"] = args.max_parallel_panels
 
         if args.mode == "manual":
+            if collector_v4_mode:
+                raise ValueError(
+                    "Collector V4 Formula V4 builds must use the coordinated two-series "
+                    "Baseline Studio workflow so Replay and artifacts share the same immutable snapshots."
+                )
             if not args.folder:
                 raise ValueError("manual mode requires --folder")
             result = _run_manual(
@@ -1391,6 +1443,7 @@ def run_worker(args: argparse.Namespace) -> int:
                 expected.append(registry_by_folder[folder])
 
             profile_replay_applied = False
+            collector_v4_snapshots: dict[str, dict[str, Any]] = {}
             if collector_v4_mode:
                 minimum_history_days = _formula_v4_minimum_history_days()
                 if args.window_days < minimum_history_days:
@@ -1447,6 +1500,57 @@ def run_worker(args: argparse.Namespace) -> int:
                 )
 
             if collector_v4_mode:
+                from collector_v4.baseline_source import create_graph_snapshot
+
+                baseline_cfg = _read_json(ROOT / "config" / "baseline.json") or {}
+                formula_cfg = ((baseline_cfg.get("algorithm") or {}).get("formula_v3") or {})
+                history_context_days = int(formula_cfg.get("history_context_days") or 100)
+                if history_context_days < minimum_history_days:
+                    raise ValueError(
+                        f"Formula V4 history_context_days={history_context_days} is below "
+                        f"the {minimum_history_days}-day Replay minimum."
+                    )
+                snapshot_upper_ms = int(time.time() * 1000)
+                snapshot_lower_ms = snapshot_upper_ms - history_context_days * 86_400_000
+                snapshot_summaries: dict[str, dict[str, Any]] = {}
+                for panel in expected:
+                    if stop_file.is_file():
+                        raise KeyboardInterrupt("Stop requested while capturing the shared Collector V4 snapshots.")
+                    series_id = str(panel["series_id"])
+                    _emit(
+                        manifest_path=manifest_path,
+                        progress_path=progress_path,
+                        manifest=manifest,
+                        stage="snapshotting_collector_v4",
+                        current_panel=series_id,
+                    )
+                    snapshot = create_graph_snapshot(
+                        series_id,
+                        run_dir / "collector_v4_snapshots",
+                        project_root=ROOT,
+                        lower_ms=snapshot_lower_ms,
+                        upper_ms=snapshot_upper_ms,
+                    )
+                    collector_v4_snapshots[series_id] = snapshot
+                    snapshot_manifest = snapshot["manifest"]
+                    snapshot_summaries[series_id] = {
+                        "data_version_id": snapshot_manifest.get("data_version_id"),
+                        "rows": snapshot_manifest.get("snapshot_rows"),
+                        "source_timestamp_min_ms": snapshot_manifest.get("source_timestamp_min_ms"),
+                        "source_timestamp_max_ms": snapshot_manifest.get("source_timestamp_max_ms"),
+                        "snapshot_manifest": _provenance_path(Path(snapshot["manifest_path"])),
+                        "snapshot_parquet": _provenance_path(Path(snapshot["parquet_path"])),
+                        "snapshot_parquet_sha256": snapshot_manifest.get("snapshot_parquet_sha256"),
+                    }
+                    manifest["collector_v4_snapshots"] = snapshot_summaries
+                    _emit(
+                        manifest_path=manifest_path,
+                        progress_path=progress_path,
+                        manifest=manifest,
+                        stage="snapshotting_collector_v4",
+                        current_panel=series_id,
+                    )
+
                 _emit(
                     manifest_path=manifest_path,
                     progress_path=progress_path,
@@ -1454,7 +1558,9 @@ def run_worker(args: argparse.Namespace) -> int:
                     stage="formula_v4_profile_replay",
                     current_panel="SHAD_RUBIKA_TRAFFIC + SHAD_RUBIKA_SESSIONS",
                 )
-                replay_summary = _run_formula_v4_profile_replay(run_dir, stop_file)
+                replay_summary = _run_formula_v4_profile_replay(
+                    run_dir, stop_file, collector_v4_snapshots
+                )
                 manifest["formula_v4_profile_replay"] = replay_summary
                 profile_replay_applied = replay_summary.get("selection_applied") is True
                 if not profile_replay_applied:
@@ -1488,6 +1594,10 @@ def run_worker(args: argparse.Namespace) -> int:
                         raw_history_date=None if collector_v4_mode else str(source["date"]),
                         raw_history_run_id=None if collector_v4_mode else str(source["run_id"]),
                         collector_v4_source=collector_v4_mode,
+                        collector_v4_snapshot=(
+                            collector_v4_snapshots.get(str(panel["series_id"]))
+                            if collector_v4_mode else None
+                        ),
                         total_panels=len(expected),
                         pipeline_mode=args.mode,
                         min_samples_ready=args.min_samples_ready,

@@ -8,6 +8,7 @@ not modify config, raw telemetry, artifacts, or the live Shadow cache. Use
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import shutil
@@ -113,6 +114,119 @@ def with_causal_reference_support(
             ),
         })
     return result
+
+
+def load_snapshot_history(
+    snapshot_manifest_path: str | Path,
+    requested_series: list[str],
+    lower_ms: int,
+    upper_ms: int,
+) -> dict[str, tuple[list[dict[str, Any]], dict[str, Any]]]:
+    """Load the exact immutable Hot/Cold snapshots used by Baseline artifacts."""
+    index_path = Path(snapshot_manifest_path).expanduser()
+    if not index_path.is_absolute():
+        index_path = ROOT / index_path
+    index_path = index_path.resolve()
+    try:
+        index = json.loads(index_path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Cannot read Formula V4 replay snapshot index: {exc}") from exc
+    if not isinstance(index, dict) or index.get("schema_version") != 1:
+        raise ValueError("Formula V4 replay snapshot index has an unsupported schema.")
+    series_index = index.get("series")
+    if not isinstance(series_index, dict):
+        raise ValueError("Formula V4 replay snapshot index is missing its Series map.")
+
+    loaded: dict[str, tuple[list[dict[str, Any]], dict[str, Any]]] = {}
+    for series_id in requested_series:
+        entry = series_index.get(series_id)
+        if not isinstance(entry, dict):
+            raise ValueError(f"Immutable Collector V4 snapshot is missing for {series_id}.")
+
+        def resolve_file(field: str) -> Path:
+            value = str(entry.get(field) or "").strip()
+            if not value:
+                raise ValueError(f"{series_id} snapshot index is missing {field}.")
+            candidate = Path(value).expanduser()
+            if not candidate.is_absolute():
+                candidate = ROOT / candidate
+            return candidate.resolve()
+
+        manifest_path = resolve_file("manifest_file")
+        parquet_path = resolve_file("parquet_file")
+        try:
+            manifest_bytes = manifest_path.read_bytes()
+            manifest_hash = hashlib.sha256(manifest_bytes).hexdigest()
+            if manifest_hash.casefold() != str(entry.get("manifest_sha256") or "").casefold():
+                raise ValueError(f"{series_id} snapshot manifest SHA-256 mismatch.")
+            snapshot = json.loads(manifest_bytes.decode("utf-8-sig"))
+        except (OSError, json.JSONDecodeError, UnicodeError) as exc:
+            raise RuntimeError(f"Cannot verify {series_id} snapshot manifest: {exc}") from exc
+
+        if (
+            not isinstance(snapshot, dict)
+            or snapshot.get("artifact_type") != "collector_v4_read_only_snapshot"
+            or str(snapshot.get("series_id") or "") != series_id
+        ):
+            raise ValueError(f"{series_id} snapshot manifest identity is invalid.")
+        expected_parquet_hash = str(snapshot.get("snapshot_parquet_sha256") or "").casefold()
+        indexed_parquet_hash = str(entry.get("parquet_sha256") or "").casefold()
+        if not expected_parquet_hash or expected_parquet_hash != indexed_parquet_hash:
+            raise ValueError(f"{series_id} snapshot Parquet hash does not match the run snapshot index.")
+        try:
+            actual_parquet_hash = hashlib.sha256(parquet_path.read_bytes()).hexdigest()
+        except OSError as exc:
+            raise RuntimeError(f"Cannot read {series_id} immutable snapshot Parquet: {exc}") from exc
+        if actual_parquet_hash.casefold() != expected_parquet_hash:
+            raise ValueError(f"{series_id} snapshot Parquet SHA-256 mismatch.")
+
+        frame = pd.read_parquet(parquet_path)
+        required_columns = {"series_id", "timestamp_ms", "value", "source_quality"}
+        missing = sorted(required_columns - set(frame.columns))
+        if missing:
+            raise ValueError(f"{series_id} snapshot Parquet is missing columns: {missing}")
+        frame = frame.loc[frame["series_id"].astype(str).eq(series_id)].copy()
+        timestamps = pd.to_numeric(frame["timestamp_ms"], errors="coerce")
+        values = pd.to_numeric(frame["value"], errors="coerce")
+        valid = (
+            timestamps.notna()
+            & values.notna()
+            & np.isfinite(timestamps.to_numpy(dtype=np.float64))
+            & np.isfinite(values.to_numpy(dtype=np.float64))
+            & (timestamps >= int(lower_ms))
+            & (timestamps <= int(upper_ms))
+        )
+        frame = frame.loc[valid].copy()
+        frame["timestamp_ms"] = pd.to_numeric(frame["timestamp_ms"], errors="coerce").astype("int64")
+        frame = frame.sort_values("timestamp_ms").reset_index(drop=True)
+        if frame.empty:
+            raise ValueError(
+                f"{series_id} immutable snapshot contains no observations in the configured "
+                f"{(upper_ms - lower_ms) / DAY_MS:.1f}-day Replay context."
+            )
+        if frame["timestamp_ms"].duplicated().any():
+            raise ValueError(f"{series_id} immutable snapshot contains duplicate source timestamps.")
+
+        rows = [
+            {
+                "timestamp_ms": int(row["timestamp_ms"]),
+                "value": float(row["value"]),
+                "source_quality": str(row.get("source_quality") or "unknown"),
+            }
+            for row in frame.to_dict(orient="records")
+        ]
+        source_audit = {
+            **snapshot,
+            "snapshot_reused": True,
+            "snapshot_manifest_file": str(manifest_path),
+            "snapshot_parquet_file": str(parquet_path),
+            "snapshot_index_file": str(index_path),
+            "replay_context_start_ms": int(lower_ms),
+            "replay_context_end_ms": int(upper_ms),
+            "replay_rows": len(rows),
+        }
+        loaded[series_id] = (rows, source_audit)
+    return loaded
 
 
 def utc_iso(timestamp_ms: int) -> str:
@@ -1063,6 +1177,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--series-id", action="append", default=[])
     parser.add_argument("--output-dir", default="reports/formula_v4_replay")
+    parser.add_argument(
+        "--snapshot-manifest",
+        default=None,
+        help="Use the exact immutable Collector V4 snapshot index supplied by Baseline Studio.",
+    )
     parser.add_argument("--apply", action="store_true", help="persist selected profiles after a passing holdout")
     args = parser.parse_args()
 
@@ -1116,6 +1235,10 @@ def main() -> None:
     selection_start_ms = now_ms - (selection_days + holdout_days) * DAY_MS
     holdout_start_ms = now_ms - holdout_days * DAY_MS
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    snapshot_history = (
+        load_snapshot_history(args.snapshot_manifest, requested, history_start_ms, now_ms)
+        if args.snapshot_manifest else None
+    )
     output_dir = ROOT / args.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1130,7 +1253,11 @@ def main() -> None:
         "holdout_days": holdout_days,
         "hysteresis_relative_improvement": hysteresis,
         "minimum_days_between_profile_changes": minimum_change_days,
-        "source": "collector_v4_hot_cold_sqlite_read_only",
+        "source": (
+            "collector_v4_immutable_baseline_studio_snapshot"
+            if snapshot_history is not None
+            else "collector_v4_hot_cold_sqlite_read_only"
+        ),
         "adaptive_conformal": "deferred_pending_v4_empirical_band_acceptance",
         "series": {},
         "selection_applied": False,
@@ -1140,13 +1267,16 @@ def main() -> None:
 
     for series_id in requested:
         graph = registry[series_id]
-        rows, source_audit = read_graph_points(
-            graph,
-            project_root=ROOT,
-            lower_ms=history_start_ms,
-            upper_ms=now_ms,
-            now_ms=now_ms,
-        )
+        if snapshot_history is not None:
+            rows, source_audit = snapshot_history[series_id]
+        else:
+            rows, source_audit = read_graph_points(
+                graph,
+                project_root=ROOT,
+                lower_ms=history_start_ms,
+                upper_ms=now_ms,
+                now_ms=now_ms,
+            )
         if not rows:
             report["series"][series_id] = {"status": "NO_ELIGIBLE_SOURCE_ROWS", "collector_audit": source_audit}
             continue
