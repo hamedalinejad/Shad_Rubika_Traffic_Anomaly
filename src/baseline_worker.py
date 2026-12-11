@@ -1510,6 +1510,21 @@ def run_worker(args: argparse.Namespace) -> int:
                         f"Formula V4 history_context_days={history_context_days} is below "
                         f"the {minimum_history_days}-day Replay minimum."
                     )
+                minimum_source_coverage = float(
+                    formula_cfg.get("minimum_source_coverage_ratio", 0.98)
+                )
+                if not 0.0 < minimum_source_coverage <= 1.0:
+                    raise ValueError(
+                        "Formula V4 minimum_source_coverage_ratio must be between 0 and 1."
+                    )
+                max_source_lag_ms = max(
+                    30 * 60_000,
+                    int(
+                        (_read_json(ROOT / "collector_v4" / "registry.json") or {}).get(
+                            "max_source_lag_seconds", 1800
+                        )
+                    ) * 1000,
+                )
                 snapshot_upper_ms = int(time.time() * 1000)
                 snapshot_lower_ms = snapshot_upper_ms - history_context_days * 86_400_000
                 snapshot_summaries: dict[str, dict[str, Any]] = {}
@@ -1531,13 +1546,76 @@ def run_worker(args: argparse.Namespace) -> int:
                         lower_ms=snapshot_lower_ms,
                         upper_ms=snapshot_upper_ms,
                     )
-                    collector_v4_snapshots[series_id] = snapshot
                     snapshot_manifest = snapshot["manifest"]
+                    source_audit = snapshot_manifest
+                    collection_health = (
+                        source_audit.get("collection_health")
+                        if isinstance(source_audit.get("collection_health"), dict) else {}
+                    )
+                    coverage_ratio = source_audit.get("requested_window_slot_coverage_ratio")
+                    try:
+                        coverage_ratio = float(coverage_ratio)
+                    except (TypeError, ValueError, OverflowError):
+                        coverage_ratio = 0.0
+                    first_source_ms = source_audit.get("source_timestamp_min_ms")
+                    last_source_ms = source_audit.get("source_timestamp_max_ms")
+                    try:
+                        first_source_ms = int(first_source_ms)
+                        last_source_ms = int(last_source_ms)
+                    except (TypeError, ValueError, OverflowError):
+                        raise RuntimeError(
+                            f"{series_id}: Collector V4 snapshot has no valid first/last source timestamp."
+                        )
+
+                    initial_status = str(
+                        collection_health.get("initial_collection_status") or ""
+                    ).casefold()
+                    if (
+                        collection_health.get("metadata_available") is not True
+                        or initial_status not in {"success", "success_with_quality_warnings"}
+                    ):
+                        raise RuntimeError(
+                            f"{series_id}: initial Collector history is not complete "
+                            f"(status={initial_status or 'unknown'}). Run Collector V4 recovery first."
+                        )
+                    if (
+                        collection_health.get("collection_ledger_available") is not True
+                        or collection_health.get("initial_chunk_ledger_complete") is not True
+                        or int(collection_health.get("unresolved_chunk_count") or 0) > 0
+                    ):
+                        raise RuntimeError(
+                            f"{series_id}: Collector V4 chunk ledger is incomplete or unresolved "
+                            f"(initial={collection_health.get('initial_chunk_status_counts')}, "
+                            f"window={collection_health.get('chunk_status_counts')}). "
+                            "Finish Collector V4 recovery before building a Baseline."
+                        )
+                    if coverage_ratio < minimum_source_coverage:
+                        raise RuntimeError(
+                            f"{series_id}: model-eligible source coverage is "
+                            f"{coverage_ratio:.2%}; minimum is {minimum_source_coverage:.2%}. "
+                            "The Baseline and Replay were not started."
+                        )
+                    if (
+                        first_source_ms > snapshot_lower_ms + max_source_lag_ms
+                        or last_source_ms < snapshot_upper_ms - max_source_lag_ms
+                    ):
+                        raise RuntimeError(
+                            f"{series_id}: source history does not span the requested "
+                            f"{history_context_days}-day Baseline window "
+                            f"(first={first_source_ms}, last={last_source_ms})."
+                        )
+
+                    # Preserve the exact immutable snapshot for Replay and the
+                    # candidate CSV only after source completeness is verified.
+                    collector_v4_snapshots[series_id] = snapshot
                     snapshot_summaries[series_id] = {
                         "data_version_id": snapshot_manifest.get("data_version_id"),
                         "rows": snapshot_manifest.get("snapshot_rows"),
-                        "source_timestamp_min_ms": snapshot_manifest.get("source_timestamp_min_ms"),
-                        "source_timestamp_max_ms": snapshot_manifest.get("source_timestamp_max_ms"),
+                        "source_timestamp_min_ms": first_source_ms,
+                        "source_timestamp_max_ms": last_source_ms,
+                        "requested_window_slot_coverage_ratio": coverage_ratio,
+                        "initial_chunk_status_counts": collection_health.get("initial_chunk_status_counts"),
+                        "chunk_status_counts": collection_health.get("chunk_status_counts"),
                         "snapshot_manifest": _provenance_path(Path(snapshot["manifest_path"])),
                         "snapshot_parquet": _provenance_path(Path(snapshot["parquet_path"])),
                         "snapshot_parquet_sha256": snapshot_manifest.get("snapshot_parquet_sha256"),
