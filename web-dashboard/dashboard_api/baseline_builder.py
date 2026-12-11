@@ -1854,11 +1854,34 @@ def _shadow_curves_background(payload: dict[str, Any]) -> tuple[int, dict[str, A
         if state is not None:
             future: Future = state["future"]
             if not future.done():
+                if state.get("identity") == identity:
+                    preview = _shadow_previous_revision_preview(
+                        state.get("last_completed_result"), payload, series_ids
+                    )
+                    return 202, _shadow_response_with_calculation_id(
+                        preview, identity, "shadow_processing"
+                    )
+
+                # A newer source revision arrived while this group's previous
+                # job is still running. Queue only the newest request behind it.
+                # If the queued future has not started, replace it rather than
+                # allowing an unbounded backlog of stale recalculations.
+                future.cancel()
+                next_future = _SHADOW_BACKGROUND_EXECUTOR.submit(
+                    _shadow_curves_payload, payload
+                )
+                previous_completed = state.get("last_completed_result")
+                _SHADOW_BACKGROUND_JOBS[group_key] = {
+                    "identity": identity,
+                    "future": next_future,
+                    "last_completed_result": previous_completed,
+                    "started_at_monotonic": time.monotonic(),
+                }
                 preview = _shadow_previous_revision_preview(
-                    state.get("last_completed_result"), payload, series_ids
+                    previous_completed, payload, series_ids
                 )
                 return 202, _shadow_response_with_calculation_id(
-                    preview, str(state.get("identity") or identity), "shadow_processing"
+                    preview, identity, "shadow_processing"
                 )
             try:
                 completed = future.result()
