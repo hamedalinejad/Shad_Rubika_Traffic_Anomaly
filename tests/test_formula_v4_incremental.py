@@ -79,6 +79,15 @@ class FormulaV4IncrementalTests(unittest.TestCase):
         appended = complete.iloc[split:].reset_index(drop=True)
         config = _config()
 
+        config["level_profiles"] = {
+            "SHAD_RUBIKA_SESSIONS": {
+                "level_window_hours": 2,
+                "level_exclusion_hours": 0.25,
+                "minimum_level_samples": 30,
+                "level_admission_sigma_limit": 3.0,
+                "level_admission_sigma_floor_log": 0.07,
+            }
+        }
         checkpoint, _ = build_formula_v3_walk_forward(
             initial, config=config
         )
@@ -131,6 +140,49 @@ class FormulaV4IncrementalTests(unittest.TestCase):
                     actual[field].astype(str).tolist(),
                     expected[field].astype(str).tolist(),
                 )
+
+
+    def test_sessions_v31_gate_prevents_large_recent_regime_becoming_level(self):
+        complete = _observations(days=30)
+        values = complete["value"].to_numpy(dtype=np.float64).copy()
+        # Simulate a recent 2x Sessions regime followed by a return to the
+        # seasonal baseline. The V3.1 3-sigma rule rejects shifted residuals
+        # from Level training; unguarded V4 can absorb the uplift.
+        shifted_start = len(values) - 6 * 30
+        recovery_start = len(values) - 22
+        values[shifted_start:recovery_start] *= 2.0
+        complete["value"] = values
+
+        ungated_model, _ = build_formula_v3_walk_forward(
+            complete, config=_config()
+        )
+        guarded_config = _config()
+        guarded_config["level_profiles"] = {
+            "SHAD_RUBIKA_SESSIONS": {
+                "level_window_hours": 6,
+                "level_exclusion_hours": 0.5,
+                "minimum_level_samples": 90,
+                "level_admission_sigma_limit": 3.0,
+                "level_admission_sigma_floor_log": 0.07,
+            }
+        }
+        guarded_model, metadata = build_formula_v3_walk_forward(
+            complete, config=guarded_config
+        )
+
+        ungated_level = float(ungated_model["level"].iloc[-1])
+        guarded_level = float(guarded_model["level"].iloc[-1])
+        actual = float(complete["value"].iloc[-1])
+        ungated_expected = float(ungated_model["expected"].iloc[-1])
+        guarded_expected = float(guarded_model["expected"].iloc[-1])
+
+        self.assertGreater(ungated_level, 0.35)
+        self.assertLess(abs(guarded_level), 0.10)
+        self.assertGreater(ungated_expected, actual * 1.5)
+        self.assertLess(guarded_expected, actual * 1.10)
+        effective = metadata["diagnostics"]["effective_level_parameters"]
+        self.assertEqual(effective["admission_sigma_limit"], 3.0)
+        self.assertEqual(effective["admission_sigma_floor_log"], 0.07)
 
     def test_valid_unactivated_baseline_is_attached_as_preview_not_core_activation(self):
         series_id = "SHAD_RUBIKA_SESSIONS"
