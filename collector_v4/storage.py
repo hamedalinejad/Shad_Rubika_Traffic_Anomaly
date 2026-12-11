@@ -787,6 +787,21 @@ class GraphStore:
             ).fetchall()
         return {str(status).casefold(): int(count) for status, count in rows}
 
+    def historical_chunk_status_counts(self, ranges) -> dict[str, int]:
+        """Verify the exact persisted initial-backfill chunk boundaries."""
+        counts: dict[str, int] = {}
+        with self._connect(self.hot_path) as conn:
+            for raw_start, raw_end in ranges:
+                start_ms, end_ms = int(raw_start), int(raw_end)
+                row = conn.execute(
+                    """SELECT status FROM collection_chunks
+                       WHERE start_ms=? AND end_ms=? AND historical_backfill=1""",
+                    (start_ms, end_ms),
+                ).fetchone()
+                status = str(row[0]).casefold() if row else "missing"
+                counts[status] = counts.get(status, 0) + 1
+        return counts
+
     def pending_chunk_records(self, limit: int = 2) -> list[tuple[int, int, bool]]:
         """Return retryable transport work and preserve its original fetch intent."""
         limit = max(1, min(100, int(limit)))
