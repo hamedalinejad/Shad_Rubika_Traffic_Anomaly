@@ -567,6 +567,14 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
             expected_initial_ranges = _chunk_ranges(
                 requested_from, requested_to, initial_chunk_days
             )
+            # Check the actual usable points in every historical chunk. A
+            # previous successful API result and a latest timestamp do not prove
+            # that the current Hot/Cold databases still contain that history.
+            store.reconcile_initial_chunk_coverage(
+                expected_initial_ranges,
+                interval_seconds=interval_seconds,
+                minimum_coverage_ratio=minimum_storage_coverage,
+            )
             initial_chunk_status = store.historical_chunk_status_counts(
                 expected_initial_ranges
             )
@@ -645,14 +653,15 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
             # Rebuild the recovery ledger from the actual Hot/Cold rows when a
             # formerly completed history has lost data. This repairs successful
             # ledger rows that no longer describe the contents of SQLite.
-            if initial_complete or float(stored_coverage.get("coverage_ratio") or 0.0) < minimum_storage_coverage:
+            if not (initial_complete and initial_window_healthy):
                 if initial_complete:
                     store.mark_initial_collection_incomplete(
-                        "Stored Hot/Cold coverage or original history bounds no longer match the completed initial collection."
+                        "Stored Hot/Cold coverage, original bounds or exact historical chunk integrity no longer matches the completed initial collection."
                     )
                 incomplete_ranges = store.reconcile_initial_chunk_coverage(
                     expected_initial_ranges,
                     interval_seconds=interval_seconds,
+                    minimum_coverage_ratio=minimum_storage_coverage,
                 )
                 if incomplete_ranges:
                     print(
