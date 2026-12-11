@@ -1430,6 +1430,14 @@ def build_live_formula_v3_shadow(
             sid: {"status": "live_disabled", "reason": "Formula v3 is disabled in baseline.json.", "points": []}
             for sid in requested
         }
+    formula_config_sha256 = hashlib.sha256(
+        json.dumps(
+            formula_cfg,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        ).encode("utf-8")
+    ).hexdigest()
     core_baseline_store, core_baseline_signature, core_baseline_store_meta = (
         _active_core_baseline_store(
             project_root,
@@ -1506,6 +1514,10 @@ def build_live_formula_v3_shadow(
                             "cache_source": "collector_v4_raw_revision",
                             "history_context_start_ms": lower_ms,
                             "history_context_end_ms": upper_ms,
+                            "formula_config_sha256": formula_config_sha256,
+                            "source_data_version_id": (
+                                (cached_diagnostics.get("collector_v4_source_audit") or {}).get("data_version_id")
+                            ),
                         })
                         _apply_feed_freshness(
                             cached, cached_diagnostics, project_root, series_id,
@@ -1578,6 +1590,10 @@ def build_live_formula_v3_shadow(
                                 "calculation_mode": "persistent_checkpoint_reuse",
                                 "history_context_start_ms": lower_ms,
                                 "history_context_end_ms": upper_ms,
+                                "formula_config_sha256": formula_config_sha256,
+                                "source_data_version_id": (
+                                    (diagnostics.get("collector_v4_source_audit") or {}).get("data_version_id")
+                                ),
                             })
                             _apply_feed_freshness(
                                 checkpoint_points, diagnostics, project_root,
@@ -1692,6 +1708,8 @@ def build_live_formula_v3_shadow(
                         "collector_v4_rows": len(v4_rows),
                         "history_source": "collector_v4_hot_cold_sqlite",
                         "collector_v4_source_audit": source_audit,
+                        "formula_config_sha256": formula_config_sha256,
+                        "source_data_version_id": source_audit.get("data_version_id"),
                     })
                     cached_diagnostics.setdefault("minimum_global_calibration_samples", minimum_calibration_samples)
                     _apply_feed_freshness(
@@ -1841,6 +1859,8 @@ def build_live_formula_v3_shadow(
                         "historical_context_source": artifact_fingerprint,
                         "historical_context_artifact": artifact_path,
                         "collector_v4_source_audit": source_audit,
+                        "source_data_version_id": source_audit.get("data_version_id"),
+                        "formula_config_sha256": formula_config_sha256,
                         "collector_v4_revision_token": revision_token,
                         "active_core_baseline": active_baseline_meta,
                         "active_core_baseline_store": core_baseline_store_meta,
@@ -1940,6 +1960,8 @@ def build_live_formula_v3_shadow(
                     "collector_v4_source_audit": source_audit,
                     "cache_source": "collector_v4_raw_revision" if revision_token is not None else "collector_v4_content_digest",
                     "collector_v4_revision_token": revision_token,
+                    "source_data_version_id": source_audit.get("data_version_id"),
+                    "formula_config_sha256": formula_config_sha256,
                 })
                 # Same-slot previous-week value is a causal seasonal-naive
                 # benchmark. It is included only when that exact past slot exists.
