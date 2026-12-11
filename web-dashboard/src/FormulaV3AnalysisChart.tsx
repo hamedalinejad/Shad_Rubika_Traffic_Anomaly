@@ -605,7 +605,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       lastValueVisible: true,
       priceLineVisible: false,
       crosshairMarkerVisible: true,
-      autoscaleInfoProvider: (original) => {
+      autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => {
         const info = original();
         if (!info) return null;
         return {
@@ -625,7 +625,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       lastValueVisible: true,
       priceLineVisible: true,
       crosshairMarkerVisible: true,
-      autoscaleInfoProvider: (original) => {
+      autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => {
         const info = original();
         if (!info) return null;
         return {
