@@ -235,12 +235,14 @@ def append_formula_v4_points(
             )
         return True
 
-    history_residual = pd.to_numeric(
-        history_columns.get("residual", []), errors="coerce"
-    ).to_numpy(dtype=np.float64)
-    history_sigma = pd.to_numeric(
-        history_columns.get("sigma", []), errors="coerce"
-    ).to_numpy(dtype=np.float64)
+    history_residual = np.asarray(
+        pd.to_numeric(history_columns.get("residual", []), errors="coerce"),
+        dtype=np.float64,
+    )
+    history_sigma = np.asarray(
+        pd.to_numeric(history_columns.get("sigma", []), errors="coerce"),
+        dtype=np.float64,
+    )
     history_has_reference = np.asarray([
         _bool(value)
         for value in history_columns.get("has_reference", [False] * len(history_timestamps))
