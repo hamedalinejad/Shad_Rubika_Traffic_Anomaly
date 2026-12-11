@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / "web-dashboard"))
 
 from src.baseline_v3_model import build_formula_v3_walk_forward
 from src.formula_v4_incremental import append_formula_v4_points
-from web_dashboard_live_formula_v3 import _checkpoint_prefix_is_unchanged
+from dashboard_api.web_dashboard_live_formula_v3 import _checkpoint_prefix_is_unchanged
 
 
 GRID_MS = 120_000
