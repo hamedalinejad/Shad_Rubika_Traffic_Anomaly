@@ -1372,7 +1372,7 @@ def build_formula_v3_walk_forward(
     metadata = {
         "algorithm": "causal_weekly_reference_adaptive_level_hierarchical_error_calibration_v4",
         "algorithm_version": 4,
-        "algorithm_revision": "4.2.0",
+        "algorithm_revision": "4.3.0",
         "level_mask_version": 5,
         "artifact_schema_version": 3,
         "expected_output_scale": "raw",
