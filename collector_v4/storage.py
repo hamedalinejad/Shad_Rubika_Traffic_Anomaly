@@ -764,6 +764,8 @@ class GraphStore:
         self,
         start_ms: int | None = None,
         end_ms: int | None = None,
+        *,
+        historical_backfill: bool | None = None,
     ) -> dict[str, int]:
         """Count durable chunk outcomes intersecting an optional time window."""
         clauses: list[str] = []
@@ -774,6 +776,9 @@ class GraphStore:
         if end_ms is not None:
             clauses.append("start_ms < ?")
             params.append(int(end_ms))
+        if historical_backfill is not None:
+            clauses.append("historical_backfill = ?")
+            params.append(int(historical_backfill))
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         with self._connect(self.hot_path) as conn:
             rows = conn.execute(
@@ -884,12 +889,12 @@ class GraphStore:
                 ).fetchone()[0]
                 chunk_count = conn.execute("SELECT COUNT(*) FROM collection_chunks").fetchone()[0]
                 warning_counts = conn.execute(
-                    "SELECT COALESCE(SUM(conflicts),0),COALESCE(SUM(invalid_points),0) "
-                    "FROM collection_chunks"
+                    "SELECT COALESCE(SUM(conflicts),0),COALESCE(SUM(invalid_points),0),"
+                    "COALESCE(SUM(off_grid_points),0) FROM collection_chunks"
                 ).fetchone()
             if int(chunk_count or 0) > 0 and int(unresolved or 0) == 0:
                 has_quality_warnings = bool(
-                    warning_counts and (int(warning_counts[0] or 0) > 0 or int(warning_counts[1] or 0) > 0)
+                    warning_counts and any(int(value or 0) > 0 for value in warning_counts)
                 )
                 initial["status"] = (
                     "success_with_quality_warnings" if has_quality_warnings else "success"
