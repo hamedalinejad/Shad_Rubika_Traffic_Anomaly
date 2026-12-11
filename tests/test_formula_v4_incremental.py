@@ -240,7 +240,9 @@ class FormulaV4IncrementalTests(unittest.TestCase):
                 cache, "SHAD_RUBIKA_SESSIONS", "config-signature",
                 "collector-revision-1", model, diagnostics,
             )
-            records = model.to_dict(orient="records")
+            records = json.loads(model.to_json(
+                orient="records", double_precision=15, force_ascii=False
+            ))
             records[-2]["timestamp_ms"] = records[-1]["timestamp_ms"]
             corrupted = zlib.compress(
                 json.dumps(records, allow_nan=False).encode("utf-8")
