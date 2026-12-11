@@ -72,7 +72,8 @@ def _profile_config(config: dict[str, Any], series_id: str) -> dict[str, Any]:
             key: value for key, value in profile.items()
             if key in {
                 "level_window_hours", "level_exclusion_hours",
-                "minimum_level_samples",
+                "minimum_level_samples", "level_admission_sigma_limit",
+                "level_admission_sigma_floor_log",
             }
         })
     return cfg
@@ -102,6 +103,14 @@ def append_formula_v4_points(
     winsor_clip_scale = float(cfg.get("winsor_clip_scale", 4.0))
     max_level_abs_log = float(cfg.get("max_level_abs_log", 0.80))
     max_level_step_log_per_sample = float(cfg.get("max_level_step_log_per_sample", 0.003))
+    raw_level_admission_sigma_limit = cfg.get("level_admission_sigma_limit")
+    level_admission_sigma_limit = (
+        None if raw_level_admission_sigma_limit in (None, "")
+        else float(raw_level_admission_sigma_limit)
+    )
+    level_admission_sigma_floor_log = float(
+        cfg.get("level_admission_sigma_floor_log", 0.07)
+    )
     calibration_primary_days = float(cfg.get("calibration_primary_days", 56))
     calibration_fallback_days = float(cfg.get("calibration_fallback_days", 14))
     calibration_min_primary_samples = int(cfg.get("calibration_min_primary_samples", 4))
@@ -239,15 +248,35 @@ def append_formula_v4_points(
             )
         )
         eligible = bool(valid_residual and has_reference)
+        admission_sigma = (
+            max(sigma, level_admission_sigma_floor_log)
+            if np.isfinite(sigma) else float("nan")
+        )
+        level_base_compatible = eligible
+        if level_admission_sigma_limit is not None:
+            level_base_compatible = bool(
+                level_base_compatible and np.isfinite(admission_sigma)
+                and abs(residual) < level_admission_sigma_limit * admission_sigma
+            )
 
         # local_trend is evaluated on the delayed residual axis at t+exclusion;
         # therefore the current residual is included in its own local median.
+        trend_history_mask = (
+            history.get("has_reference", pd.Series(False, index=history.index)).map(_bool)
+            & np.isfinite(pd.to_numeric(history["residual"], errors="coerce"))
+            & np.isfinite(pd.to_numeric(history["sigma"], errors="coerce"))
+        )
+        if level_admission_sigma_limit is not None:
+            history_residual = pd.to_numeric(history["residual"], errors="coerce")
+            history_sigma = np.maximum(
+                pd.to_numeric(history["sigma"], errors="coerce"),
+                level_admission_sigma_floor_log,
+            )
+            trend_history_mask &= (
+                np.abs(history_residual) < level_admission_sigma_limit * history_sigma
+            )
         trend_history = _window(
-            history.loc[
-                history.get("has_reference", pd.Series(False, index=history.index)).map(_bool)
-                & np.isfinite(pd.to_numeric(history["residual"], errors="coerce"))
-                & np.isfinite(pd.to_numeric(history["sigma"], errors="coerce"))
-            ],
+            history.loc[trend_history_mask],
             timestamp,
             -3_600_000,
             0,
@@ -257,12 +286,12 @@ def append_formula_v4_points(
             errors="coerce",
         ).to_numpy(dtype=np.float64)
         trend_values = trend_values[np.isfinite(trend_values)]
-        if eligible:
+        if level_base_compatible:
             trend_values = np.append(trend_values, residual)
         local_trend = float(np.median(trend_values)) if trend_values.size else float("nan")
         detrended_residual = (
             residual - local_trend
-            if eligible and np.isfinite(local_trend) else float("nan")
+            if level_base_compatible and np.isfinite(local_trend) else float("nan")
         )
 
         adaptation_history = _window(
@@ -281,16 +310,39 @@ def append_formula_v4_points(
         adaptation_scale = max(adaptation_scale_floor, adaptation_scale)
         winsor_radius = max(adaptation_scale_floor, winsor_clip_scale * adaptation_scale)
 
+        prior_history_mask = (
+            history.get("has_reference", pd.Series(False, index=history.index)).map(_bool)
+            & np.isfinite(pd.to_numeric(history["residual"], errors="coerce"))
+            & np.isfinite(pd.to_numeric(history["sigma"], errors="coerce"))
+        )
+        if level_admission_sigma_limit is not None:
+            history_residual = pd.to_numeric(history["residual"], errors="coerce")
+            history_admission_sigma = np.maximum(
+                pd.to_numeric(history["sigma"], errors="coerce"),
+                level_admission_sigma_floor_log,
+            )
+            prior_history_mask &= (
+                np.abs(history_residual)
+                < level_admission_sigma_limit * history_admission_sigma
+            )
         prior_history = _window(
-            history.loc[history.get("has_reference", pd.Series(False, index=history.index)).map(_bool)],
+            history.loc[prior_history_mask],
             timestamp,
             -level_window_ms - exclusion_ms,
             -exclusion_ms,
         )
         prior_level = _median_field(prior_history, "residual")
+        level_center_compatible = bool(
+            level_base_compatible and np.isfinite(prior_level)
+        )
+        if level_admission_sigma_limit is not None and level_center_compatible:
+            level_center_compatible = bool(
+                abs(residual - prior_level)
+                < level_admission_sigma_limit * admission_sigma
+            )
         first_winsorized = (
             float(np.clip(residual, prior_level - winsor_radius, prior_level + winsor_radius))
-            if eligible and np.isfinite(prior_level) else float("nan")
+            if level_center_compatible else float("nan")
         )
         preliminary_history = _window(
             history, timestamp,
@@ -303,7 +355,7 @@ def append_formula_v4_points(
                 preliminary_level - winsor_radius,
                 preliminary_level + winsor_radius,
             ))
-            if eligible and np.isfinite(preliminary_level) else float("nan")
+            if level_center_compatible and np.isfinite(preliminary_level) else float("nan")
         )
         level_history = _window(
             history, timestamp,
