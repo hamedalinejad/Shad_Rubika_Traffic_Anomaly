@@ -267,6 +267,19 @@ class FormulaV4IncrementalTests(unittest.TestCase):
         self.assertEqual(count, 2)
         self.assertEqual(len(new_rows), 2)
 
+    def test_revision_without_new_canonical_rows_reuses_checkpoint(self):
+        complete = _observations(days=2)
+        checkpoint = pd.DataFrame({
+            "timestamp_ms": complete["baseline_slot_timestamp_ms"].to_numpy(),
+            "value_raw": complete["value"].to_numpy(),
+        })
+        ok, new_rows, count = _checkpoint_prefix_is_unchanged(
+            checkpoint, complete
+        )
+        self.assertTrue(ok)
+        self.assertTrue(new_rows.empty)
+        self.assertEqual(count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
