@@ -222,6 +222,13 @@ def build_formula_v3_walk_forward(
         & np.isfinite(active_baseline_count)
         & (active_baseline_count >= 1.0)
     )
+    if "active_baseline_source" in ordered.columns:
+        active_baseline_source = (
+            ordered.loc[valid, "active_baseline_source"]
+            .fillna("").astype(str).to_numpy(dtype=object)
+        )
+    else:
+        active_baseline_source = np.full(n, "active_core_baseline", dtype=object)
 
     base = np.full(n, np.nan, dtype=np.float64)
     sigma = np.full(n, np.nan, dtype=np.float64)
@@ -326,7 +333,12 @@ def build_formula_v3_walk_forward(
     seasonal_base_source = np.full(
         n, "six_week_formula_reference", dtype=object
     )
-    seasonal_base_source[active_baseline_mask] = "active_core_baseline"
+    active_source_labels = np.where(
+        active_baseline_source != "",
+        active_baseline_source,
+        "active_core_baseline",
+    )
+    seasonal_base_source[active_baseline_mask] = active_source_labels[active_baseline_mask]
 
     residual = x - base
     valid_reference_support = (reference_count > 0) | active_baseline_mask
@@ -1228,7 +1240,7 @@ def build_formula_v3_walk_forward(
         "minimum_reference_weeks": minimum_reference_weeks,
         "minimum_level_samples": minimum_level_samples,
         "readiness_policy_version": 4,
-        "reference_sigma_formula": "active READY Core Baseline log-scale spread when present; otherwise 1.4826 * MAD of up to 42 six-week references; descriptive only and not used to size bands",
+        "reference_sigma_formula": "active READY or fully validated candidate Core Baseline log-scale spread when present; otherwise 1.4826 * MAD of up to 42 six-week references; descriptive only and not used to size bands",
         "adaptation_scale_formula": "max(1.4826 * rolling median absolute residual after local 1h median trend removal, configured per-series floor)",
         "level_admission_policy": "two causal winsorization stages around prior robust Level; current rolling sample count required; frozen Level remains auditable but its applied correction is zero when support is stale; no residual/sigma hard rejection",
         "level_window": f"[t-{level_window_hours + level_exclusion_hours:g}h, t-{level_exclusion_hours:g}h]",
