@@ -1,9 +1,12 @@
 """Incremental Formula V4 equivalence and checkpoint invalidation tests."""
 from __future__ import annotations
 
+import json
+import sqlite3
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -189,15 +192,14 @@ class FormulaV4IncrementalTests(unittest.TestCase):
         )
 
     def test_checkpoint_is_durable_and_invalidated_by_source_or_config_revision(self):
-        frame = pd.DataFrame({
-            "timestamp_ms": [60_000, 180_000, 300_000],
-            "value_raw": [100.0, 101.0, 102.0],
-            "calibrated": [False, True, True],
-            "level": [0.0, 0.01, 0.02],
-        })
+        model, _metadata = build_formula_v3_walk_forward(
+            _observations(days=14), config=_config()
+        )
+        frame = model.copy()
+        last_timestamp = int(frame["timestamp_ms"].iloc[-1])
         diagnostics = {
             "calculation_mode": "full_rebuild",
-            "latest_input_timestamp_ms": 300_000,
+            "latest_input_timestamp_ms": last_timestamp,
         }
         with tempfile.TemporaryDirectory() as temporary:
             cache = Path(temporary) / "formula_v4_checkpoint.sqlite"
@@ -225,6 +227,46 @@ class FormulaV4IncrementalTests(unittest.TestCase):
                 cache, "SHAD_RUBIKA_SESSIONS", "config-signature",
                 "collector-revision-2",
             ))
+
+    def test_corrupt_or_incomplete_checkpoint_fails_closed(self):
+        model, _metadata = build_formula_v3_walk_forward(
+            _observations(days=14), config=_config()
+        )
+        last_timestamp = int(model["timestamp_ms"].iloc[-1])
+        diagnostics = {"latest_input_timestamp_ms": last_timestamp}
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = Path(temporary) / "formula_v4_checkpoint.sqlite"
+            _write_checkpoint(
+                cache, "SHAD_RUBIKA_SESSIONS", "config-signature",
+                "collector-revision-1", model, diagnostics,
+            )
+            records = model.to_dict(orient="records")
+            records[-2]["timestamp_ms"] = records[-1]["timestamp_ms"]
+            corrupted = zlib.compress(
+                json.dumps(records, allow_nan=False).encode("utf-8")
+            )
+            with sqlite3.connect(str(cache)) as connection:
+                connection.execute(
+                    "UPDATE formula_v4_live_checkpoint SET history_zlib = ? WHERE series_id = ?",
+                    (corrupted, "SHAD_RUBIKA_SESSIONS"),
+                )
+            self.assertIsNone(_read_checkpoint(
+                cache, "SHAD_RUBIKA_SESSIONS", "config-signature"
+            ))
+
+    def test_checkpoint_writer_rejects_missing_continuation_state(self):
+        incomplete = pd.DataFrame({
+            "timestamp_ms": [60_000],
+            "value_raw": [100.0],
+            "value_log1p": [np.log1p(100.0)],
+        })
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = Path(temporary) / "formula_v4_checkpoint.sqlite"
+            with self.assertRaisesRegex(ValueError, "incomplete Formula V4 checkpoint"):
+                _write_checkpoint(
+                    cache, "SHAD_RUBIKA_SESSIONS", "config-signature",
+                    "collector-revision-1", incomplete, {},
+                )
 
     def test_checkpoint_accepts_pure_append_and_rejects_edits_deletions_and_late_rows(self):
         complete = _observations(days=2)
