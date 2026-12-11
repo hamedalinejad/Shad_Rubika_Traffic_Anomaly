@@ -683,6 +683,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         barSpacing: 7,
         fixLeftEdge: false,
         fixRightEdge: false,
+        tickMarkFormatter: visibleTimeFormatter,
       },
       localization: { locale: "en-GB", timeFormatter: visibleTimeFormatter },
       handleScale: {
