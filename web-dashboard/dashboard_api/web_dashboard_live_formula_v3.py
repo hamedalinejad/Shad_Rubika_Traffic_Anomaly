@@ -747,8 +747,12 @@ def _read_checkpoint(
             ]
             if not delta_frame.empty:
                 frame = pd.concat([frame, delta_frame], ignore_index=True)
-        diagnostics = json.loads(diagnostics_raw or "{}")
         expected_last_timestamp = int(last_ms)
+        frame = frame.loc[
+            pd.to_numeric(frame["timestamp_ms"], errors="coerce")
+            >= expected_last_timestamp - _CHECKPOINT_RETENTION_MS
+        ].reset_index(drop=True)
+        diagnostics = json.loads(diagnostics_raw or "{}")
     except Exception:
         # A corrupt or legacy-encoded checkpoint is a cache miss, never a
         # reason to compromise the authoritative Collector V4 rebuild path.
