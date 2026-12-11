@@ -37,13 +37,147 @@ _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LOCK = threading.RLock()
 _ARTIFACT_CACHE: dict[str, tuple[int, int, str, list[dict[str, Any]]]] = {}
 _CORE_BASELINE_STORE_LOCK = threading.RLock()
-_CORE_BASELINE_STORES: dict[str, tuple[Any, tuple]] = {}
+_CORE_BASELINE_STORES: dict[str, tuple[Any, tuple, tuple]] = {}
+def _unactivated_baseline_version_signature(
+    baseline_root: Path,
+    panel_map: dict[str, str],
+) -> tuple:
+    """Cheaply detect candidate-version additions/changes without hashing Parquet."""
+    signature: list[tuple] = []
+    for series_id, folder in sorted(panel_map.items()):
+        panel_root = baseline_root / folder
+        pointer_file = panel_root / "active.json"
+        if pointer_file.is_file():
+            # A present pointer, even if malformed, must not silently fall back
+            # to an unactivated version.
+            signature.append((series_id, "active_pointer_present"))
+            continue
+        versions_root = panel_root / "versions"
+        try:
+            version_dirs = sorted(
+                (item for item in versions_root.iterdir() if item.is_dir()),
+                key=lambda item: item.name,
+            )
+            root_stat = versions_root.stat()
+            signature.append((
+                series_id, int(root_stat.st_mtime_ns), int(root_stat.st_size)
+            ))
+        except OSError:
+            signature.append((series_id, "no_versions"))
+            continue
+        for version_dir in version_dirs:
+            values: list[Any] = [series_id, version_dir.name]
+            for filename in ("manifest.json", "baseline.parquet"):
+                try:
+                    stat = (version_dir / filename).stat()
+                    values.extend((int(stat.st_mtime_ns), int(stat.st_size)))
+                except OSError:
+                    values.extend((0, 0))
+            signature.append(tuple(values))
+    return tuple(signature)
+
+
+def _load_unactivated_baseline_candidates(
+    store: Any,
+    baseline_root: Path,
+    panel_map: dict[str, str],
+) -> dict[str, dict[str, Any]]:
+    """Load the newest fully validated version only for series with no pointer.
+
+    This is a read-only Formula V4 preview fallback. It never writes active.json
+    and never changes the Baseline selected by Core for production decisions.
+    """
+    from core.baseline_store import _manifest_min_samples_ready
+    from core.baseline_versions import active_path, artifact_path, validate_version
+
+    candidates: dict[str, dict[str, Any]] = {}
+    store._formula_v4_candidate_pointers = {}
+    for series_id, folder in sorted(panel_map.items()):
+        if store.active_pointer_for_series(series_id):
+            continue
+        pointer_file = active_path(baseline_root, folder)
+        if pointer_file.is_file():
+            # A corrupt or mismatched active pointer is a fail-closed state.
+            continue
+        versions_root = baseline_root / folder / "versions"
+        try:
+            version_dirs = [
+                item for item in versions_root.iterdir() if item.is_dir()
+            ]
+        except OSError:
+            continue
+
+        def candidate_order(version_dir: Path) -> tuple[str, int, str]:
+            try:
+                manifest = _read_json(version_dir / "manifest.json")
+                created = str(manifest.get("created_at_utc") or "")
+            except Exception:
+                created = ""
+            try:
+                modified = int(version_dir.stat().st_mtime_ns)
+            except OSError:
+                modified = 0
+            return created, modified, version_dir.name
+
+        version_dirs.sort(key=candidate_order, reverse=True)
+        for version_dir in version_dirs:
+            baseline_id = version_dir.name
+            report = validate_version(
+                baseline_root,
+                folder,
+                baseline_id,
+                expected_series_id=series_id,
+            )
+            if not report.get("ok"):
+                continue
+            manifest = report.get("manifest")
+            if not isinstance(manifest, dict):
+                continue
+            try:
+                minimum_samples = _manifest_min_samples_ready(manifest)
+            except ValueError:
+                continue
+            try:
+                path = artifact_path(baseline_root, folder, baseline_id)
+                loaded = store._ingest_file(
+                    path,
+                    series_id_override=series_id,
+                    kind="parquet",
+                    min_samples_ready=minimum_samples,
+                    baseline_id=baseline_id,
+                )
+            except Exception:
+                loaded = False
+            if not loaded:
+                continue
+
+            stored_manifest = dict(manifest)
+            stored_manifest["_min_samples_ready"] = minimum_samples
+            store._manifest_by_series[series_id] = stored_manifest
+            pointer = {
+                "panel_folder": folder,
+                "baseline_id": baseline_id,
+                "legacy": False,
+                "artifact": str(path),
+                "candidate_not_activated": True,
+            }
+            store._formula_v4_candidate_pointers[series_id] = pointer
+            candidates[series_id] = {
+                "baseline_id": baseline_id,
+                "panel_folder": folder,
+                "minimum_samples_ready": minimum_samples,
+                "artifact": str(path),
+            }
+            break
+    return candidates
+
+
 def _active_core_baseline_store(
     project_root: Path,
     registry: dict[str, dict[str, Any]],
     requested_series_ids: list[str],
 ) -> tuple[Any | None, tuple, dict[str, Any]]:
-    """Load only validated active Core Baseline pointers for requested series."""
+    """Load active Core Baselines and validated, non-activated preview candidates."""
     try:
         core_config = _read_json(project_root / "config" / "core.json")
         baseline_config = core_config.get("baseline") or {}
@@ -76,33 +210,69 @@ def _active_core_baseline_store(
         )
         with _CORE_BASELINE_STORE_LOCK:
             cached = _CORE_BASELINE_STORES.get(store_key)
-            if cached is None:
+            candidate_signature = _unactivated_baseline_version_signature(
+                baseline_root, panel_map
+            )
+            rebuild = cached is None
+            if cached is not None:
+                cached_store, cached_active_signature, cached_candidate_signature = cached
+                current_active_signature = cached_store.active_signature()
+                rebuild = (
+                    current_active_signature != cached_active_signature
+                    or candidate_signature != cached_candidate_signature
+                )
+            if rebuild:
                 store = BaselineStore(
                     root=str(baseline_root),
                     auto_discover=False,
                     panel_map=panel_map,
                 )
                 store.load()
-                signature = store.active_signature()
-            else:
-                store, previous_signature = cached
-                _changed, signature = store.reload_if_active_changed(
-                    previous=previous_signature
+                candidate_series = _load_unactivated_baseline_candidates(
+                    store, baseline_root, panel_map
                 )
-            _CORE_BASELINE_STORES[store_key] = (store, signature)
+                active_signature = store.active_signature()
+                candidate_signature = _unactivated_baseline_version_signature(
+                    baseline_root, panel_map
+                )
+                _CORE_BASELINE_STORES[store_key] = (
+                    store, active_signature, candidate_signature
+                )
+            else:
+                store = cached_store
+                candidate_series = {
+                    series_id: {
+                        "baseline_id": pointer.get("baseline_id"),
+                        "panel_folder": pointer.get("panel_folder"),
+                        "artifact": pointer.get("artifact"),
+                    }
+                    for series_id, pointer in (
+                        getattr(store, "_formula_v4_candidate_pointers", {}) or {}
+                    ).items()
+                }
+                active_signature = cached_active_signature
 
         active_series = [
             series_id for series_id in panel_map
             if store.active_pointer_for_series(series_id)
         ]
-        return store, signature, {
-            "status": "active" if active_series else "not_activated",
-            "reason": None if active_series else (
-                "No validated active.json Baseline pointer exists for the requested series."
+        candidate_ids = sorted(candidate_series)
+        effective_signature = (active_signature, candidate_signature)
+        status = (
+            "active" if active_series else
+            "candidate_not_activated" if candidate_ids else
+            "not_activated"
+        )
+        return store, effective_signature, {
+            "status": status,
+            "reason": None if active_series or candidate_ids else (
+                "No validated active pointer or valid unactivated Baseline version exists."
             ),
             "root": str(baseline_root),
             "mapped_series": len(panel_map),
             "active_series": active_series,
+            "validated_candidate_series": candidate_ids,
+            "candidate_baselines": candidate_series,
         }
     except Exception as exc:
         return None, (), {
