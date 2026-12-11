@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "web-dashboard"))
 from src.baseline_v3_model import build_formula_v3_walk_forward
 from src.formula_v4_incremental import append_formula_v4_points
 from dashboard_api.web_dashboard_live_formula_v3 import (
+    _attach_active_core_baseline,
     _checkpoint_prefix_is_unchanged,
     _read_checkpoint,
     _write_checkpoint,
@@ -127,6 +128,63 @@ class FormulaV4IncrementalTests(unittest.TestCase):
                     actual[field].astype(str).tolist(),
                     expected[field].astype(str).tolist(),
                 )
+
+    def test_valid_unactivated_baseline_is_attached_as_preview_not_core_activation(self):
+        series_id = "SHAD_RUBIKA_SESSIONS"
+
+        class CandidateStore:
+            _formula_v4_candidate_pointers = {
+                series_id: {
+                    "baseline_id": "candidate-001",
+                    "panel_folder": "shad_sessions",
+                    "artifact": "data/baseline/shad_sessions/versions/candidate-001/baseline.parquet",
+                }
+            }
+
+            def active_pointer_for_series(self, requested_series_id):
+                self.assert_series(requested_series_id)
+                return None
+
+            def manifest_for_series(self, requested_series_id):
+                self.assert_series(requested_series_id)
+                return {"_min_samples_ready": 100}
+
+            def lookup(self, requested_series_id, weekday_index, slot_index):
+                self.assert_series(requested_series_id)
+                self.assertGreaterEqual(weekday_index, 0)
+                self.assertGreaterEqual(slot_index, 0)
+                return {
+                    "status": "READY",
+                    "median": 1_200.0,
+                    "count": 150,
+                    "robust_sigma": 100.0,
+                }
+
+            @staticmethod
+            def assert_series(requested_series_id):
+                if requested_series_id != series_id:
+                    raise AssertionError(requested_series_id)
+
+        source = pd.DataFrame({
+            "baseline_slot_timestamp_ms": [60_000, 180_000],
+        })
+        prepared, metadata = _attach_active_core_baseline(
+            source, series_id, CandidateStore()
+        )
+        self.assertEqual(metadata["status"], "candidate_not_activated")
+        self.assertTrue(metadata["core_activation_required"])
+        self.assertEqual(metadata["baseline_id"], "candidate-001")
+        self.assertEqual(metadata["matched_ready_slots"], 2)
+        self.assertTrue(prepared["active_baseline_ready"].all())
+        self.assertTrue(
+            prepared["active_baseline_source"].eq("validated_candidate_baseline").all()
+        )
+        np.testing.assert_allclose(
+            prepared["active_baseline_log1p"].to_numpy(dtype=float),
+            np.log1p(1_200.0),
+            rtol=0.0,
+            atol=1e-12,
+        )
 
     def test_checkpoint_is_durable_and_invalidated_by_source_or_config_revision(self):
         frame = pd.DataFrame({
