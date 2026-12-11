@@ -47,6 +47,10 @@ The old hard rejection gates have been removed:
 
 They are replaced by two causal Winsorization stages around robust Level estimates. Large values are clipped to the permitted local range rather than discarded from the adaptation source. The model still requires qualified seasonal reference evidence before a row can train Level.
 
+The default V4 path uses causal Winsorization without a hard ReferenceSigma rejection. A series may explicitly configure `level_admission_sigma_limit` to restore the V3.1-compatible admission contract for Level training: a residual must first be within the configured number of admission sigmas from Seasonal Base, then within the same limit from the causal prior Level. The optional `level_admission_sigma_floor_log` is used only for these admission tests; it does not change ReferenceSigma, AdaptationScale, prediction bands, or calibration width.
+
+Shad/Rubika Sessions currently opts into the V3.1-compatible 3-sigma gate with a 0.07 log1p admission floor, pending actual-data Replay. Shad/Rubika Traffic does not enable this gate and keeps the V4 Level path. Large Sessions deviations therefore remain visible against Seasonal Base rather than being learned automatically into Level.
+
 The effective Level window and exclusion are per-series profile values. The rolling sample count reported at each timestamp is the count in the **current** Level window; it is never forward-filled from an earlier qualified window. If current evidence is insufficient, the previous Level value is frozen, but the point cannot become READY from that old value alone. Each point exposes `last_level_update_timestamp_ms` and `level_staleness_ms`, and readiness additionally requires current Level support plus a fresh update.
 
 Current carried-forward profiles are intentionally marked pending replay:
