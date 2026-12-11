@@ -6,7 +6,7 @@ fall back to the authoritative batch replay.
 """
 from __future__ import annotations
 
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left, bisect_right, insort
 from collections import defaultdict, deque
 from collections.abc import Mapping
 from typing import Any
@@ -300,6 +300,25 @@ def append_formula_v4_points(
     calibration_global: deque[tuple[int, float]] = deque()
     calibration_primary: dict[int, deque[tuple[int, float]]] = defaultdict(deque)
     calibration_secondary: dict[int, deque[tuple[int, float]]] = defaultdict(deque)
+
+    # Maintain the causal 84-day absolute-Level-candidate distribution in a
+    # sorted index. Re-sorting 72k history values for every appended sample
+    # dominated the nominal incremental path.
+    cap_samples: deque[tuple[int, float]] = deque()
+    cap_sorted_values: list[float] = []
+    cap_initial_cutoff = int(timestamps[0]) - 84 * DAY_MS
+    historical_candidates = history_columns.get("level_candidate", [])
+    historical_freeze = history_columns.get(
+        "seasonal_reference_freeze_active", [False] * len(history_timestamps)
+    )
+    for index, sample_timestamp in enumerate(history_timestamps):
+        if sample_timestamp < cap_initial_cutoff or _bool(historical_freeze[index]):
+            continue
+        candidate_value = _finite(historical_candidates[index])
+        if candidate_value is not None:
+            absolute_candidate = abs(candidate_value)
+            cap_samples.append((sample_timestamp, absolute_candidate))
+            insort(cap_sorted_values, absolute_candidate)
     if history_timestamps:
         history_local = pd.to_datetime(
             np.asarray(history_timestamps, dtype=np.int64), unit="ms", utc=True
@@ -547,17 +566,23 @@ def append_formula_v4_points(
         level_count = int(clean_values.size)
         level_candidate = float(np.median(clean_values)) if clean_values.size else float("nan")
 
-        cap_values = history_numeric_window(
-            "level_candidate",
-            timestamp,
-            -84 * DAY_MS,
-            -1,
-            not_frozen_only=True,
-        )
-        historical_cap = (
-            float(np.quantile(np.abs(cap_values), 0.99))
-            if cap_values.size >= minimum_level_samples else float("nan")
-        )
+        cap_cutoff = timestamp - 84 * DAY_MS
+        while cap_samples and cap_samples[0][0] < cap_cutoff:
+            _expired_timestamp, expired_value = cap_samples.popleft()
+            expired_position = bisect_left(cap_sorted_values, expired_value)
+            if expired_position < len(cap_sorted_values):
+                cap_sorted_values.pop(expired_position)
+        if len(cap_sorted_values) >= minimum_level_samples:
+            quantile_position = (len(cap_sorted_values) - 1) * 0.99
+            quantile_low = int(quantile_position)
+            quantile_high = min(len(cap_sorted_values) - 1, quantile_low + 1)
+            quantile_fraction = quantile_position - quantile_low
+            historical_cap = (
+                cap_sorted_values[quantile_low] * (1.0 - quantile_fraction)
+                + cap_sorted_values[quantile_high] * quantile_fraction
+            )
+        else:
+            historical_cap = float("nan")
         absolute_cap = (
             min(max_level_abs_log, max(adaptation_scale_floor, historical_cap))
             if np.isfinite(historical_cap) else max_level_abs_log
@@ -1009,6 +1034,10 @@ def append_formula_v4_points(
             calibration_global.append(calibration_sample)
             calibration_primary[primary_bucket].append(calibration_sample)
             calibration_secondary[secondary_bucket].append(calibration_sample)
+        if not seasonal_reference_freeze_active and np.isfinite(level_candidate):
+            absolute_candidate = abs(float(level_candidate))
+            cap_samples.append((timestamp, absolute_candidate))
+            insort(cap_sorted_values, absolute_candidate)
         append_history_row(row)
 
     return pd.DataFrame(output)
