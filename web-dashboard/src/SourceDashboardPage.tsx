@@ -1223,7 +1223,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
         }
       }
     }
-  }, [dashboardType, limit, rangeHours, rangeEndMs]);  }, [limit, dashboardType, rangeHours, rangeEndMs]);
+  }, [dashboardType, limit, rangeHours, rangeEndMs]);
 
   useEffect(() => {
     refreshCallback.current = refresh;
@@ -1303,7 +1303,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
     } finally {
       formulaPollInFlight.current = false;
     }
-  }, [dashboardType]);  }, [dashboardType, data?.panels]);
+  }, [dashboardType]);
 
   useEffect(() => {
     void refresh();
