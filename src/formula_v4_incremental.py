@@ -1001,7 +1001,6 @@ def append_formula_v4_points(
             "has_reference": has_reference,
             "has_level": has_level,
             "calibrated": calibrated,
-            "outside_95": outside_95,
             "anomaly_evidence": anomaly_evidence,
             "anomaly_status": anomaly_status,
             "anomaly_direction": anomaly_direction,
