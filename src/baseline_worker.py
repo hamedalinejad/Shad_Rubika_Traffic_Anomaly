@@ -1155,10 +1155,11 @@ def _run_manual(
             ready = int(preview_diagnostics.get("ready_slots") or 0)
         else:
             ready = int(builder.meta.get("ready_slots") or 0)
-        if ready <= 0 and not preview_only:
+        if ready <= 0 and (collector_v4_source or not preview_only):
             raise RuntimeError(
-                f"No READY slots were produced with min_samples_ready={min_samples_ready}. "
-                "The existing active Baseline was preserved."
+                f"{panel['series_id']}: no READY Formula V4/Baseline slots were produced "
+                f"with min_samples_ready={min_samples_ready}. "
+                "A zero-READY candidate is rejected and no artifact is published."
             )
         if stop_file.is_file():
             raise KeyboardInterrupt("Stop requested before Baseline publication.")
