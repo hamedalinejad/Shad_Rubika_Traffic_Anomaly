@@ -630,6 +630,19 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
                     print(
                         f"{graph['graph_id']}: reconstructed {repaired_rows} missing initial-backfill ledger range(s)"
                     )
+
+        recovery_limit = max(1, min(100, int(cfg.get("max_recovery_chunks_per_cycle", 2))))
+        recovery_records = store.pending_chunk_records(limit=recovery_limit)
+        recovery_ranges = [(start, end) for start, end, _historical in recovery_records]
+        ranges = list(dict.fromkeys(recovery_ranges + current_ranges))
+        historical_ranges.update(
+            (start, end)
+            for start, end, historical in recovery_records
+            if historical
+        )
+        if mode == "initial":
+            historical_ranges.update(current_ranges)
+
         # Preflight local query/configuration and credentials only after the
         # initial-backfill bounds are durable. These failures are permanent until
         # an operator corrects configuration, so block the affected ranges rather
