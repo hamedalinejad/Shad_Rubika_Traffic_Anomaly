@@ -628,12 +628,36 @@ class GraphStore:
             ).fetchone() is not None
 
     def pending_chunk_records(self, limit: int = 2) -> list[tuple[int, int, bool]]:
-        """Return retryable transport work and preserve its original fetch intent."""
+        """Return retryable work, backing off stable historical-coverage gaps.
+
+        A partial chunk caused only by a small number of missing source slots
+        was previously fetched again every two-minute collector cycle. When
+        Grafana keeps returning the same already-stored rows, that loop repeats
+        redundant records without repairing the gap. Keep transport failures
+        immediately retryable, but progressively defer coverage-only retries:
+        15 minutes, 1 hour, then 6 hours.
+        """
         limit = max(1, min(100, int(limit)))
         with self._connect(self.hot_path) as conn:
             rows = conn.execute(
                 """SELECT start_ms,end_ms,historical_backfill FROM collection_chunks
-                   WHERE status IN ('failed','in_progress','partial') AND attempts < 12
+                   WHERE status IN ('failed','in_progress','partial')
+                     AND attempts < 12
+                     AND (
+                         COALESCE(last_error,'') NOT LIKE 'Coverage incomplete:%'
+                         OR (
+                             attempts <= 1
+                             AND julianday(updated_at_utc) <= julianday('now','-15 minutes')
+                         )
+                         OR (
+                             attempts BETWEEN 2 AND 3
+                             AND julianday(updated_at_utc) <= julianday('now','-1 hour')
+                         )
+                         OR (
+                             attempts BETWEEN 4 AND 11
+                             AND julianday(updated_at_utc) <= julianday('now','-6 hours')
+                         )
+                     )
                    ORDER BY updated_at_utc ASC, start_ms ASC LIMIT ?""",
                 (limit,),
             ).fetchall()
