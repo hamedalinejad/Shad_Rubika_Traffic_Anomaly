@@ -119,7 +119,7 @@
           "level_window_hours": 1,
           "level_exclusion_hours": 0.25,
           "minimum_level_samples": 20,
-          "level_admission_sigma_limit": 3,
+          "level_admission_sigma_limit": 2.0,
           "level_admission_sigma_floor_log": 0.07,
           "level_winsorization_passes": 1,
           "level_winsor_radius_floor_log": 0.07,
@@ -141,7 +141,7 @@
       "alert_critical_streak": 10,
       "alert_critical_score": 1.5,
       "alert_critical_score_streak": 3,
-      "seasonal_reference_sigma_limit": 2.5,
+      "seasonal_reference_sigma_limit": 3.0,
       "seasonal_reference_min_log_deviation": 0.05,
       "level_profile_policy": {
         "minimum_history_days": 98,

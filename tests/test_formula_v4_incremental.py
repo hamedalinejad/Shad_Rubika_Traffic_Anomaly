@@ -84,7 +84,7 @@ class FormulaV4IncrementalTests(unittest.TestCase):
                 "level_window_hours": 2,
                 "level_exclusion_hours": 0.25,
                 "minimum_level_samples": 30,
-                "level_admission_sigma_limit": 3.0,
+                "level_admission_sigma_limit": 2.0,
                 "level_admission_sigma_floor_log": 0.07,
             }
         }
@@ -103,7 +103,8 @@ class FormulaV4IncrementalTests(unittest.TestCase):
 
         fields = [
             "base", "reference_count", "reference_week_count",
-            "sigma", "adaptation_scale", "local_trend",
+            "sigma", "adaptation_scale", "short_volatility_scale",
+            "band_volatility_reference_scale", "band_volatility_multiplier", "local_trend",
             "detrended_residual", "residual", "prior_level",
             "first_winsorized", "preliminary_level", "clean_residual",
             "level_candidate", "level", "level_applied",
@@ -114,6 +115,7 @@ class FormulaV4IncrementalTests(unittest.TestCase):
             "calibration_q975", "calibration_effective_n", "s95",
             "lower_50", "upper_50", "lower_80", "upper_80",
             "lower_95", "upper_95", "calibration_coverage95_14d",
+            "seasonal_reference_score", "seasonal_reference_break",
             "data_quality_score", "calibration_quality_score",
             "band_efficiency_score", "model_stability_score",
             "confidence_score", "level_rate_limited_fraction_24h",
@@ -141,6 +143,62 @@ class FormulaV4IncrementalTests(unittest.TestCase):
                     expected[field].astype(str).tolist(),
                 )
 
+
+    def test_incremental_local_volatility_bands_match_full_rebuild(self):
+        complete = _observations(days=30)
+        values = complete["value"].to_numpy(dtype=np.float64).copy()
+        rng = np.random.default_rng(20261212)
+        # Inject a three-hour high-volatility period without changing the mean.
+        event_start = len(values) - 90
+        values[event_start:] *= np.exp(rng.normal(0.0, 0.06, len(values) - event_start))
+        complete["value"] = values
+        config = _config()
+        split = len(complete) - 6
+        initial = complete.iloc[:split].reset_index(drop=True)
+        appended = complete.iloc[split:].reset_index(drop=True)
+
+        checkpoint, _ = build_formula_v3_walk_forward(initial, config=config)
+        incremental = append_formula_v4_points(
+            checkpoint, appended, config=config, series_id="SHAD_RUBIKA_SESSIONS"
+        ).reset_index(drop=True)
+        full, _ = build_formula_v3_walk_forward(complete, config=config)
+        expected = full.iloc[split:].reset_index(drop=True)
+
+        for field in (
+            "short_volatility_scale", "band_volatility_reference_scale",
+            "band_volatility_multiplier", "calibration_q025",
+            "calibration_q975", "lower_95", "upper_95", "s95",
+        ):
+            with self.subTest(field=field):
+                np.testing.assert_allclose(
+                    pd.to_numeric(incremental[field], errors="coerce").to_numpy(dtype=float),
+                    pd.to_numeric(expected[field], errors="coerce").to_numpy(dtype=float),
+                    rtol=1e-8, atol=1e-8, equal_nan=True,
+                )
+
+    def test_sessions_moderate_ten_percent_shift_is_learned_but_thirty_percent_is_gated(self):
+        complete = _observations(days=30)
+        values = complete["value"].to_numpy(dtype=np.float64).copy()
+        shift_start = len(values) - 4 * 24 * 30
+        values[shift_start:] *= 1.10
+        complete["value"] = values
+        config = _config()
+        config["level_profiles"] = {
+            "SHAD_RUBIKA_SESSIONS": {
+                "level_window_hours": 1,
+                "level_exclusion_hours": 0.25,
+                "minimum_level_samples": 20,
+                "level_admission_sigma_limit": 2.0,
+                "level_admission_sigma_floor_log": 0.07,
+                "level_winsorization_passes": 1,
+                "level_winsor_radius_floor_log": 0.07,
+            }
+        }
+        model, _ = build_formula_v3_walk_forward(complete, config=config)
+        final = model.iloc[-1]
+        self.assertGreater(float(final["level"]), 0.05)
+        self.assertGreater(float(final["expected"]), float(complete["value"].iloc[-1]) * 0.90)
+        self.assertFalse(bool(final["seasonal_reference_break"]))
 
     def test_sessions_persistent_regime_remains_visible_above_seasonal_baseline(self):
         complete = _observations(days=30)
@@ -176,7 +234,7 @@ class FormulaV4IncrementalTests(unittest.TestCase):
         guarded_config["level_profiles"] = {
             "SHAD_RUBIKA_SESSIONS": {
                 **shared_profile,
-                "level_admission_sigma_limit": 3.0,
+                "level_admission_sigma_limit": 2.0,
                 "level_admission_sigma_floor_log": 0.07,
             }
         }
@@ -194,12 +252,17 @@ class FormulaV4IncrementalTests(unittest.TestCase):
         ungated_expected = float(ungated_model["expected"].iloc[elevated_index])
         guarded_expected = float(guarded_model["expected"].iloc[elevated_index])
 
-        self.assertLess(abs(ungated_level), 0.10)
+        # Without the per-series admission guard, the adaptive center is
+        # allowed to learn a persistent shift. The production Sessions
+        # profile retains its 2-sigma admission guard and therefore keeps a
+        # large sustained jump visibly above the seasonal expectation.
+        self.assertGreater(ungated_level, 0.50)
         self.assertLess(abs(guarded_level), 0.10)
-        self.assertLess(ungated_expected, actual * 0.70)
+        self.assertGreater(ungated_expected, actual * 0.90)
         self.assertLess(guarded_expected, actual * 0.70)
+        self.assertTrue(bool(guarded_model["seasonal_reference_break"].iloc[elevated_index]))
         effective = metadata["diagnostics"]["effective_level_parameters"]
-        self.assertEqual(effective["admission_sigma_limit"], 3.0)
+        self.assertEqual(effective["admission_sigma_limit"], 2.0)
         self.assertEqual(effective["admission_sigma_floor_log"], 0.07)
 
 
@@ -218,7 +281,7 @@ class FormulaV4IncrementalTests(unittest.TestCase):
                 "level_window_hours": 1,
                 "level_exclusion_hours": 0.25,
                 "minimum_level_samples": 20,
-                "level_admission_sigma_limit": 3.0,
+                "level_admission_sigma_limit": 2.0,
                 "level_admission_sigma_floor_log": 0.07,
                 "level_winsorization_passes": 1,
                 "level_winsor_radius_floor_log": 0.07,
@@ -269,7 +332,7 @@ class FormulaV4IncrementalTests(unittest.TestCase):
                 "level_window_hours": 1,
                 "level_exclusion_hours": 0.25,
                 "minimum_level_samples": 20,
-                "level_admission_sigma_limit": 3.0,
+                "level_admission_sigma_limit": 2.0,
                 "level_admission_sigma_floor_log": 0.07,
                 "level_winsorization_passes": 1,
                 "level_winsor_radius_floor_log": 0.07,

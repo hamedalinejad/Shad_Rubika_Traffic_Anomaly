@@ -111,7 +111,7 @@ def append_formula_v4_points(
     alert_critical_score = float(cfg.get("alert_critical_score", 1.5))
     alert_critical_score_streak = int(cfg.get("alert_critical_score_streak", 3))
     alert_s95_margin = float(cfg.get("alert_s95_margin", 1.05))
-    seasonal_reference_sigma_limit = float(cfg.get("seasonal_reference_sigma_limit", 2.5))
+    seasonal_reference_sigma_limit = float(cfg.get("seasonal_reference_sigma_limit", 3.0))
     seasonal_reference_release_sigma_limit = float(
         cfg.get("seasonal_reference_release_sigma_limit", 1.5)
     )
@@ -150,6 +150,8 @@ def append_formula_v4_points(
         "active_baseline_ready",
         "seasonal_reference_freeze_active",
         "seasonal_reference_freeze_release_count",
+        "short_volatility_scale", "band_volatility_reference_scale",
+        "band_volatility_multiplier",
     }
     missing = sorted(required - set(checkpoint.columns))
     if missing:
@@ -294,6 +296,7 @@ def append_formula_v4_points(
     calibration_global: deque[tuple[int, float]] = deque()
     calibration_primary: dict[int, deque[tuple[int, float]]] = defaultdict(deque)
     calibration_secondary: dict[int, deque[tuple[int, float]]] = defaultdict(deque)
+    volatility_reference_by_bucket: dict[int, deque[tuple[int, float]]] = defaultdict(deque)
 
     # Maintain the causal 84-day absolute-Level-candidate distribution in a
     # sorted index. Re-sorting 72k history values for every appended sample
@@ -325,6 +328,18 @@ def append_formula_v4_points(
             history_local.day_of_week.to_numpy(dtype=np.int16) * 48
             + initial_half_hour
         )
+        initial_short_volatility = history_columns.get(
+            "short_volatility_scale", [None] * len(history_timestamps)
+        )
+        volatility_cutoff = int(timestamps[0]) - 14 * DAY_MS
+        for index, timestamp_ms in enumerate(history_timestamps):
+            if timestamp_ms < volatility_cutoff:
+                continue
+            short_scale_value = _finite(initial_short_volatility[index])
+            if short_scale_value is not None:
+                volatility_reference_by_bucket[int(initial_half_hour[index])].append(
+                    (timestamp_ms, short_scale_value)
+                )
         for index, timestamp_ms in enumerate(history_timestamps):
             if (
                 _bool(history_columns.get("calibration_inlier", [False] * len(history_timestamps))[index])
@@ -422,60 +437,18 @@ def append_formula_v4_points(
                 )
             )
         )
-        seasonal_scale = max(
-            sigma if np.isfinite(sigma) else 0.0,
-            seasonal_reference_floor_log,
-        )
-        seasonal_reference_score = (
-            abs(residual) / seasonal_scale
-            if np.isfinite(residual) and seasonal_scale > 0 else float("nan")
-        )
-        seasonal_reference_break = bool(
-            has_reference
-            and abs(seasonal_reference_score) >= seasonal_reference_sigma_limit
-            and abs(residual) >= seasonal_reference_min_log_deviation
-        )
-        previous_freeze_active = _bool(
-            history_last("seasonal_reference_freeze_active", False)
-        )
-        previous_release_raw = _finite(
-            history_last("seasonal_reference_freeze_release_count", 0)
-        )
-        previous_release_count = max(0, int(previous_release_raw or 0))
-        if seasonal_reference_break:
-            seasonal_reference_freeze_active = True
-            seasonal_reference_freeze_release_count = 0
-        elif previous_freeze_active and has_reference:
-            release_qualified = bool(
-                np.isfinite(seasonal_reference_score)
-                and abs(seasonal_reference_score) < seasonal_reference_release_sigma_limit
-                and abs(residual) < seasonal_reference_min_log_deviation
-            )
-            if release_qualified:
-                seasonal_reference_freeze_release_count = previous_release_count + 1
-                seasonal_reference_freeze_active = (
-                    seasonal_reference_freeze_release_count
-                    < seasonal_reference_freeze_release_samples
-                )
-                if not seasonal_reference_freeze_active:
-                    seasonal_reference_freeze_release_count = 0
-            else:
-                # Don't let a brief sub-threshold dip end a sustained event.
-                seasonal_reference_freeze_active = True
-                seasonal_reference_freeze_release_count = 0
-        elif previous_freeze_active:
-            seasonal_reference_freeze_active = True
-            seasonal_reference_freeze_release_count = previous_release_count
-        else:
-            seasonal_reference_freeze_active = False
-            seasonal_reference_freeze_release_count = 0
+        # Seasonal Reference breaks remain visible evidence but do not freeze
+        # adaptive Level or Calibration learning. The robust Level and
+        # forecast-error gates below protect against isolated outliers.
+        seasonal_reference_freeze_active = False
+        seasonal_reference_freeze_release_count = 0
 
         eligible = bool(valid_residual and has_reference)
         admission_sigma = (
             max(sigma, level_admission_sigma_floor_log)
             if np.isfinite(sigma) else float("nan")
         )
-        level_base_compatible = eligible and not seasonal_reference_freeze_active
+        level_base_compatible = eligible
         if level_admission_sigma_limit is not None:
             level_base_compatible = bool(
                 level_base_compatible and np.isfinite(admission_sigma)
@@ -510,6 +483,59 @@ def append_formula_v4_points(
             if detrended_values.size >= 15 else adaptation_scale_floor
         )
         adaptation_scale = max(adaptation_scale_floor, adaptation_scale)
+
+        # One-hour robust volatility from the 30 prior two-minute residuals
+        # available after the configured exclusion delay. This is measured
+        # independently of the 6h adaptation scale used by Winsorization.
+        short_detrended_values = history_numeric_window(
+            "detrended_residual",
+            timestamp,
+            -3_600_000 - exclusion_ms,
+            -exclusion_ms,
+        )
+        short_volatility_scale = (
+            1.4826 * float(np.median(np.abs(short_detrended_values)))
+            if short_detrended_values.size >= 15 else float("nan")
+        )
+        if np.isfinite(short_volatility_scale):
+            short_volatility_scale = max(adaptation_scale_floor, short_volatility_scale)
+
+        local_time = pd.to_datetime(timestamp, unit="ms", utc=True).tz_convert("Asia/Tehran")
+        half_hour = (int(local_time.hour) * 60 + int(local_time.minute)) // 30
+        primary_bucket = int(local_time.day_of_week) * 48 + half_hour
+        volatility_queue = volatility_reference_by_bucket[half_hour]
+        volatility_cutoff = timestamp - 14 * DAY_MS
+        while volatility_queue and volatility_queue[0][0] < volatility_cutoff:
+            volatility_queue.popleft()
+        volatility_reference_scale = (
+            float(np.median([value for _sample_time, value in volatility_queue]))
+            if len(volatility_queue) >= 30 else float("nan")
+        )
+        band_volatility_multiplier = 1.0
+        if np.isfinite(short_volatility_scale) and np.isfinite(volatility_reference_scale):
+            band_volatility_multiplier = float(np.clip(
+                max(short_volatility_scale, adaptation_scale_floor)
+                / max(volatility_reference_scale, adaptation_scale_floor),
+                0.7, 3.0,
+            ))
+
+        seasonal_scale = max(
+            sigma if np.isfinite(sigma) else 0.0,
+            seasonal_reference_floor_log,
+        )
+        seasonal_reference_score = (
+            max(
+                abs(residual) / seasonal_scale,
+                abs(residual) * seasonal_reference_sigma_limit / 0.18,
+            )
+            if np.isfinite(residual) and seasonal_scale > 0 else float("nan")
+        )
+        seasonal_reference_break = bool(
+            has_reference
+            and seasonal_reference_score >= seasonal_reference_sigma_limit
+            and abs(residual) >= seasonal_reference_min_log_deviation
+        )
+
         winsor_radius = max(level_winsor_radius_floor_log, winsor_clip_scale * adaptation_scale)
 
         prior_values = history_numeric_window(
@@ -593,11 +619,7 @@ def append_formula_v4_points(
         previous_level = _finite(history_last("level"))
         previous_update = _finite(history_last("last_level_update_timestamp_ms"))
         level_rate_limited = False
-        if (
-            seasonal_reference_freeze_active
-            or not np.isfinite(level_candidate)
-            or level_count < minimum_level_samples
-        ):
+        if not np.isfinite(level_candidate) or level_count < minimum_level_samples:
             level = previous_level if previous_level is not None else float("nan")
             last_update = previous_update if previous_update is not None else float("nan")
             staleness = (
@@ -632,13 +654,9 @@ def append_formula_v4_points(
         )
         calibration_inlier = bool(
             forecast_error_valid
-            and not seasonal_reference_freeze_active
             and abs(forecast_error) <= max(0.08, winsor_clip_scale * adaptation_scale)
         )
 
-        local_time = pd.to_datetime(timestamp, unit="ms", utc=True).tz_convert("Asia/Tehran")
-        half_hour = (int(local_time.hour) * 60 + int(local_time.minute)) // 30
-        primary_bucket = int(local_time.day_of_week) * 48 + half_hour
         secondary_bucket = half_hour
         # Calibration pools are maintained by their Tehran seasonal bucket.
         # Only the active 14/56-day tails are visited for each new sample.
@@ -723,6 +741,9 @@ def append_formula_v4_points(
             )
 
         q = calibration_q
+        for quantile_name in q_names:
+            if np.isfinite(q[quantile_name]):
+                q[quantile_name] *= band_volatility_multiplier
         q["q025"] = min(q["q025"], -calibration_width_floor_log) if np.isfinite(q["q025"]) else float("nan")
         q["q10"] = min(q["q10"], -0.65 * calibration_width_floor_log) if np.isfinite(q["q10"]) else float("nan")
         q["q25"] = min(q["q25"], -0.25 * calibration_width_floor_log) if np.isfinite(q["q25"]) else float("nan")
@@ -948,6 +969,9 @@ def append_formula_v4_points(
             "reference_sigma": sigma,
             "sigma": sigma,
             "adaptation_scale": adaptation_scale,
+            "short_volatility_scale": short_volatility_scale,
+            "band_volatility_reference_scale": volatility_reference_scale,
+            "band_volatility_multiplier": band_volatility_multiplier,
             "local_trend": local_trend,
             "detrended_residual": detrended_residual,
             "residual": residual,
@@ -1041,10 +1065,12 @@ def append_formula_v4_points(
             calibration_global.append(calibration_sample)
             calibration_primary[primary_bucket].append(calibration_sample)
             calibration_secondary[secondary_bucket].append(calibration_sample)
-        if not seasonal_reference_freeze_active and np.isfinite(level_candidate):
+        if np.isfinite(level_candidate):
             absolute_candidate = abs(float(level_candidate))
             cap_samples.append((timestamp, absolute_candidate))
             insort(cap_sorted_values, absolute_candidate)
         append_history_row(row)
+        if np.isfinite(short_volatility_scale):
+            volatility_queue.append((timestamp, float(short_volatility_scale)))
 
     return pd.DataFrame(output)

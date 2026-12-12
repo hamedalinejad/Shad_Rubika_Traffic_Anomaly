@@ -204,7 +204,7 @@ class FormulaV4ReplayTests(unittest.TestCase):
         base = {
             "level_profiles": {
                 "SHAD_RUBIKA_SESSIONS": {
-                    "level_admission_sigma_limit": 3.0,
+                    "level_admission_sigma_limit": 2.0,
                     "level_admission_sigma_floor_log": 0.07,
                     "level_winsorization_passes": 1,
                     "level_winsor_radius_floor_log": 0.07,
@@ -218,7 +218,7 @@ class FormulaV4ReplayTests(unittest.TestCase):
         traffic = replay.profile_config(
             base, "SHAD_RUBIKA_TRAFFIC", 1.0, 0.25, 20
         )["level_profiles"]["SHAD_RUBIKA_TRAFFIC"]
-        self.assertEqual(sessions["level_admission_sigma_limit"], 3.0)
+        self.assertEqual(sessions["level_admission_sigma_limit"], 2.0)
         self.assertEqual(sessions["level_admission_sigma_floor_log"], 0.07)
         self.assertEqual(sessions["level_winsorization_passes"], 1)
         self.assertEqual(sessions["level_winsor_radius_floor_log"], 0.07)
@@ -272,7 +272,7 @@ class FormulaV4ReplayTests(unittest.TestCase):
                     "level_window_hours": 1,
                     "level_exclusion_hours": 0.25,
                     "minimum_level_samples": 20,
-                    "level_admission_sigma_limit": 3.0,
+                    "level_admission_sigma_limit": 2.0,
                     "level_admission_sigma_floor_log": 0.07,
                     "level_winsorization_passes": 1,
                     "level_winsor_radius_floor_log": 0.07,

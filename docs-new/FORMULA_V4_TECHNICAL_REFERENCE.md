@@ -9,7 +9,7 @@
 
 Formula V4 replaces the V3 statistical path for the Shad/Rubika anomaly preview and Shadow output. It does not replace the Core Baseline, publish an Active Pointer, modify Collector raw data, or make an operational decision.
 
-The current implementation revision is **4.3.6**. It retains Level freshness, pooled weighted empirical calibration, and raw-unit Band Efficiency, and adds an independent Seasonal Reference break score with a Level/Calibration Freeze policy. The implementation deliberately keeps the existing module, API entry point, request fields, and dashboard navigation names where they are compatibility contracts. The Live cache model revision is 25 and the durable checkpoint schema is 4; prior revisions are not reused.
+The current implementation revision is **4.3.7**. It retains Level freshness, pooled weighted empirical calibration, and raw-unit Band Efficiency. Seasonal Reference breaks remain independent anomaly evidence (reference-relative score plus a 0.18-log severe-shift guard) but no longer freeze Level or Calibration learning; robust admission, Winsorization, and forecast-error inlier controls remain the protection against isolated outliers. The production Sessions profile retains a stricter 2.0-sigma base-relative admission gate so sustained large session jumps remain visible; Traffic retains its ungated adaptive Level path. Empirical interval tails are additionally scaled by a causal one-hour robust volatility estimate relative to the strictly prior 14-day median for the same Tehran half-hour bin, bounded to 0.7–3.0. The implementation deliberately keeps the existing module, API entry point, request fields, and dashboard navigation names where they are compatibility contracts. The Live cache model revision is 27 and the durable checkpoint schema is 6; prior revisions are not reused.
 
 ## 2. Three independent references
 
@@ -229,7 +229,7 @@ The previous Sessions drift script is retained as a small compatibility entry po
 ## 7. Cache, Collector, and dashboard update contract
 
 - The API path remains `dashboard_api.web_dashboard_live_formula_v3` to preserve existing callers.
-- Live Formula algorithm revision is 4.3.6, cache model revision is 25, and checkpoint schema is 4. Old model/cache payloads are not reused.
+- Live Formula algorithm revision is 4.3.7, cache model revision is 27, and checkpoint schema is 6. Old model/cache payloads are not reused.
 - The live causal context is 100 days; Baseline Studio requires at least 98 days and at least 98% model-eligible source coverage before publishing a snapshot.
 - Collector initial-history success is revalidated against first/last timestamps, per-chunk usable coverage, and the exact historical chunk ledger. A stale `success` metadata marker cannot by itself authorize incremental mode.
 - Moving raw rows between Hot and Cold is a physical storage operation and does not increment the logical source revision.
@@ -262,3 +262,4 @@ The implementation and compatibility migration are present in this branch. The f
 7. Only after those checks, consider using \`--apply\` to store selected per-series Level profiles. Active Baseline / Core activation remains a separate explicit decision.
 
 No real production SQLite replay or live server acceptance is claimed by this document.
+- **Forward 10–30 minute forecast horizon:** the current engine produces a point-in-time Expected curve, not a future-horizon forecast. The simple expression `Base(t+h) + Level(t)` is a seasonal projection, not a validated short-term forecast. It is intentionally not drawn or used for decisions until horizon-specific walk-forward errors and 50/80/95 quantiles are measured without look-ahead.

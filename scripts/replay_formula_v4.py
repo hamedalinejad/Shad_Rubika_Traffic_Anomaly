@@ -32,7 +32,7 @@ from dashboard_api.web_dashboard_live_formula_v3 import (
     _attach_active_core_baseline,
     _normalise_observations,
 )
-from src.baseline_v3_model import build_formula_v3_walk_forward
+from src.baseline_v3_model import ALGORITHM_REVISION, build_formula_v3_walk_forward
 
 GRID_MS = 120_000
 DAY_MS = 86_400_000
@@ -1243,7 +1243,7 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
 
     report: dict[str, Any] = {
-        "algorithm_revision": "4.2.0",
+        "algorithm_revision": ALGORITHM_REVISION,
         "core_baseline_store": core_baseline_store_meta,
         "calibration_quantile_method": "weighted_pooled_empirical_ecdf_global_temporal_sample_cap_512",
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),

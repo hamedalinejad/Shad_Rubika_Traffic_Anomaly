@@ -15,6 +15,7 @@ import pandas as pd
 GRID_INTERVAL_MS = 120_000
 DAY_MS = 86_400_000
 WEEK_MS = 7 * DAY_MS
+ALGORITHM_REVISION = "4.3.7"
 
 
 def _median(values: list[float] | np.ndarray) -> float:
@@ -159,7 +160,7 @@ def build_formula_v3_walk_forward(
     alert_critical_score = float(cfg.get("alert_critical_score", 1.5))
     alert_critical_score_streak = int(cfg.get("alert_critical_score_streak", 3))
     alert_s95_margin = float(cfg.get("alert_s95_margin", 1.05))
-    seasonal_reference_sigma_limit = float(cfg.get("seasonal_reference_sigma_limit", 2.5))
+    seasonal_reference_sigma_limit = float(cfg.get("seasonal_reference_sigma_limit", 3.0))
     seasonal_reference_release_sigma_limit = float(
         cfg.get("seasonal_reference_release_sigma_limit", 1.5)
     )
@@ -412,55 +413,19 @@ def build_formula_v3_walk_forward(
     )
     utc_index = pd.to_datetime(timestamps, unit="ms", utc=True)
 
-    # Reference Sigma is descriptive uncertainty of the six-week reference.
-    # It never sizes prediction bands. A per-series compatibility guard may
-    # use max(ReferenceSigma, 0.07) only to decide which residuals can train Level.
+    # Reference Sigma describes dispersion among the six-week seasonal
+    # references; it does not size prediction bands. A Seasonal Reference
+    # break is independent evidence and must never freeze adaptive Level or
+    # calibration learning. Otherwise a persistent legitimate level change
+    # can lock the model into Base-only Expected indefinitely.
     reference_sigma = sigma.copy()
-    seasonal_scale = np.maximum(
-        np.where(np.isfinite(reference_sigma), reference_sigma, 0.0),
-        seasonal_reference_floor_log,
-    )
-    seasonal_reference_score = np.divide(
-        np.abs(residual),
-        seasonal_scale,
-        out=np.full(n, np.nan, dtype=np.float64),
-        where=np.isfinite(residual) & np.isfinite(seasonal_scale) & (seasonal_scale > 0),
-    )
-    seasonal_reference_break = (
-        qualified_reference
-        & (np.abs(seasonal_reference_score) >= seasonal_reference_sigma_limit)
-        & (np.abs(residual) >= seasonal_reference_min_log_deviation)
-    )
-
-    # A reference break freezes both Level admission and Calibration learning.
-    # Three consecutive non-break observations are required to release the
-    # freeze, preventing a one-sample dip from re-admitting a persistent shift.
+    seasonal_reference_score = np.full(n, np.nan, dtype=np.float64)
+    seasonal_reference_break = np.zeros(n, dtype=bool)
+    # Retain these state fields for checkpoint/artifact compatibility. New
+    # points always keep Freeze disabled; robust Level and calibration gates
+    # below provide the independent protection against isolated outliers.
     seasonal_reference_freeze_active = np.zeros(n, dtype=bool)
     seasonal_reference_freeze_release_count = np.zeros(n, dtype=np.int16)
-    freeze_active = False
-    release_count = 0
-    for index in range(n):
-        if seasonal_reference_break[index]:
-            freeze_active = True
-            release_count = 0
-        elif freeze_active and qualified_reference[index]:
-            release_qualified = bool(
-                np.isfinite(seasonal_reference_score[index])
-                and abs(seasonal_reference_score[index]) < seasonal_reference_release_sigma_limit
-                and abs(residual[index]) < seasonal_reference_min_log_deviation
-            )
-            if release_qualified:
-                release_count += 1
-                if release_count >= seasonal_reference_freeze_release_samples:
-                    freeze_active = False
-                    release_count = 0
-            else:
-                # Hysteresis: a temporary dip below the break threshold is not
-                # a recovery. Require the score and absolute shift to return
-                # to their normal reference region before releasing Freeze.
-                release_count = 0
-        seasonal_reference_freeze_active[index] = freeze_active
-        seasonal_reference_freeze_release_count[index] = release_count
 
     level_admission_sigma = (
         np.maximum(reference_sigma, level_admission_sigma_floor_log)
@@ -502,6 +467,53 @@ def build_formula_v3_walk_forward(
         np.isfinite(adaptation_scale),
         np.maximum(adaptation_scale, adaptation_scale_floor),
         adaptation_scale_floor,
+    )
+
+    # Short-horizon volatility estimate: 30 prior two-minute observations
+    # (one hour), evaluated at each timestamp using only residuals that have
+    # passed the configured exclusion delay. It is later normalized against
+    # the same Tehran half-hour bin over the strictly prior 14 days.
+    short_volatility_scale_series = (
+        1.4826 * detrended.abs().rolling(
+            "1h", min_periods=15, closed="both"
+        ).median()
+    )
+    short_volatility_scale = short_volatility_scale_series.reindex(
+        utc_index
+    ).to_numpy(dtype=np.float64)
+    short_volatility_scale = np.where(
+        np.isfinite(short_volatility_scale),
+        np.maximum(short_volatility_scale, adaptation_scale_floor),
+        np.nan,
+    )
+
+    # Compare a seasonal displacement with both the reference dispersion and
+    # recent detrended operating variability. This avoids treating ordinary
+    # short-term volatility as a structural break while preserving sensitivity
+    # to a sustained shift when the local process is otherwise quiet.
+    seasonal_scale = np.maximum(
+        np.where(np.isfinite(reference_sigma), reference_sigma, 0.0),
+        seasonal_reference_floor_log,
+    )
+    relative_reference_score = np.divide(
+        np.abs(residual), seasonal_scale,
+        out=np.full(n, np.nan, dtype=np.float64),
+        where=np.isfinite(residual) & np.isfinite(seasonal_scale) & (seasonal_scale > 0),
+    )
+    # Preserve sensitivity to large structural shifts even when a relatively
+    # wide active/reference Sigma would otherwise dilute the score. The 0.18
+    # log threshold is approximately a 20% multiplicative displacement.
+    severe_shift_score = (
+        np.abs(residual) * seasonal_reference_sigma_limit / 0.18
+    )
+    seasonal_reference_score = np.maximum(
+        relative_reference_score, severe_shift_score
+    )
+    seasonal_reference_score[~np.isfinite(residual)] = np.nan
+    seasonal_reference_break = (
+        qualified_reference
+        & (seasonal_reference_score >= seasonal_reference_sigma_limit)
+        & (np.abs(residual) >= seasonal_reference_min_log_deviation)
     )
 
     # V4's default path uses causal Winsorization without a hard ReferenceSigma
@@ -683,6 +695,33 @@ def build_formula_v3_walk_forward(
     weekday = tehran_index.day_of_week.to_numpy(dtype=np.int8)
     primary_bucket = weekday * 48 + half_hour_bin
     secondary_bucket = half_hour_bin
+
+    # Local volatility baseline: same Tehran half-hour bin, strictly prior
+    # 14-day median of the one-hour robust scale. A minimum of 30 historical
+    # scale observations is required; until then the multiplier remains 1.
+    band_volatility_reference_scale = np.full(n, np.nan, dtype=np.float64)
+    for bucket in np.unique(secondary_bucket):
+        indexes = np.flatnonzero(secondary_bucket == bucket)
+        scale_series = pd.Series(
+            short_volatility_scale[indexes], index=utc_index[indexes]
+        )
+        band_volatility_reference_scale[indexes] = scale_series.rolling(
+            "14D", min_periods=30, closed="left"
+        ).median().to_numpy(dtype=np.float64)
+    band_volatility_multiplier = np.ones(n, dtype=np.float64)
+    valid_volatility_ratio = (
+        np.isfinite(short_volatility_scale)
+        & np.isfinite(band_volatility_reference_scale)
+    )
+    if np.any(valid_volatility_ratio):
+        volatility_ratio = (
+            np.maximum(short_volatility_scale[valid_volatility_ratio], adaptation_scale_floor)
+            / np.maximum(band_volatility_reference_scale[valid_volatility_ratio], adaptation_scale_floor)
+        )
+        band_volatility_multiplier[valid_volatility_ratio] = np.clip(
+            volatility_ratio, 0.7, 3.0
+        )
+
     calibration_started = perf_counter()
 
     def grouped_rolling_count(
@@ -883,6 +922,14 @@ def build_formula_v3_walk_forward(
     total_weight = np.where(
         calibrated_quantiles_available, total_weight, 0.0
     )
+
+    # Adapt all empirical interval tails to recent local volatility. The
+    # multiplier is causal, time-of-day matched, bounded, and shared by the
+    # 50/80/95 intervals so interval ordering and S95 parity remain exact.
+    for quantile_name in quantiles:
+        calibrated_quantiles[quantile_name] = (
+            calibrated_quantiles[quantile_name] * band_volatility_multiplier
+        )
 
     # A small independent log-space width floor prevents zero-width intervals
     # on flat/quantized series. It is not derived from ReferenceSigma.
@@ -1195,6 +1242,9 @@ def build_formula_v3_walk_forward(
         "reference_sigma": reference_sigma,
         "sigma": reference_sigma,
         "adaptation_scale": adaptation_scale,
+        "short_volatility_scale": short_volatility_scale,
+        "band_volatility_reference_scale": band_volatility_reference_scale,
+        "band_volatility_multiplier": band_volatility_multiplier,
         "local_trend": local_trend.reindex(shifted_index).to_numpy(dtype=np.float64),
         "detrended_residual": detrended.reindex(shifted_index).to_numpy(dtype=np.float64),
         "residual": residual,
@@ -1316,6 +1366,17 @@ def build_formula_v3_walk_forward(
         "level_absolute_cap_p99_log": float(np.nanquantile(level_absolute_cap, 0.99)),
         "prior_level_available": int(np.isfinite(prior_level).sum()),
         "adaptation_scale_median": float(np.nanmedian(adaptation_scale)),
+        "short_volatility_scale_median": (
+            float(np.nanmedian(short_volatility_scale))
+            if np.isfinite(short_volatility_scale).any() else None
+        ),
+        "band_volatility_reference_scale_median": (
+            float(np.nanmedian(band_volatility_reference_scale))
+            if np.isfinite(band_volatility_reference_scale).any() else None
+        ),
+        "band_volatility_multiplier_median": float(np.median(band_volatility_multiplier)),
+        "band_volatility_multiplier_min": float(np.min(band_volatility_multiplier)),
+        "band_volatility_multiplier_max": float(np.max(band_volatility_multiplier)),
         "reference_sigma_median": (
             float(np.median(finite_reference_sigma))
             if finite_reference_sigma.size else None
@@ -1407,8 +1468,8 @@ def build_formula_v3_walk_forward(
     metadata = {
         "algorithm": "causal_weekly_reference_adaptive_level_hierarchical_error_calibration_v4",
         "algorithm_version": 4,
-        "algorithm_revision": "4.3.6",
-        "level_mask_version": 5,
+        "algorithm_revision": ALGORITHM_REVISION,
+        "level_mask_version": 6,
         "artifact_schema_version": 3,
         "expected_output_scale": "raw",
         "transform": "log1p",
@@ -1420,16 +1481,22 @@ def build_formula_v3_walk_forward(
         "minimum_level_samples": minimum_level_samples,
         "readiness_policy_version": 4,
         "reference_sigma_formula": "active READY or fully validated candidate Core Baseline log-scale spread when present; otherwise 1.4826 * MAD of up to 42 six-week references; descriptive only and not used to size bands",
-        "seasonal_reference_score_formula": "abs(actual_log1p - seasonal_base_log1p) / max(reference_sigma_log, seasonal_reference_floor_log); adaptation_scale is deliberately excluded",
+        "seasonal_reference_score_formula": "max(abs(residual_log)/max(reference_sigma_log, floor_log), abs(residual_log)*break_sigma_limit/0.18); 0.18 log is the severe-shift guard; independent of local volatility scaling",
         "seasonal_reference_floor_log": seasonal_reference_floor_log,
         "seasonal_reference_release_sigma_limit": seasonal_reference_release_sigma_limit,
         "seasonal_reference_freeze_policy": (
-            "A qualified Seasonal Reference break freezes Level and Calibration learning; Freeze releases "
-            f"only after {seasonal_reference_freeze_release_samples} consecutive qualified samples with "
-            f"Sref<{seasonal_reference_release_sigma_limit:g} and |residual| below "
-            f"{seasonal_reference_min_log_deviation:g}."
+            "Disabled. Seasonal Reference breaks remain independent anomaly evidence and never freeze "
+            "Level or Calibration learning; isolated outliers are controlled by causal Winsorization "
+            "and the robust forecast-error calibration inlier gate."
         ),
-        "adaptation_scale_formula": "max(1.4826 * rolling median absolute residual after local 1h median trend removal, configured per-series floor)",
+        "band_volatility_adaptation": {
+            "enabled": True,
+            "short_window": "prior 1h robust MAD of detrended residuals",
+            "reference_window": "strictly prior 14D median in the same Tehran half-hour bin",
+            "multiplier_bounds": [0.7, 3.0],
+            "minimum_reference_samples": 30,
+        },
+        "adaptation_scale_formula": "max(1.4826 * rolling median absolute residual after local 1h median trend removal, configured per-series floor); 6h scale for winsorization, separate 1h scale for causal band-width adaptation",
         "level_admission_policy": "per-series causal residual admission and configurable 1- or 2-pass Winsorization; optional base-relative and prior-Level sigma gates; current rolling sample count and fresh update required",
         "level_winsorization_passes": level_winsorization_passes,
         "level_winsor_radius_floor_log": level_winsor_radius_floor_log,

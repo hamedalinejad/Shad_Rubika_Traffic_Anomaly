@@ -38,6 +38,9 @@ type ModelPoint = {
   sigma?: number | null;
   reference_sigma?: number | null;
   adaptation_scale?: number | null;
+  short_volatility_scale?: number | null;
+  band_volatility_reference_scale?: number | null;
+  band_volatility_multiplier?: number | null;
   level_absolute_cap_log?: number | null;
   level_rate_limited?: boolean | null;
   residual?: number | null;
@@ -1336,6 +1339,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <div><span>ACTIVE ABSOLUTE LEVEL CAP · LOG1P</span><strong>{formatNumber(selected?.level_absolute_cap_log)}</strong></div>
         <div><span>REFERENCE SIGMA · LOG1P</span><strong>{formatNumber(selected?.reference_sigma ?? selected?.sigma)}</strong></div>
         <div><span>ADAPTATION SCALE · LOG1P</span><strong>{formatNumber(selected?.adaptation_scale)}</strong></div>
+        <div><span>LOCAL BAND VOLATILITY MULTIPLIER</span><strong>{finite(selected?.band_volatility_multiplier) ? selected.band_volatility_multiplier.toFixed(2) + "×" : "1.00× · WARMUP"}</strong></div>
+        <div><span>SHORT / 14D VOLATILITY · LOG1P</span><strong>{formatNumber(selected?.short_volatility_scale)} / {formatNumber(selected?.band_volatility_reference_scale)}</strong></div>
         <div><span>RESIDUAL TO SEASONAL BASE · LOG1P</span><strong>{formatNumber(selected?.residual)}</strong></div>
         <div><span>SEASONAL REFERENCE EVIDENCE</span><strong>{selected?.seasonal_reference_break ? "BREAK" : "WITHIN"} · {formatNumber(selected?.seasonal_reference_score)}</strong></div>
         <div><span>FEED INTEGRITY</span><strong>{selected?.data_quality_status || "UNKNOWN"}{finite(selected?.timestamp_gap_ms) && selected.timestamp_gap_ms > 0 ? " · gap " + Math.round(selected.timestamp_gap_ms / 1000) + "s" : ""}{finite(selected?.flatline_duration_ms) && selected.flatline_duration_ms > 0 ? " · flatline " + formatDurationHours(selected.flatline_duration_ms / 3_600_000) : ""}</strong></div>

@@ -26,7 +26,7 @@ from collector_v4.baseline_source import load_v4_registry, read_graph_points, re
 import numpy as np
 import pandas as pd
 
-from src.baseline_v3_model import build_formula_v3_walk_forward
+from src.baseline_v3_model import ALGORITHM_REVISION, build_formula_v3_walk_forward
 from src.formula_v4_incremental import append_formula_v4_points
 
 _GRID_MS = 120_000
@@ -35,11 +35,11 @@ _DAY_MS = 86_400_000
 _WEEK_MS = 7 * _DAY_MS
 _HISTORY_MS = 100 * _DAY_MS
 _CACHE_TAIL_ROWS = 6_000
-_CACHE_MODEL_REVISION = 26
+_CACHE_MODEL_REVISION = 27
 _FORMULA_ALGORITHM_VERSION = 4
-_FORMULA_ALGORITHM_REVISION = "4.3.6"
+_FORMULA_ALGORITHM_REVISION = ALGORITHM_REVISION
 _FORMULA_ARTIFACT_SCHEMA_VERSION = 3
-_CHECKPOINT_SCHEMA_VERSION = 5
+_CHECKPOINT_SCHEMA_VERSION = 6
 _CHECKPOINT_RETENTION_MS = 100 * _DAY_MS
 _MAX_INCREMENTAL_APPEND_POINTS = 120
 _CHECKPOINT_REQUIRED_COLUMNS = frozenset({
@@ -54,6 +54,8 @@ _CHECKPOINT_REQUIRED_COLUMNS = frozenset({
     "active_baseline_ready",
     "seasonal_reference_freeze_active",
     "seasonal_reference_freeze_release_count",
+    "short_volatility_scale", "band_volatility_reference_scale",
+    "band_volatility_multiplier",
 })
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LOCK = threading.RLock()
@@ -546,7 +548,9 @@ def _safe_point(row: Any) -> dict[str, Any]:
         "level_applied", "seasonal_base_source", "active_baseline_sample_count",
         "sigma", "reference_sigma", "adaptation_scale", "level_absolute_cap_log", "residual",
         "clean_residual", "expected_log1p", "value_log1p", "forecast_error",
-        "seasonal_reference_score", "calibration_q025", "calibration_q10",
+        "short_volatility_scale", "band_volatility_reference_scale",
+        "band_volatility_multiplier", "seasonal_reference_score",
+        "calibration_q025", "calibration_q10",
         "calibration_q25", "calibration_q75", "calibration_q90",
         "calibration_q975", "calibration_effective_n",
         "reference_count", "reference_week_count", "level_sample_count",

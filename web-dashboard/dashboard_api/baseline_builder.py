@@ -1178,10 +1178,13 @@ def _preview_payload(run_dir: Path, panel_folder: str) -> dict[str, Any]:
             reader = csv.DictReader(handle)
             required = {
                 "timestamp_ms", "value_raw", "expected",
-                "lower_50", "upper_50", "lower_80", "upper_80", "z", "status",
+                "lower_50", "upper_50", "lower_80", "upper_80", "status",
             }
             if artifact_schema_version >= 3:
+                # Schema 3 replaced the legacy Z-score with normalized S95.
                 required.update({"lower_95", "upper_95", "s95"})
+            else:
+                required.add("z")
             if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
                 raise BaselineStudioError("The selected CSV does not match the declared Formula V4 chart schema.")
             for row in reader:
@@ -1380,7 +1383,7 @@ def _read_shadow_artifact_tail(
 ) -> dict[int, dict[str, Any]]:
     """Read and cache only the recent timestamp tail needed by the live Shadow charts."""
     stat = artifact.stat()
-    cache_key = str(artifact)
+    cache_key = f"{artifact}|schema={int(artifact_schema_version)}|expected_log1p={bool(expected_is_log1p)}"
     signature = (int(stat.st_mtime_ns), int(stat.st_size))
     with _SHADOW_CACHE_LOCK:
         cached = _SHADOW_ARTIFACT_CACHE.get(cache_key)
@@ -1392,10 +1395,13 @@ def _read_shadow_artifact_tail(
     raw_values_by_timestamp: dict[int, float] = {}
     required = {
         "timestamp_ms", "expected", "lower_50", "upper_50",
-        "lower_80", "upper_80", "z", "status",
+        "lower_80", "upper_80", "status",
     }
     if int(artifact_schema_version) >= 3:
+        # Schema 3 is S95-based and does not emit the legacy z column.
         required.update({"lower_95", "upper_95", "s95"})
+    else:
+        required.add("z")
     with artifact.open("r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
         if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
@@ -1422,10 +1428,8 @@ def _read_shadow_artifact_tail(
                     except OverflowError:
                         number = None
                 point[key] = number if number is not None and math.isfinite(number) else None
-            # Preserve the standardized diagnostics emitted by the same
-            # Formula V3 walk-forward artifact. Without m50/m80, the live Z
-            # chart can only show its fixed ±3σ guardrail even though the
-            # saved CSV contains the true calibrated limits.
+            # Preserve optional legacy Z and current S95 fields. Schema 3
+            # uses S95 and does not require the legacy Z column.
             for key in (
                 "expected_log1p", "value_log1p", "base", "level", "sigma",
                 "residual", "clean_residual", "m50", "m80",

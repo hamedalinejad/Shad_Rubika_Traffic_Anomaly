@@ -183,14 +183,23 @@ function FormulaPreviewChart({ rows }: { rows: Array<Record<string, any>> }) {
     const yy = y(row[key]);
     return yy === null ? "" : (index === 0 || y(rows[index - 1]?.[key]) === null ? "M" : "L") + x(index).toFixed(1) + "," + yy.toFixed(1);
   }).filter(Boolean).join(" ");
-  const zLimit = 8;
-  const zPath = rows.map((row, index) => {
-    if (typeof row.z !== "number" || !Number.isFinite(row.z)) return "";
-    const bounded = Math.max(-zLimit, Math.min(zLimit, row.z));
-    const yy = 160 - ((bounded + zLimit) / (2 * zLimit)) * 132;
-    return (index === 0 || typeof rows[index - 1]?.z !== "number" ? "M" : "L") + x(index).toFixed(1) + "," + yy.toFixed(1);
+  // Detect the artifact contract, not whether this particular window has a
+  // finite score. Schema 3 can legitimately contain only null S95 values
+  // during calibration warm-up and must never fall back to the legacy Z label.
+  const isS95 = rows.some((row) => Object.prototype.hasOwnProperty.call(row, "s95"));
+  const scoreKey = isS95 ? "s95" : "z";
+  const scoreLimit = isS95 ? 4 : 8;
+  const scoreEdge = isS95 ? 1 : 3;
+  const scoreCritical = isS95 ? 1.5 : 3;
+  const scorePath = rows.map((row, index) => {
+    const score = row[scoreKey];
+    if (typeof score !== "number" || !Number.isFinite(score)) return "";
+    const bounded = Math.max(-scoreLimit, Math.min(scoreLimit, score));
+    const yy = 160 - ((bounded + scoreLimit) / (2 * scoreLimit)) * 132;
+    const previousScore = rows[index - 1]?.[scoreKey];
+    return (index === 0 || typeof previousScore !== "number" || !Number.isFinite(previousScore) ? "M" : "L") + x(index).toFixed(1) + "," + yy.toFixed(1);
   }).filter(Boolean).join(" ");
-  const zY = (value: number) => 160 - ((value + zLimit) / (2 * zLimit)) * 132;
+  const scoreY = (value: number) => 160 - ((value + scoreLimit) / (2 * scoreLimit)) * 132;
   return (
     <div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "14px", marginBottom: "12px", fontSize: "12px" }}>
@@ -211,13 +220,20 @@ function FormulaPreviewChart({ rows }: { rows: Array<Record<string, any>> }) {
         <path d={path("expected")} fill="none" stroke="#0f766e" strokeWidth="2.5" />
         <path d={path("value_raw")} fill="none" stroke="#2563eb" strokeWidth="2" />
       </svg>
-      <p style={{ margin: "14px 0 4px", fontWeight: 600, fontSize: "13px" }}>Walk-forward Z-score · display clipped at ±8</p>
-      <svg viewBox="0 0 1000 180" role="img" aria-label="Formula V4 walk-forward normalized score" style={{ width: "100%", height: "auto", display: "block" }}>
-        <line x1="0" x2="1000" y1={zY(0)} y2={zY(0)} stroke="currentColor" opacity="0.35" />
-        <line x1="0" x2="1000" y1={zY(3)} y2={zY(3)} stroke="#d97706" strokeDasharray="5 5" opacity="0.75" />
-        <line x1="0" x2="1000" y1={zY(-3)} y2={zY(-3)} stroke="#d97706" strokeDasharray="5 5" opacity="0.75" />
-        <path d={zPath} fill="none" stroke="#7c3aed" strokeWidth="2" />
+      <p style={{ margin: "14px 0 4px", fontWeight: 600, fontSize: "13px" }}>
+        {isS95 ? "Walk-forward S95 · normalized 95% empirical band score · clipped at ±4" : "Walk-forward Z-score · display clipped at ±8"}
+      </p>
+      <svg viewBox="0 0 1000 180" role="img" aria-label={isS95 ? "Formula V4 walk-forward S95 normalized 95 percent band score" : "Formula V4 legacy walk-forward Z-score"} style={{ width: "100%", height: "auto", display: "block" }}>
+        <line x1="0" x2="1000" y1={scoreY(0)} y2={scoreY(0)} stroke="currentColor" opacity="0.35" />
+        <line x1="0" x2="1000" y1={scoreY(scoreEdge)} y2={scoreY(scoreEdge)} stroke="#0d9488" strokeDasharray="3 5" opacity="0.85" />
+        <line x1="0" x2="1000" y1={scoreY(-scoreEdge)} y2={scoreY(-scoreEdge)} stroke="#0d9488" strokeDasharray="3 5" opacity="0.85" />
+        {isS95 && <line x1="0" x2="1000" y1={scoreY(scoreCritical)} y2={scoreY(scoreCritical)} stroke="#d97706" strokeDasharray="5 5" opacity="0.85" />}
+        {isS95 && <line x1="0" x2="1000" y1={scoreY(-scoreCritical)} y2={scoreY(-scoreCritical)} stroke="#d97706" strokeDasharray="5 5" opacity="0.85" />}
+        <path d={scorePath} fill="none" stroke="#7c3aed" strokeWidth="2" />
       </svg>
+      <small style={{ color: "var(--muted, #64748b)", fontSize: "11px" }}>
+        {isS95 ? "±1 · empirical 95% band edge · ±1.5 · critical review threshold" : "±3σ · legacy guardrail"}
+      </small>
       <div style={{ display: "flex", justifyContent: "space-between", color: "var(--muted, #64748b)", fontSize: "11px" }}><span>Older samples</span><span>Newest sample</span></div>
     </div>
   );

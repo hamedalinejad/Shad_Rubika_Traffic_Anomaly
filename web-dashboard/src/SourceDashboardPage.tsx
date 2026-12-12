@@ -40,10 +40,13 @@ type FormulaV3Point = {
   lower_95?: number | null;
   upper_95?: number | null;
   s95?: number | null;
-  z: number | null;
+  z?: number | null;
   base?: number | null;
   level?: number | null;
   sigma?: number | null;
+  short_volatility_scale?: number | null;
+  band_volatility_reference_scale?: number | null;
+  band_volatility_multiplier?: number | null;
   residual?: number | null;
   clean_residual?: number | null;
   expected_log1p?: number | null;
