@@ -44,7 +44,7 @@ def _utc_now() -> str:
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 from process_utils import is_process_alive
-from dashboard_api.web_dashboard_live_formula_v3 import build_live_formula_v3_shadow
+from dashboard_api.web_dashboard_live_formula_v3 import _slot as _formula_v3_slot, build_live_formula_v3_shadow
 
 
 class BaselineStudioError(RuntimeError):
@@ -1460,7 +1460,17 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             artifact_match = (
                 artifact, panel, run_dir.parent.name, run_dir.name, rows_by_timestamp
             )
-            if any(timestamp in rows_by_timestamp for timestamp in normalized[series_id]):
+            # Saved Formula V3 artifacts are indexed by canonical two-minute
+            # Baseline slots, while Grafana/Collector timestamps retain their
+            # exact source milliseconds. Match on the same nearest :01/:03
+            # slot used by both offline and live Formula V3; exact source-time
+            # equality incorrectly hides valid completed builds for delayed
+            # samples (for example 05:17:10 -> 05:17:00).
+            requested_slots = {
+                _formula_v3_slot(timestamp)
+                for timestamp in normalized[series_id]
+            }
+            if any(slot in rows_by_timestamp for slot in requested_slots):
                 selected[series_id] = artifact_match
             else:
                 # Keep the newest saved candidate visible as a historical chart;
@@ -1526,9 +1536,22 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             if isinstance(live_item, dict) and live_item.get("points"):
                 items[series_id] = live_item
                 continue
+            live_status = str((live_item or {}).get("status") or "").strip()
+            live_reason = str((live_item or {}).get("reason") or "").strip()
             if series_id in artifact_errors:
                 status = "shadow_error"
                 reason = artifact_errors[series_id]
+            elif live_status in {"live_shadow_error", "live_engine_error"}:
+                # Do not replace an actionable Collector V4 / SQLite / model
+                # error with the generic "no artifact" message. In particular,
+                # this keeps a Sessions source-read failure visible in the UI.
+                status = "shadow_error"
+                reason = live_reason or live_status
+            elif live_reason and live_status:
+                # Preserve explicit live warm-up and no-usable-history
+                # diagnostics instead of relabeling them as an artifact miss.
+                status = live_status
+                reason = live_reason
             elif series_id in artifact_candidates:
                 status = "shadow_no_overlap"
                 reason = "Completed Formula v3 artifacts exist, but none overlap the recent live timestamps."
@@ -1568,7 +1591,7 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
         artifact_matched_rows = 0
         live_continuation_rows = 0
         for timestamp in timestamps:
-            artifact_point = rows_by_timestamp.get(timestamp)
+            artifact_point = rows_by_timestamp.get(_formula_v3_slot(timestamp))
             live_point = live_points_by_timestamp.get(timestamp)
             artifact_ready = (
                 isinstance(artifact_point, dict)
