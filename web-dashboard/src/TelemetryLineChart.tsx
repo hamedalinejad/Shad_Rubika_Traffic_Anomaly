@@ -37,6 +37,7 @@ export type TelemetryLineItem = {
 type TelemetryProps = {series:TelemetryLineItem[];bands:{outer:boolean;inner:boolean;median:boolean};thresholds:{abovePercent:number|null;belowPercent:number|null};label:string};
 export function TelemetryLineChart({series,bands,thresholds,label}:TelemetryProps) {
   const host=useRef<HTMLDivElement>(null), chartRef=useRef<IChartApi|null>(null);
+  const visibleRangeRef=useRef<{from:Time;to:Time}|null>(null);
   const [hover,setHover]=useState<{time:number;rows:Array<{label:string;value?:number;color:string;unit?:string}>}|null>(null);
   const [logScale,setLogScale]=useState(false);
   const logScaleRef=useRef(false);
@@ -90,11 +91,17 @@ export function TelemetryLineChart({series,bands,thresholds,label}:TelemetryProp
       // when it overlaps the expected curve or prediction-band boundaries.
       add(item.label,item.color,item.points,2,LineStyle.Solid,true,item.unit);
     }
-    chart.timeScale().fitContent();
+    const savedRange=visibleRangeRef.current;
+    if(savedRange){
+      try{chart.timeScale().setVisibleRange(savedRange);}
+      catch{chart.timeScale().fitContent();visibleRangeRef.current=null;}
+    }else{
+      chart.timeScale().fitContent();
+    }
     const cross=(p:any)=>{if(!p?.time||!p.seriesData){setHover(null);return;}const rows=refs.map(ref=>{const d=p.seriesData.get(ref.api);return {label:ref.label,value:typeof d?.value==="number"?d.value:undefined,color:ref.color,unit:ref.unit};});setHover({time:typeof p.time==="number"?p.time:0,rows});};
     chart.subscribeCrosshairMove(cross);
     const ro=new ResizeObserver(()=>{if(host.current)chart.resize(host.current.clientWidth,310);});ro.observe(host.current);
-    return()=>{ro.disconnect();chart.unsubscribeCrosshairMove(cross);chart.remove();chartRef.current=null;};
+    return()=>{const range=chart.timeScale().getVisibleRange();if(range)visibleRangeRef.current=range;ro.disconnect();chart.unsubscribeCrosshairMove(cross);chart.remove();chartRef.current=null;};
   },[series,bands,thresholds,allTimes]);
   const toggleLogScale = () => {
     if (!canUseLogScale) return;
