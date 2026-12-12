@@ -932,10 +932,11 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
           const baseline = series.series_id ? baselineItems[series.series_id] : null;
           const formulaV3 = series.series_id ? formulaV3Items[series.series_id] : null;
           const currentTimestamps = new Set((series.points || []).map((point) => Number(point.timestamp_ms)));
+          const isFormulaV3Series = series.series_id === "SHAD_RUBIKA_TRAFFIC" || series.series_id === "SHAD_RUBIKA_SESSIONS";
           const formulaV3Points = includeShadow
             ? formulaV3?.points || []
             : (formulaV3?.points || []).filter((point: any) => currentTimestamps.has(Number(point.timestamp_ms)));
-          const shadowWindowIncomplete = !includeShadow && formulaV3Points.length < currentTimestamps.size;
+          const shadowWindowIncomplete = !includeShadow && isFormulaV3Series && formulaV3Points.length < currentTimestamps.size;
           return {
             ...series,
             baseline_points: baseline?.points || [],
