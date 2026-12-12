@@ -822,6 +822,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
   const refreshPendingIncludeShadow = useRef(false);
   const refreshCallback = useRef<((options?: { includeShadow?: boolean }) => Promise<void>) | null>(null);
   const formulaV3ItemsRef = useRef<Record<string, any>>({});
+  const formulaV3LoadedRef = useRef(false);
   const componentMounted = useRef(true);
 
   useEffect(() => {
@@ -919,10 +920,9 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
                 { status: "shadow_unavailable", reason: errorMessage(reason), points: [] },
               ]));
             }
-          } else {
-            formulaV3Items = {};
+            formulaV3ItemsRef.current = formulaV3Items;
+            formulaV3LoadedRef.current = true;
           }
-          formulaV3ItemsRef.current = formulaV3Items;
         }
       }
       if (requestId !== requestSequence.current) return;
@@ -995,7 +995,9 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
     const timer = dashboardType === "shad-rubika" && rangeEndMs !== null
       ? null
       : window.setInterval(
-          () => void refresh({ includeShadow: dashboardType !== "shad-rubika" }),
+          () => void refresh({
+            includeShadow: dashboardType !== "shad-rubika" || !formulaV3LoadedRef.current,
+          }),
           dashboardType === "shad-rubika" ? 120000 : 30000,
         );
     return () => {
