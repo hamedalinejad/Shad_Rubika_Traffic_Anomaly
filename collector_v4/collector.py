@@ -858,13 +858,22 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
 
 
 def collect_graph(cfg, graph, request_semaphore=None):
-    store = GraphStore(graph, hot_days=int(cfg.get("hot_days", 100)), initialize=False)
+    graph_id = str(graph.get("graph_id") or "unknown_graph")
     try:
+        store = GraphStore(graph, hot_days=int(cfg.get("hot_days", 100)), initialize=False)
         with store.single_instance_lock():
             store.initialize()
             return _collect_graph_with_store(cfg, graph, store, request_semaphore=request_semaphore)
     except RuntimeError as exc:
-        print(f"SKIP {graph['graph_id']}: {exc}")
+        print(f"SKIP {graph_id}: {exc}")
+        return False
+    except PermissionError as exc:
+        # Keep a per-graph storage access failure visible without letting it
+        # abort the scheduler or the other graph's collection cycle.
+        print(f"ERROR {graph_id}: storage permission denied: {exc}")
+        return False
+    except OSError as exc:
+        print(f"ERROR {graph_id}: storage I/O failure: {type(exc).__name__}: {exc}")
         return False
 
 

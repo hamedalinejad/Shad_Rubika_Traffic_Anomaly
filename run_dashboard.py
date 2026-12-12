@@ -179,7 +179,7 @@ def _start_background_formula_v4_preparation() -> None:
                     for reason in reasons:
                         print("  - " + str(reason), flush=True)
                     last_reason_signature = signature
-                time.sleep(60)
+                time.sleep(10)
                 continue
 
             print(

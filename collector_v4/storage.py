@@ -1,10 +1,12 @@
 """Per-graph SQLite storage with bounded metadata work and durable chunk recovery."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
 import sqlite3
+import tempfile
 import time
 from decimal import Decimal, InvalidOperation
 from contextlib import contextmanager
@@ -34,7 +36,9 @@ class GraphStore:
         self.cold_path = self.root / "cold" / f"{graph['graph_id']}_cold.sqlite"
         self.metadata_path = self.root / "metadata.json"
         self.hot_days = int(hot_days)
-        self.root.mkdir(parents=True, exist_ok=True)
+        # Read-only callers (initialize=False) must not attempt to create or
+        # mutate the graph directory. Writable initialization creates the
+        # database parents through _connect().
         if initialize:
             self.initialize()
 
@@ -43,12 +47,47 @@ class GraphStore:
         self._init(self.cold_path)
         self._init_metadata()
 
+    def _lock_paths(self, filename: str) -> tuple[Path, Path]:
+        """Return a shared project lock path and a per-user temp fallback.
+
+        Lock files live outside each graph directory so a read-only/stale
+        per-series lock file cannot disable that graph's SQLite writer and
+        dashboard reader. The fallback is deterministic for all processes
+        running this project under the same OS user.
+        """
+        graph_id = str(self.graph.get("graph_id") or "graph")
+        primary = self.root.parent / ".locks" / f"{graph_id}{filename}"
+        identity = os.path.normcase(str(self.root.resolve())) + "|" + filename
+        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
+        fallback = Path(tempfile.gettempdir()) / "trafficwatch-v4-locks" / f"{digest}.lock"
+        return primary, fallback
+
     @contextmanager
     def _named_file_lock(self, filename: str, *, wait_seconds: float = 0.0):
-        """Acquire an OS-released per-graph file lock."""
-        lock_path = self.root / filename
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        handle = open(lock_path, "a+b")
+        """Acquire an OS-released per-graph file lock with a safe writable fallback."""
+        primary_path, fallback_path = self._lock_paths(filename)
+        lock_path = primary_path
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            handle = open(lock_path, "a+b")
+        except PermissionError as primary_error:
+            # A Windows read-only attribute/ACL on a legacy per-graph lock must
+            # not stop live collection. Sharing/lock violations are contention,
+            # not a reason to bypass the primary lock.
+            if getattr(primary_error, "winerror", None) in {32, 33}:
+                raise RuntimeError(
+                    f"Graph store lock is unavailable/busy for {self.graph['graph_id']}: {primary_path}"
+                ) from primary_error
+            lock_path = fallback_path
+            try:
+                lock_path.parent.mkdir(parents=True, exist_ok=True)
+                handle = open(lock_path, "a+b")
+            except OSError as fallback_error:
+                raise PermissionError(
+                    f"Cannot open Formula V4 lock for {self.graph['graph_id']}; "
+                    f"primary='{primary_path}' ({primary_error}); "
+                    f"fallback='{fallback_path}' ({fallback_error})"
+                ) from fallback_error
         locked = False
         deadline = time.monotonic() + max(0.0, float(wait_seconds))
         try:
@@ -66,8 +105,10 @@ class GraphStore:
                         locked = True
                     except OSError as exc:
                         if time.monotonic() >= deadline:
-                            raise RuntimeError(f"Graph store is busy for {self.graph['graph_id']}") from exc
-                        time.sleep(0.1)
+                            raise RuntimeError(
+                                f"Graph store is busy for {self.graph['graph_id']} (lock='{lock_path}')"
+                            ) from exc
+                        time.sleep(0.05)
             else:
                 import fcntl
                 while not locked:
@@ -76,8 +117,10 @@ class GraphStore:
                         locked = True
                     except OSError as exc:
                         if time.monotonic() >= deadline:
-                            raise RuntimeError(f"Graph store is busy for {self.graph['graph_id']}") from exc
-                        time.sleep(0.1)
+                            raise RuntimeError(
+                                f"Graph store is busy for {self.graph['graph_id']} (lock='{lock_path}')"
+                            ) from exc
+                        time.sleep(0.05)
             yield
         finally:
             if locked:

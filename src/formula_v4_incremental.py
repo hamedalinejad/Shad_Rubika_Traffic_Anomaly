@@ -228,8 +228,10 @@ def append_formula_v4_points(
         end_offset_ms: int,
     ) -> list[bool]:
         left, right = history_bounds(timestamp_ms, start_offset_ms, end_offset_ms)
-        values = history_columns.get(field, [False] * len(history_timestamps))[left:right]
-        return [_bool(value) for value in values]
+        values = history_columns.get(field)
+        if values is None:
+            return [False] * max(0, right - left)
+        return [_bool(value) for value in values[left:right]]
 
     def history_last(field: str, default: Any = None) -> Any:
         values = history_columns.get(field)
@@ -340,10 +342,19 @@ def append_formula_v4_points(
                 volatility_reference_by_bucket[int(initial_half_hour[index])].append(
                     (timestamp_ms, short_scale_value)
                 )
+        calibration_inlier_history = history_columns.get("calibration_inlier")
+        if calibration_inlier_history is None:
+            calibration_inlier_history = [False] * len(history_timestamps)
+        forecast_error_history = history_columns.get("forecast_error")
+        if forecast_error_history is None:
+            forecast_error_history = [None] * len(history_timestamps)
+        # Do not put large fallback-list expressions inside this loop: dict.get
+        # evaluates its default eagerly even when the key exists. Rebuilding a
+        # 72k-element list for every historical row made one-point appends O(n²).
         for index, timestamp_ms in enumerate(history_timestamps):
             if (
-                _bool(history_columns.get("calibration_inlier", [False] * len(history_timestamps))[index])
-                and (error_value := _finite(history_columns.get("forecast_error", [None] * len(history_timestamps))[index])) is not None
+                _bool(calibration_inlier_history[index])
+                and (error_value := _finite(forecast_error_history[index])) is not None
             ):
                 sample = (timestamp_ms, error_value)
                 calibration_global.append(sample)

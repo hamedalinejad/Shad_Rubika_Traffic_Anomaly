@@ -5,10 +5,11 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from collector_v4.storage import GraphStore
-from collector_v4.baseline_source import read_graph_points, read_graph_revision_token
+from collector_v4.baseline_source import create_graph_snapshot, read_graph_points, read_graph_revision_token
 
 GRAPH = {
     "graph_id": "test_graph",
@@ -127,6 +128,71 @@ class CollectorV4BaselineSourceTests(unittest.TestCase):
         self.assertNotIn(ts, {row["timestamp_ms"] for row in rows})
         self.assertEqual(audit["cross_store_value_mismatches"], 1)
         self.assertEqual(audit["rows_excluded_by_reason"]["conflict"], 1)
+
+    def test_read_only_store_does_not_create_graph_directory(self):
+        graph_root = self.project_root / "read-only-graphs"
+        store = GraphStore(GRAPH, root=graph_root, initialize=False)
+        self.assertFalse(store.root.exists())
+
+    def test_snapshot_lock_uses_writable_fallback_when_primary_lock_is_denied(self):
+        store = GraphStore(
+            GRAPH, root=self.project_root / "fallback-graphs", initialize=False
+        )
+        primary, fallback = store._lock_paths(".snapshot.lock")
+        real_open = open
+
+        def deny_primary(path, mode="r", *args, **kwargs):
+            if Path(path) == primary:
+                raise PermissionError(13, "Permission denied", str(primary))
+            return real_open(path, mode, *args, **kwargs)
+
+        with patch("builtins.open", side_effect=deny_primary):
+            with store.data_snapshot_lock(wait_seconds=1):
+                self.assertTrue(fallback.is_file())
+        self.assertFalse(primary.exists())
+
+    def test_snapshot_builder_raises_history_policy_error_not_name_error(self):
+        config_dir = self.project_root / "config"
+        config_dir.mkdir(parents=True, exist_ok=True)
+        (config_dir / "baseline.json").write_text(
+            '{"algorithm":{"formula_v3":{"level_profile_policy":{"minimum_history_days":98},'
+            '"minimum_source_coverage_ratio":0.98}}}',
+            encoding="utf-8",
+        )
+        registry_dir = self.project_root / "collector_v4"
+        registry_dir.mkdir(parents=True, exist_ok=True)
+        (registry_dir / "registry.json").write_text('{"graphs":[]}', encoding="utf-8")
+        with patch(
+            "collector_v4.baseline_source.load_v4_registry",
+            return_value={"TEST": GRAPH},
+        ):
+            with self.assertRaisesRegex(RuntimeError, "at least 98 days"):
+                create_graph_snapshot(
+                    "TEST", self.project_root / "snapshots",
+                    project_root=self.project_root,
+                    lower_ms=1_000,
+                    upper_ms=2_000,
+                )
+
+    def test_hot_cold_insert_and_read_survive_denied_primary_snapshot_lock(self):
+        primary, fallback = self.store._lock_paths(".snapshot.lock")
+        real_open = open
+
+        def deny_primary(path, mode="r", *args, **kwargs):
+            if Path(path) == primary:
+                raise PermissionError(13, "Permission denied", str(primary))
+            return real_open(path, mode, *args, **kwargs)
+
+        now_ms = int(time.time() * 1000)
+        timestamp = (((now_ms - 600_000 - 60_000) // 120_000) * 120_000) + 60_000
+        with patch("builtins.open", side_effect=deny_primary):
+            inserted = self.store.insert_points([(timestamp, "123.5")], "query")
+            rows, _audit = read_graph_points(
+                GRAPH, project_root=self.project_root, now_ms=now_ms
+            )
+        self.assertEqual(inserted["inserted"], 1)
+        self.assertIn(timestamp, {row["timestamp_ms"] for row in rows})
+        self.assertTrue(fallback.is_file())
 
 
 if __name__ == "__main__":

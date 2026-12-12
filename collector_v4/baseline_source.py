@@ -22,6 +22,7 @@ import pandas as pd
 from collector_v4.storage import GraphStore
 
 ROOT = Path(__file__).resolve().parents[1]
+DAY_MS = 86_400_000
 GRID_MS = 120_000
 GRID_PHASE_MS = 60_000
 FUTURE_TOLERANCE_MS = 120_000
@@ -33,14 +34,24 @@ def _utc_now() -> str:
 
 
 def _read_only(path: Path) -> sqlite3.Connection:
-    if not path.is_file():
-        raise FileNotFoundError(f"Collector V4 SQLite database is missing: {path}")
-    conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA query_only=ON")
-    conn.execute("PRAGMA busy_timeout=30000")
-    conn.execute("BEGIN")
-    return conn
+    path = Path(path)
+    try:
+        if not path.is_file():
+            raise FileNotFoundError(f"Collector V4 SQLite database is missing: {path}")
+        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("BEGIN")
+        return conn
+    except PermissionError as exc:
+        raise PermissionError(
+            f"Permission denied while opening Collector V4 SQLite database '{path}': {exc}"
+        ) from exc
+    except sqlite3.Error as exc:
+        raise RuntimeError(
+            f"SQLite read failed for Collector V4 database '{path}': {exc}"
+        ) from exc
 
 
 def _numeric_equal(left: Any, right: Any) -> bool:
@@ -89,7 +100,7 @@ def read_graph_revision_token(
     project_root = Path(project_root).resolve()
     store = GraphStore(graph, root=project_root / "data" / "graphs", initialize=False)
     revisions: dict[str, int] = {}
-    with store.data_snapshot_lock(wait_seconds=60):
+    with store.data_snapshot_lock(wait_seconds=3):
         for path in (store.hot_path, store.cold_path):
             if not path.is_file():
                 return None
@@ -157,13 +168,18 @@ def read_graph_points(
         "initial_collection_status": "not_started",
     }
 
-    with store.data_snapshot_lock(wait_seconds=60):
+    with store.data_snapshot_lock(wait_seconds=3):
         connections: list[sqlite3.Connection] = []
         try:
             for path in databases:
                 conn = _read_only(path)
                 connections.append(conn)
-                stat = path.stat()
+                try:
+                    stat = path.stat()
+                except PermissionError as exc:
+                    raise PermissionError(
+                        f"Permission denied while inspecting Collector V4 SQLite database '{path}': {exc}"
+                    ) from exc
                 file_stats[str(path.relative_to(project_root))] = {
                     "size_bytes": int(stat.st_size),
                     "modified_ns": int(stat.st_mtime_ns),

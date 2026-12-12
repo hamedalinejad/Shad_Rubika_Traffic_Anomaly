@@ -772,6 +772,22 @@ class FormulaV4CollectorTests(unittest.TestCase):
         self.assertEqual(summary["conflicts"], 0)
         self.assertEqual(self.store.pending_chunks(limit=10), [])
 
+    def test_registered_shad_sessions_query_targets_the_expected_item_and_alias(self):
+        cfg = collector.load_registry()
+        graph = next(
+            item for item in cfg["graphs"]
+            if item.get("series_id") == "SHAD_RUBIKA_SESSIONS"
+        )
+        self.assertEqual(graph["graph_id"], "shad_rubika_sessions")
+        self.assertEqual(graph["itemid"], "771818")
+        body = collector._body(graph, 1_800_000, 2_400_000, 2_000)
+        query = body["queries"][0]
+        sql = query["rawSql"]
+        self.assertIn("itemid='771818'", sql)
+        self.assertIn("AS 'Shad-Sessions'", sql)
+        self.assertIn("clock*1000 AS time", sql)
+        self.assertIn("clock >= 1800 AND clock < 2400", sql)
+
 
 if __name__ == "__main__":
     unittest.main()
