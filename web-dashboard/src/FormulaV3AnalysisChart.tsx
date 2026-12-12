@@ -840,6 +840,9 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       main.timeScale().fitContent();
       const range = main.timeScale().getVisibleLogicalRange();
       if (range) zChart.timeScale().setVisibleLogicalRange(range);
+      // Fit only on the initial load (or explicit user reset). Subsequent
+      // polling updates must not keep snapping the user's viewport to all data.
+      fitModeRef.current = false;
     } else {
       try {
         main.timeScale().setVisibleRange(previousRange);
