@@ -755,7 +755,7 @@ function QueryAnalytics({ panels, search, historical = false, chartRangeKey = "d
                   {thresholdValues.abovePercent !== null && <span><i className="query-legend-threshold-upper" /> +{percentLabel(thresholdValues.abovePercent)} ABOVE</span>}
                   {thresholdValues.belowPercent !== null && <span><i className="query-legend-threshold-lower" /> −{percentLabel(thresholdValues.belowPercent)} BELOW</span>}
                   <small>{baselineSource === "formula_v3_candidate"
-                    ? `FORMULA V3 · ${series.formula_v3_source === "historical_artifact" ? "SAVED CANDIDATE" : "LIVE RECOMPUTED"} · ${series.formula_v3_run_id || "NO BUILD ID"}`
+                    ? `FORMULA V3 · ${series.formula_v3_source === "historical_artifact" ? "SAVED CANDIDATE" : "LIVE RECOMPUTED"} · ${series.formula_v3_run_id ? (series.formula_v3_source === "historical_artifact" ? series.formula_v3_run_id : "SAVED BUILD " + series.formula_v3_run_id) : "NO MATCHING BUILD"}`
                     : series.baseline_status === "active"
                     ? `CORE BASELINE · VERSION ${series.baseline_id || "ACTIVE"}`
                     : series.baseline_status === "active_no_ready_slots"
@@ -957,7 +957,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
             formula_v3_reason: shadowWindowIncomplete
               ? "Background polling kept the last completed Formula V3 snapshot. Click Refresh to calculate predictions for the newest raw samples."
               : formulaV3?.reason || null,
-            formula_v3_run_id: formulaV3?.baseline_id || null,
+            formula_v3_run_id: formulaV3?.baseline_id || formulaV3?.historical_artifact_id || null,
             formula_v3_meta: formulaV3?.formula_v3 || null,
             formula_v3_live_meta: formulaV3?.live_formula_v3 || formulaV3?.formula_v3 || null,
             formula_v3_build_metrics: formulaV3?.build_metrics || null,
