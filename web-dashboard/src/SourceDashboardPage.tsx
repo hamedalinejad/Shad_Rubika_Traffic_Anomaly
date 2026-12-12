@@ -982,7 +982,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
     // causal model every 30 seconds while the user is browsing the past.
     const timer = dashboardType === "shad-rubika" && rangeEndMs !== null
       ? null
-      : window.setInterval(() => void refresh(), 30000);
+      : window.setInterval(() => void refresh(), dashboardType === "shad-rubika" ? 120000 : 30000);
     return () => {
       if (timer !== null) window.clearInterval(timer);
       requestSequence.current += 1;
