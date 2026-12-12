@@ -111,6 +111,47 @@ class CollectorV4BaselineSourceTests(unittest.TestCase):
         after_update = read_graph_revision_token(GRAPH, project_root=self.project_root)
         self.assertNotEqual(after_insert, after_update)
 
+    def test_coverage_only_recovery_is_backed_off_but_transport_failures_retry(self):
+        partial_range = (1_700_000_000_000, 1_700_432_000_000)
+        self.store.record_chunk(
+            *partial_range,
+            "partial",
+            attempts=1,
+            error="Coverage incomplete: 1/3600 expected 120-second slots are missing.",
+        )
+
+        # A newly observed stable coverage gap is deferred rather than fetched
+        # again on the next two-minute collection cycle.
+        self.assertNotIn(partial_range, [
+            (start, end) for start, end, _historical
+            in self.store.pending_chunk_records(limit=10)
+        ])
+
+        # Once the backoff window has elapsed, the same idempotent range becomes
+        # retryable again.
+        with sqlite3.connect(self.store.hot_path) as conn:
+            conn.execute(
+                "UPDATE collection_chunks SET updated_at_utc=? WHERE start_ms=? AND end_ms=?",
+                ("2000-01-01T00:00:00Z", *partial_range),
+            )
+            conn.commit()
+        self.assertIn(partial_range, [
+            (start, end) for start, end, _historical
+            in self.store.pending_chunk_records(limit=10)
+        ])
+
+        transport_range = (1_701_000_000_000, 1_701_432_000_000)
+        self.store.record_chunk(
+            *transport_range,
+            "failed",
+            attempts=1,
+            error="TimeoutError: Grafana request timed out.",
+        )
+        self.assertIn(transport_range, [
+            (start, end) for start, end, _historical
+            in self.store.pending_chunk_records(limit=10)
+        ])
+
     def test_hot_cold_overlap_with_different_values_is_excluded_as_conflict(self):
         now_ms = int(time.time() * 1000)
         ts = (((now_ms - 600_000 - 60_000) // 120_000) * 120_000) + 60_000
