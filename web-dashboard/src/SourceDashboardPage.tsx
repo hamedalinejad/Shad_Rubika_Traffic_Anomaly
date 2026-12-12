@@ -819,7 +819,9 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
   const requestSequence = useRef(0);
   const refreshInFlight = useRef(false);
   const refreshPending = useRef(false);
-  const refreshCallback = useRef<(() => Promise<void>) | null>(null);
+  const refreshPendingIncludeShadow = useRef(false);
+  const refreshCallback = useRef<((options?: { includeShadow?: boolean }) => Promise<void>) | null>(null);
+  const formulaV3ItemsRef = useRef<Record<string, any>>({});
   const componentMounted = useRef(true);
 
   useEffect(() => {
@@ -827,6 +829,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
     return () => {
       componentMounted.current = false;
       refreshPending.current = false;
+      refreshPendingIncludeShadow.current = false;
     };
   }, []);
 
@@ -850,11 +853,13 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
     });
     return () => { active = false; };
   }, [dashboardType]);
-  const refresh = useCallback(async () => {
-    // Coalesce overlapping refreshes, but do not drop a changed historical
-    // window while an expensive Formula V3 calculation is already running.
+  const refresh = useCallback(async (options: { includeShadow?: boolean } = {}) => {
+    const includeShadow = options.includeShadow !== false;
+    // Coalesce overlapping refreshes. If an explicit refresh is queued behind
+    // a background poll, preserve the request to update the Formula V3 snapshot.
     if (refreshInFlight.current) {
       refreshPending.current = true;
+      refreshPendingIncludeShadow.current = refreshPendingIncludeShadow.current || includeShadow;
       return;
     }
     refreshInFlight.current = true;
@@ -891,40 +896,36 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       }
 
       let baselineItems: Record<string, any> = {};
-      let formulaV3Items: Record<string, any> = {};
+      let formulaV3Items: Record<string, any> = formulaV3ItemsRef.current;
       if (Object.keys(seriesTimestamps).length) {
-        const shadowEntries = Object.entries(seriesTimestamps).map(([seriesId, timestamps]) => [
-          seriesId,
-          timestamps,
-        ] as const);
-        const [baselineResult, shadowItems] = await Promise.all([
+        const [baselineResult] = await Promise.all([
           fetchBaselineCurves(seriesTimestamps).catch(() => null),
-          (async () => {
-            const combined: Record<string, any> = {};
-            // The API intentionally limits each request to 250 Series / 50,000
-            // timestamps. Process every dashboard Series in bounded batches,
-            // sequentially, so large dashboards are complete without a burst
-            // of expensive concurrent model rebuilds.
-            for (let start = 0; start < shadowEntries.length; start += 250) {
-              const batch = Object.fromEntries(shadowEntries.slice(start, start + 250));
-              try {
-                const result = await fetchFormulaV3ShadowCurves(batch);
-                Object.assign(combined, result?.items || {});
-              } catch (reason) {
-                for (const [seriesId] of shadowEntries.slice(start, start + 250)) {
-                  combined[seriesId] = {
-                    status: "shadow_unavailable",
-                    reason: errorMessage(reason),
-                    points: [],
-                  };
-                }
-              }
-            }
-            return combined;
-          })(),
         ]);
         baselineItems = baselineResult?.items || {};
-        formulaV3Items = shadowItems;
+
+        // Only Shad/Rubika Traffic and Sessions are registered Formula V3
+        // live candidates. Background polling reuses the last completed
+        // Shadow snapshot; it must not launch another 84-day model evaluation.
+        if (includeShadow) {
+          const shadowSeriesIds = new Set(["SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"]);
+          const shadowEntries = Object.entries(seriesTimestamps).filter(([seriesId]) =>
+            shadowSeriesIds.has(seriesId),
+          );
+          if (shadowEntries.length) {
+            try {
+              const shadowResult = await fetchFormulaV3ShadowCurves(Object.fromEntries(shadowEntries));
+              formulaV3Items = shadowResult?.items || {};
+            } catch (reason) {
+              formulaV3Items = Object.fromEntries(shadowEntries.map(([seriesId]) => [
+                seriesId,
+                { status: "shadow_unavailable", reason: errorMessage(reason), points: [] },
+              ]));
+            }
+          } else {
+            formulaV3Items = {};
+          }
+          formulaV3ItemsRef.current = formulaV3Items;
+        }
       }
       if (requestId !== requestSequence.current) return;
       const panelsWithBaselines = (result.panels || []).map((panel: DcnPanel) => ({
@@ -964,9 +965,11 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       refreshInFlight.current = false;
       if (requestId === requestSequence.current) setLoading(false);
       if (refreshPending.current) {
+        const pendingIncludeShadow = refreshPendingIncludeShadow.current;
         refreshPending.current = false;
+        refreshPendingIncludeShadow.current = false;
         if (componentMounted.current && refreshCallback.current) {
-          void refreshCallback.current();
+          void refreshCallback.current({ includeShadow: pendingIncludeShadow });
         }
       }
     }
@@ -977,12 +980,16 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
   }, [refresh]);
 
   useEffect(() => {
-    void refresh();
-    // Freeze historical windows: do not repeatedly rebuild the same 84-day
-    // causal model every 30 seconds while the user is browsing the past.
+    void refresh({ includeShadow: true });
+    // Poll raw dashboard data and read the already-active Baseline only.
+    // Re-evaluate the expensive Formula V3 Shadow model on initial load,
+    // explicit Refresh, or when the selected time window changes.
     const timer = dashboardType === "shad-rubika" && rangeEndMs !== null
       ? null
-      : window.setInterval(() => void refresh(), dashboardType === "shad-rubika" ? 120000 : 30000);
+      : window.setInterval(
+          () => void refresh({ includeShadow: dashboardType !== "shad-rubika" }),
+          dashboardType === "shad-rubika" ? 120000 : 30000,
+        );
     return () => {
       if (timer !== null) window.clearInterval(timer);
       requestSequence.current += 1;
@@ -1056,7 +1063,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
               <option value="720">Last 720 points</option>
             </select>
           )}
-          <button type="button" onClick={() => void refresh()} disabled={loading}><RefreshCw size={14} /> {loading ? "Refreshing…" : "Refresh"}</button>
+          <button type="button" onClick={() => void refresh({ includeShadow: true })} disabled={loading}><RefreshCw size={14} /> {loading ? "Refreshing…" : "Refresh"}</button>
         </div>
         {dashboardType === "shad-rubika" && (
           <p className="dcn-source-note">Historical source: Collector V4 Hot + Cold SQLite · {rangeEndMs === null ? "Latest" : "Historical"} {rangeHours === "168" ? "7-day" : rangeHours + "-hour"} window · {timeLabel((rangeEndMs ?? Date.now()) - Number(rangeHours) * 3600000)} — {timeLabel(rangeEndMs ?? Date.now())} Iran · use Earlier / Later to navigate retained history.</p>
