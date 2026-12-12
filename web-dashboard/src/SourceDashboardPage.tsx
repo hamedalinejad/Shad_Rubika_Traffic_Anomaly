@@ -936,7 +936,9 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
           const formulaV3Points = includeShadow
             ? formulaV3?.points || []
             : (formulaV3?.points || []).filter((point: any) => currentTimestamps.has(Number(point.timestamp_ms)));
-          const shadowWindowIncomplete = !includeShadow && isFormulaV3Series && formulaV3Points.length < currentTimestamps.size;
+          const hasPreviousShadowPoints = Array.isArray(formulaV3?.points) && formulaV3.points.length > 0;
+          const shadowWindowIncomplete = !includeShadow && isFormulaV3Series &&
+            hasPreviousShadowPoints && formulaV3Points.length < currentTimestamps.size;
           return {
             ...series,
             baseline_points: baseline?.points || [],
