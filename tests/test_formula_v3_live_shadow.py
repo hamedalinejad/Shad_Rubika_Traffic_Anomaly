@@ -34,6 +34,11 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
         self.assertEqual(_slot(180_000), 180_000)
         self.assertEqual(_slot(120_000), 60_000)
         self.assertEqual(_slot(240_000), 180_000)
+        # Exact Collector milliseconds are intentionally retained separately;
+        # artifact joins must use the same canonical slot for delayed samples.
+        self.assertEqual(_slot(70_000), 60_000)
+        self.assertEqual(_slot(170_000), 180_000)
+        self.assertEqual(_slot(190_000), 180_000)
 
     def test_interpolated_and_conflicting_rows_are_skipped_and_valid_slot_duplicates_dedupe(self):
         frame = _normalise_observations([
