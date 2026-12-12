@@ -898,9 +898,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       let baselineItems: Record<string, any> = {};
       let formulaV3Items: Record<string, any> = formulaV3ItemsRef.current;
       if (Object.keys(seriesTimestamps).length) {
-        const [baselineResult] = await Promise.all([
-          fetchBaselineCurves(seriesTimestamps).catch(() => null),
-        ]);
+        const baselineResult = await fetchBaselineCurves(seriesTimestamps).catch(() => null);
         baselineItems = baselineResult?.items || {};
 
         // Only Shad/Rubika Traffic and Sessions are registered Formula V3
@@ -933,22 +931,31 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
         series: (panel.series || []).map((series) => {
           const baseline = series.series_id ? baselineItems[series.series_id] : null;
           const formulaV3 = series.series_id ? formulaV3Items[series.series_id] : null;
+          const currentTimestamps = new Set((series.points || []).map((point) => Number(point.timestamp_ms)));
+          const formulaV3Points = includeShadow
+            ? formulaV3?.points || []
+            : (formulaV3?.points || []).filter((point: any) => currentTimestamps.has(Number(point.timestamp_ms)));
+          const shadowWindowIncomplete = !includeShadow && formulaV3Points.length < currentTimestamps.size;
           return {
             ...series,
             baseline_points: baseline?.points || [],
             baseline_status: baseline?.status || "unavailable",
             baseline_id: baseline?.baseline_id || null,
             baseline_reason: baseline?.reason || (baseline ? null : "active Baseline data could not be loaded"),
-            formula_v3_points: formulaV3?.points || [],
+            formula_v3_points: formulaV3Points,
             formula_v3_historical_points: formulaV3?.historical_artifact_points || [],
             formula_v3_historical_source: formulaV3?.historical_artifact_source || null,
             formula_v3_historical_run_id: formulaV3?.historical_artifact_id || null,
             formula_v3_historical_build_metrics: formulaV3?.historical_build_metrics || null,
             formula_v3_frozen_points: formulaV3?.frozen_reference_points || [],
             formula_v3_frozen_meta: formulaV3?.frozen_reference_meta || null,
-            formula_v3_status: formulaV3?.status || "shadow_unavailable",
+            formula_v3_status: shadowWindowIncomplete
+              ? (formulaV3Points.length ? "shadow_partial_ready" : "shadow_warmup")
+              : formulaV3?.status || "shadow_unavailable",
             formula_v3_source: formulaV3?.source || null,
-            formula_v3_reason: formulaV3?.reason || null,
+            formula_v3_reason: shadowWindowIncomplete
+              ? "Background polling kept the last completed Formula V3 snapshot. Click Refresh to calculate predictions for the newest raw samples."
+              : formulaV3?.reason || null,
             formula_v3_run_id: formulaV3?.baseline_id || null,
             formula_v3_meta: formulaV3?.formula_v3 || null,
             formula_v3_live_meta: formulaV3?.live_formula_v3 || formulaV3?.formula_v3 || null,
