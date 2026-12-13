@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import sys
 import time
@@ -24,6 +25,10 @@ from collector_v4.storage import GraphStore, ROOT
 CONFIG = Path(__file__).with_name("registry.json")
 # A one-hour-or-longer empty historical response is treated as incomplete, not complete history.
 _EMPTY_MULTI_HOUR_RETRY_THRESHOLD_MS = 60 * 60 * 1000
+
+# Schema initialization is process-scoped; the per-graph collector lock serializes
+# first initialization across workers/processes.
+_INITIALIZED_GRAPH_IDS: set[str] = set()
 
 
 def load_registry():
@@ -152,7 +157,7 @@ def _chunk_error(exc: BaseException, *, retryable: bool) -> dict:
 
 def _fetch_chunk(
     client, graph, start_ms, end_ms, max_points, retries,
-    *, request_semaphore=None, minimum_split_seconds=60,
+    *, request_semaphore=None, recovery_semaphore=None, minimum_split_seconds=60,
 ):
     """Fetch a range; retain successful split children if a sibling fails.
 
@@ -162,13 +167,19 @@ def _fetch_chunk(
     """
     for attempt in range(retries + 1):
         try:
-            if request_semaphore is not None:
-                request_semaphore.acquire()
+            if recovery_semaphore is not None:
+                recovery_semaphore.acquire()
             try:
-                payload = client.query(_body(graph, start_ms, end_ms, max_points))
-            finally:
                 if request_semaphore is not None:
-                    request_semaphore.release()
+                    request_semaphore.acquire()
+                try:
+                    payload = client.query(_body(graph, start_ms, end_ms, max_points))
+                finally:
+                    if request_semaphore is not None:
+                        request_semaphore.release()
+            finally:
+                if recovery_semaphore is not None:
+                    recovery_semaphore.release()
             try:
                 points = extract_points(
                     payload,
@@ -191,11 +202,13 @@ def _fetch_chunk(
                     left = _fetch_chunk(
                         client, graph, start_ms, midpoint, max_points, retries,
                         request_semaphore=request_semaphore,
+                        recovery_semaphore=recovery_semaphore,
                         minimum_split_seconds=minimum_split_seconds,
                     )
                     right = _fetch_chunk(
                         client, graph, midpoint, end_ms, max_points, retries,
                         request_semaphore=request_semaphore,
+                        recovery_semaphore=recovery_semaphore,
                         minimum_split_seconds=minimum_split_seconds,
                     )
                     return (
@@ -335,7 +348,11 @@ def _expected_grid_coverage(start_ms, end_ms, points, *, now_ms, source_lag_seco
         ),
     }
 
-def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=None, request_semaphore=None):
+def _fetch(
+    client, graph, ranges, cfg, store, query_hash, *,
+    historical_ranges=None, request_semaphore=None,
+    recovery_ranges=None, recovery_semaphore=None,
+):
     ranges = list(dict.fromkeys((int(start), int(end)) for start, end in ranges if end > start))
     if not ranges:
         return {
@@ -370,6 +387,7 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
         f"(maxDataPoints={max_points:,}; chunk target={chunk_days} days)"
     )
     historical_ranges = historical_ranges or set()
+    recovery_ranges = set(recovery_ranges or ())
     for start, end in ranges:
         store.record_chunk(
             start, end, "in_progress", historical_backfill=(start, end) in historical_ranges, attempts=0
@@ -383,6 +401,7 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
         future = pool.submit(
             _fetch_chunk, client, graph, start, end, max_points, retries,
             request_semaphore=request_semaphore,
+            recovery_semaphore=(recovery_semaphore if (start, end) in recovery_ranges else None),
             minimum_split_seconds=minimum_split_seconds,
         )
         pending[future] = (start, end)
@@ -519,7 +538,9 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
     return totals
 
 
-def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
+def _collect_graph_with_store(
+    cfg, graph, store, request_semaphore=None, recovery_semaphore=None
+):
     now_ms = int(time.time() * 1000)
     started = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     mode = "initial"
@@ -716,7 +737,29 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
             historical_backfill=True if mode in {"initial", "recovery"} else None,
         )
         recovery_ranges = [(start, end) for start, end, _historical in recovery_records]
-        ranges = list(dict.fromkeys(recovery_ranges + current_ranges))
+
+        # A first 100-day backfill must not delay the current operator view.
+        # Fetch a small, non-historical live tail first, then throttle all
+        # long-range initial chunks through the shared recovery semaphore.
+        initial_live_tail_range = None
+        if mode == "initial":
+            live_tail_window_ms = max(
+                interval_ms * 3,
+                min(max_source_lag_ms, 30 * 60_000),
+            )
+            live_tail_start = max(start_ms, now_ms - live_tail_window_ms)
+            if live_tail_start < now_ms and now_ms - start_ms > live_tail_window_ms:
+                initial_live_tail_range = (live_tail_start, now_ms)
+
+        # Submit the short live tail first. Historical chunks remain marked as
+        # historical_backfill and are rate-limited independently, leaving the
+        # reserved Grafana request slots available to the current tail.
+        ordered_ranges = (
+            ([initial_live_tail_range] if initial_live_tail_range else [])
+            + current_ranges
+            + recovery_ranges
+        )
+        ranges = list(dict.fromkeys(ordered_ranges))
         historical_ranges.update(
             (start, end)
             for start, end, historical in recovery_records
@@ -741,10 +784,20 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
                     attempts=0, error=detail,
                 )
             raise
+        if mode == "initial":
+            # In the first full backfill, current_ranges are the historical
+            # contract, not the live tail. Throttle them just like recovery work.
+            recovery_only_ranges = set(current_ranges) | (set(recovery_ranges) - set(current_ranges))
+        elif mode in {"recovery", "incremental"}:
+            recovery_only_ranges = set(recovery_ranges) - set(current_ranges)
+        else:
+            recovery_only_ranges = set()
         summary = _fetch(
             client, graph, ranges, cfg, store, query_hash,
             historical_ranges=historical_ranges,
             request_semaphore=request_semaphore,
+            recovery_ranges=recovery_only_ranges,
+            recovery_semaphore=recovery_semaphore,
         )
         cold_moved = store.move_expired(now_ms, refresh=False)
         coverage = store.refresh_metadata()
@@ -857,13 +910,21 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
         return False
 
 
-def collect_graph(cfg, graph, request_semaphore=None):
+def collect_graph(cfg, graph, request_semaphore=None, recovery_semaphore=None):
     graph_id = str(graph.get("graph_id") or "unknown_graph")
     try:
         store = GraphStore(graph, hot_days=int(cfg.get("hot_days", 100)), initialize=False)
         with store.single_instance_lock():
-            store.initialize()
-            return _collect_graph_with_store(cfg, graph, store, request_semaphore=request_semaphore)
+            if graph_id not in _INITIALIZED_GRAPH_IDS:
+                # Schema/trigger DDL must not overlap a dashboard Hot/Cold snapshot.
+                with store.data_snapshot_lock(wait_seconds=30):
+                    store.initialize()
+                _INITIALIZED_GRAPH_IDS.add(graph_id)
+            return _collect_graph_with_store(
+                cfg, graph, store,
+                request_semaphore=request_semaphore,
+                recovery_semaphore=recovery_semaphore,
+            )
     except RuntimeError as exc:
         print(f"SKIP {graph_id}: {exc}")
         return False
@@ -886,7 +947,20 @@ def run_once(graph_ids=None):
         raise ValueError("Unknown graph ids: " + ", ".join(sorted(unknown)))
     graph_workers = max(1, min(16, int(cfg.get("max_concurrent_graphs", 4)), len(graphs)))
     global_request_limit = max(1, min(64, int(cfg.get("max_concurrent_grafana_requests", 4))))
+    if global_request_limit < 2:
+        raise ValueError(
+            "max_concurrent_grafana_requests must be at least 2 so historical recovery "
+            "cannot occupy the only request slot needed by Live collection."
+        )
     request_semaphore = threading.BoundedSemaphore(global_request_limit)
+    # Reserve up to one shared request slot per concurrently scheduled graph
+    # for its current tail, while retaining at least one slot for recovery.
+    # The shared recovery semaphore then guarantees at least one Live request
+    # can proceed even when both graphs are backfilling history.
+    reserved_live_slots = min(2, graph_workers, global_request_limit - 1)
+    recovery_semaphore = threading.BoundedSemaphore(
+        max(1, global_request_limit - reserved_live_slots)
+    )
     outcomes = []
     if not graphs:
         return True
@@ -895,7 +969,10 @@ def run_once(graph_ids=None):
         f"{global_request_limit} global Grafana request slot(s)"
     )
     with ThreadPoolExecutor(max_workers=graph_workers, thread_name_prefix="v4-graph") as pool:
-        futures = {pool.submit(collect_graph, cfg, graph, request_semaphore): graph for graph in graphs}
+        futures = {
+            pool.submit(collect_graph, cfg, graph, request_semaphore, recovery_semaphore): graph
+            for graph in graphs
+        }
         for future in as_completed(futures):
             graph = futures[future]
             try:
@@ -936,33 +1013,55 @@ def main():
         if unknown:
             parser.error("Unknown graph ids: " + ", ".join(sorted(unknown)))
         total = 0
+        failed_graphs = 0
         for graph in graphs:
             store = GraphStore(graph, hot_days=int(cfg.get("hot_days", 100)), initialize=False)
             try:
                 with store.single_instance_lock():
-                    store.initialize()
+                    with store.data_snapshot_lock(wait_seconds=30):
+                        store.initialize()
                     retried = store.retry_exhausted_chunks()
                     total += retried
                     print(f"{graph['graph_id']}: manually re-queued {retried} blocked/exhausted chunk(s)")
-            except RuntimeError as exc:
-                print(f"SKIP {graph['graph_id']}: {exc}")
-        print(f"Formula V4 recovery: {total} blocked/exhausted chunk(s) re-queued; normal collector loop can resume.")
-        return 0
+            except Exception as exc:
+                failed_graphs += 1
+                print(f"ERROR {graph['graph_id']}: recovery request was not applied: {type(exc).__name__}: {exc}")
+        print(
+            f"Formula V4 recovery: {total} blocked/exhausted chunk(s) re-queued; "
+            f"{failed_graphs} graph(s) could not be updated."
+        )
+        return 1 if failed_graphs else 0
     if not args.loop:
         return 0 if run_once(args.graph) else 1
     interval = max(1, int(cfg.get("collection_interval_seconds", 120)))
     minimum_pause = max(1.0, float(cfg.get("minimum_cycle_pause_seconds", 5)))
-    while True:
-        cycle_started = time.monotonic()
-        try:
-            run_once(args.graph)
-        except Exception as exc:
-            # Keep the service loop alive after a transient cycle-level failure.
-            print(f"ERROR Formula V4 collector cycle: {type(exc).__name__}: {exc}")
-        elapsed = time.monotonic() - cycle_started
-        # The interval is measured from cycle start, but an overrun must never
-        # turn into a zero-sleep, immediate restart loop.
-        time.sleep(max(minimum_pause, interval - elapsed))
+    # Use one stable project lock for the lifetime of the loop. Per-graph locks
+    # still protect one-shot runs and individual writes; this lock prevents two
+    # independently launched loop processes from alternating collection cycles.
+    loop_store = GraphStore(
+        cfg["graphs"][0],
+        hot_days=int(cfg.get("hot_days", 100)),
+        initialize=False,
+    )
+    try:
+        with loop_store.collector_loop_lock():
+            print(f"Formula V4 collector loop lock acquired (pid={os.getpid()}).")
+            while True:
+                cycle_started = time.monotonic()
+                try:
+                    run_once(args.graph)
+                except Exception as exc:
+                    # Keep the service loop alive after a transient cycle-level failure.
+                    print(f"ERROR Formula V4 collector cycle: {type(exc).__name__}: {exc}")
+                elapsed = time.monotonic() - cycle_started
+                # The interval is measured from cycle start, but an overrun must never
+                # turn into a zero-sleep, immediate restart loop.
+                time.sleep(max(minimum_pause, interval - elapsed))
+    except RuntimeError as exc:
+        # A second loop is an expected operator mistake, not a crash that should
+        # cause the .bat supervisor to restart every ten seconds.
+        print(f"WARNING Formula V4 collector loop not started: another loop owns the process lock ({exc}).")
+        return 0
 
 
 if __name__ == "__main__":

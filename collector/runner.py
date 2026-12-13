@@ -151,7 +151,7 @@ def _series_priority(series: dict[str, Any]) -> int:
 
 
 def _enabled_series(cfg: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return enabled series sorted by intake priority (stable for equal priority)."""
+    """Return all enabled Registry series sorted by intake priority."""
     configured = cfg.get("series")
     if not isinstance(configured, list):
         return []
@@ -162,6 +162,15 @@ def _enabled_series(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     decorated = list(enumerate(enabled))
     decorated.sort(key=lambda pair: (_series_priority(pair[1]), pair[0]))
     return [item for _idx, item in decorated]
+
+
+def _legacy_collection_series(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    """Enabled series owned by the legacy loop; V4-owned series remain registered."""
+    return [
+        item for item in _enabled_series(cfg)
+        if str(item.get("collection_owner") or "legacy").strip().casefold()
+        not in {"collector_v4", "v4"}
+    ]
 
 
 def _cycle_budget_seconds(cfg: dict[str, Any]) -> float:
@@ -567,12 +576,14 @@ def cmd_status() -> None:
     ev = _events(cfg)
     st = bus.stats()
     table_stats = []
-    for s in _enabled_series(cfg):
+    series = _legacy_collection_series(cfg)
+    all_enabled_series = _enabled_series(cfg)
+    delegated_n = len(all_enabled_series) - len(series)
+    for s in series:
         sb = _series_bus(cfg, s)
         ss = sb.stats()
         table_stats.append((s.get("series_id"), sb.table, ss["pending"], ss["total"]))
     poll = cfg.get("poll") or {}
-    series = _enabled_series(cfg)
     levels = ev.count_by_level()
     endpoints = cfg.get("endpoints") or {}
     ui.header("COLLECTOR STATUS", subtitle="points bus + events store")
@@ -580,7 +591,9 @@ def cmd_status() -> None:
         ("Config", f"v{cfg.get('version')}"),
         ("UI", "rich" if ui.has_rich() else "plain"),
         ("Endpoints", len(endpoints)),
-        ("Series on", len(series)),
+        ("Enabled Registry series", len(all_enabled_series)),
+        ("Legacy-collected series", len(series)),
+        ("Delegated to Collector V4", delegated_n),
         ("Bus total", st["total"]),
         ("Bus pending", st["pending"]),
         ("Bus processed", st["processed"]),
@@ -1020,9 +1033,9 @@ def cmd_once(
     queue_timeout = min(queue_timeout, cycle_budget)
     phase_raw = (cfg.get("time_grid") or {}).get("phase_sec")
     phase_sec = int(60 if phase_raw is None else phase_raw)
-    series_list = _enabled_series(cfg)
+    series_list = _legacy_collection_series(cfg)
     if not series_list:
-        ui.error("No enabled series in config/collector.json")
+        ui.error("No enabled Legacy-owned series in config/collector.json")
         raise SystemExit(1)
 
     disabled_n = sum(
@@ -1033,6 +1046,14 @@ def cmd_once(
     events = _events(cfg)
     if disabled_n and not quiet:
         ui.dim(f"Panels disabled in config: {disabled_n} (not collected this cycle)")
+    delegated_n = sum(
+        1 for item in (cfg.get("series") or [])
+        if isinstance(item, dict)
+        and item.get("enabled") is True
+        and str(item.get("collection_owner") or "").strip().casefold() in {"collector_v4", "v4"}
+    )
+    if delegated_n and not quiet:
+        ui.dim(f"Panels delegated to Formula V4: {delegated_n} (kept enabled in the shared Registry)")
     # Prepare the complete Registry schema before accepting collection work.
     # The operation is one bounded SQLite transaction and is idempotent.
     base_bus = _ensure_registry_bus_tables(cfg) if ensure_registry else _bus(cfg)
@@ -2002,9 +2023,9 @@ def _cmd_loop(cfg: dict[str, Any]) -> None:
     # The daemon has one global wall-clock cadence. Per-series freshness
     # thresholds may differ, but a single panel must never move the whole
     # collector loop onto an odd-minute phase.
-    series_list = _enabled_series(cfg)
+    series_list = _legacy_collection_series(cfg)
     if not series_list:
-        raise ValueError("Collector Registry has no enabled series to initialize")
+        raise ValueError("Collector Registry has no enabled Legacy-owned series to collect")
     # Establish every configured points table before publishing the starting
     # heartbeat or allowing Core to attach to the shared Bus.
     _ensure_registry_bus_tables(cfg)

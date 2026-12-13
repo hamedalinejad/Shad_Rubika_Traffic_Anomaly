@@ -24,6 +24,7 @@ import "./FormulaV3AnalysisChart.css";
 type ActualPoint = { timestamp_ms: number; value: number };
 type ModelPoint = {
   timestamp_ms: number;
+  baseline_slot_timestamp_ms?: number | null;
   expected: number | null;
   lower_50: number | null;
   upper_50: number | null;
@@ -119,6 +120,7 @@ type Props = { series: SeriesInput; mode?: "live" | "frozen" };
 type BandPoint = {
   time: UTCTimestamp;
   timestamp_ms: number;
+  baseline_slot_timestamp_ms?: number;
   lower50: number | null;
   upper50: number | null;
   lower80: number | null;
@@ -163,6 +165,11 @@ function formatMetric(value: number | null | undefined, unit?: string): string {
 function formatPercent(value: number | null): string {
   return value === null || !Number.isFinite(value) ? "—" : value.toFixed(1) + "%";
 }
+function formatLevelPercent(value: number | null | undefined): string {
+  if (!finite(value)) return "—";
+  const percent = Math.expm1(value) * 100;
+  return `${percent >= 0 ? "+" : ""}${percent.toFixed(2)}%`;
+}
 function nonNegativeAutoscaleInfo(
   original: () => AutoscaleInfo | null,
   preservePositiveMinimum: boolean,
@@ -198,8 +205,45 @@ function formatTime(timestamp: number): string {
 function toChartTime(timestampMs: number): UTCTimestamp {
   return Math.floor(timestampMs / 1000) as UTCTimestamp;
 }
+const CANONICAL_GRID_MS = 120_000;
+const CANONICAL_GRID_PHASE_MS = 60_000;
+function canonicalGridSlot(timestampMs: number): number {
+  const remainder = ((timestampMs - CANONICAL_GRID_PHASE_MS) % CANONICAL_GRID_MS + CANONICAL_GRID_MS) % CANONICAL_GRID_MS;
+  const signedOffset = remainder <= CANONICAL_GRID_MS / 2
+    ? remainder
+    : remainder - CANONICAL_GRID_MS;
+  return timestampMs - signedOffset;
+}
+type GapAwareLinePoint =
+  | { time: UTCTimestamp; value: number }
+  | { time: UTCTimestamp };
+
+function withCanonicalGaps(
+  rows: Array<{ timestamp_ms: number; time: UTCTimestamp; value: number }>,
+): GapAwareLinePoint[] {
+  const output: GapAwareLinePoint[] = [];
+  rows.forEach((point, index) => {
+    if (index > 0) {
+      const previousSlot = canonicalGridSlot(rows[index - 1].timestamp_ms);
+      const currentSlot = canonicalGridSlot(point.timestamp_ms);
+      if (currentSlot - previousSlot > CANONICAL_GRID_MS) {
+        output.push({ time: toChartTime(previousSlot + CANONICAL_GRID_MS) });
+      }
+    }
+    output.push({ time: point.time, value: point.value });
+  });
+  return output;
+}
 function finite(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
+}
+
+// Gap markers intentionally contain only `time`; exclude them from Y-range
+// calculations while keeping them in the chart series to preserve line breaks.
+function isFiniteGapAwarePoint(
+  point: GapAwareLinePoint,
+): point is Extract<GapAwareLinePoint, { value: number }> {
+  return "value" in point && finite(point.value);
 }
 function formatDurationHours(value: number): string {
   const minutes = Math.round(value * 60);
@@ -304,8 +348,8 @@ class PredictionBandPaneView implements IPrimitivePaneView {
   private readonly source: PredictionBandPrimitive;
   private segments: RenderPoint[][] = [];
   private currentRenderer: PredictionBandRenderer | null = null;
-  private show50 = false;
-  private show80 = false;
+  private show50 = true;
+  private show80 = true;
   private show95 = true;
 
   constructor(source: PredictionBandPrimitive) {
@@ -335,14 +379,9 @@ class PredictionBandPaneView implements IPrimitivePaneView {
     }
     const scale = chart.timeScale();
     const points = this.source.data;
-    const deltas = points.slice(1)
-      .map((point, index) => point.timestamp_ms - points[index].timestamp_ms)
-      .filter((value) => value > 0);
-    const cadence = median(deltas) ?? 120_000;
-    const maxGap = Math.max(120_000, cadence * 1.5);
     const segments: RenderPoint[][] = [];
     let current: RenderPoint[] = [];
-    let previousTimestamp: number | null = null;
+    let previousSlot: number | null = null;
     const flush = () => {
       if (current.length > 1) segments.push(current);
       current = [];
@@ -356,10 +395,11 @@ class PredictionBandPaneView implements IPrimitivePaneView {
         (!this.show95 || valid95) && (this.show50 || this.show80 || this.show95);
       if (!valid) {
         flush();
-        previousTimestamp = point.timestamp_ms;
+        previousSlot = point.baseline_slot_timestamp_ms ?? canonicalGridSlot(point.timestamp_ms);
         continue;
       }
-      if (previousTimestamp !== null && point.timestamp_ms - previousTimestamp > maxGap) flush();
+      const currentSlot = point.baseline_slot_timestamp_ms ?? canonicalGridSlot(point.timestamp_ms);
+      if (previousSlot !== null && currentSlot - previousSlot > CANONICAL_GRID_MS) flush();
       const x = scale.timeToCoordinate(point.time);
       const lower50 = finite(point.lower50) ? series.priceToCoordinate(point.lower50) : null;
       const upper50 = finite(point.upper50) ? series.priceToCoordinate(point.upper50) : null;
@@ -384,7 +424,7 @@ class PredictionBandPaneView implements IPrimitivePaneView {
           upper95: upper95 ?? 0,
         });
       }
-      previousTimestamp = point.timestamp_ms;
+      previousSlot = currentSlot;
     }
     flush();
     this.segments = segments;
@@ -558,17 +598,39 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     (series.points || []).filter((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value))
       .map((point) => [point.timestamp_ms, point.value] as const),
   ), [series.points]);
-  const chartRows = useMemo(() => drawable.map((point) => ({
-    point,
-    actual: liveByTime.get(point.timestamp_ms) ?? (finite(point.actual) ? point.actual : null),
-    time: toChartTime(point.timestamp_ms),
-  })), [drawable, liveByTime]);
-  const observedRows = useMemo(() => (series.points || [])
-    .filter((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value))
-    .slice()
-    .sort((a, b) => a.timestamp_ms - b.timestamp_ms)
-    .map((point) => ({ timestamp_ms: point.timestamp_ms, time: toChartTime(point.timestamp_ms), value: point.value })),
-  [series.points]);
+  const chartRows = useMemo(() => {
+    const latestBySlot = new Map<number, ModelPoint>();
+    for (const point of drawable) {
+      const slot = point.baseline_slot_timestamp_ms ?? canonicalGridSlot(point.timestamp_ms);
+      const previous = latestBySlot.get(slot);
+      if (!previous || point.timestamp_ms >= previous.timestamp_ms) latestBySlot.set(slot, point);
+    }
+    return [...latestBySlot.values()]
+      .sort((left, right) => left.timestamp_ms - right.timestamp_ms)
+      .map((point) => ({
+        point,
+        actual: liveByTime.get(point.timestamp_ms) ?? (finite(point.actual) ? point.actual : null),
+        time: toChartTime(point.timestamp_ms),
+      }));
+  }, [drawable, liveByTime]);
+  const observedRows = useMemo(() => {
+    const latestBySlot = new Map<number, ActualPoint>();
+    for (const point of series.points || []) {
+      if (!Number.isFinite(point.timestamp_ms) || !Number.isFinite(point.value)) continue;
+      const slot = canonicalGridSlot(point.timestamp_ms);
+      const previous = latestBySlot.get(slot);
+      if (!previous || point.timestamp_ms >= previous.timestamp_ms) latestBySlot.set(slot, point);
+    }
+    return [...latestBySlot.values()]
+      .sort((left, right) => left.timestamp_ms - right.timestamp_ms)
+      .map((point) => {
+        // Observed and Formula V4 must share the exact same canonical 2-minute
+        // x-coordinate. Keeping the raw source timestamp here shifted live
+        // observations by up to one minute relative to Base/Expected/Bands.
+        const timestamp_ms = canonicalGridSlot(point.timestamp_ms);
+        return { timestamp_ms, time: toChartTime(timestamp_ms), value: point.value };
+      });
+  }, [series.points]);
   const latestObserved = observedRows[observedRows.length - 1] ?? null;
   const latest = points.length ? points[points.length - 1] : null;
   const latestTimestamp = latest?.timestamp_ms ?? latestObserved?.timestamp_ms ?? 0;
@@ -576,6 +638,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     bands: chartRows.map(({ point, time }) => ({
       time,
       timestamp_ms: point.timestamp_ms,
+      baseline_slot_timestamp_ms: point.baseline_slot_timestamp_ms ?? canonicalGridSlot(point.timestamp_ms),
       lower50: point.lower_50,
       upper50: point.upper_50,
       lower80: point.lower_80,
@@ -583,14 +646,29 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       lower95: point.lower_95 ?? null,
       upper95: point.upper_95 ?? null,
     })),
-    expected: chartRows.map(({ point, time }) => ({ time, value: point.expected as number })),
+    expected: withCanonicalGaps(chartRows.map(({ point, time }) => ({
+      timestamp_ms: point.timestamp_ms, time, value: point.expected as number,
+    }))),
+    // `base` is stored in log1p space by the model; convert it back to the
+    // metric's native unit so operators can compare it directly with Observed.
+    base: withCanonicalGaps(chartRows
+      .filter(({ point }) => finite(point.base))
+      .map(({ point, time }) => ({
+        timestamp_ms: point.timestamp_ms,
+        time,
+        value: Math.max(0, Math.expm1(point.base as number)),
+      }))
+      .filter((point) => Number.isFinite(point.value))),
     // Observed telemetry is independent of model readiness and is always drawn
     // from Collector V4, even while the Formula V4 calculation is pending.
-    observed: observedRows.map((row) => ({ time: row.time, value: row.value })),
-    score: chartRows.filter((row) => row.point.status === "READY" && finite(row.point.s95)).map(({ point, time }) => ({
-      time,
-      value: Math.max(-8, Math.min(8, point.s95 as number)),
-    })),
+    observed: withCanonicalGaps(observedRows),
+    score: withCanonicalGaps(chartRows
+      .filter((row) => row.point.status === "READY" && finite(row.point.s95))
+      .map(({ point, time }) => ({
+        timestamp_ms: point.timestamp_ms,
+        time,
+        value: Math.max(-8, Math.min(8, point.s95 as number)),
+      }))),
     scoreBandUpperData: chartRows.filter((row) => row.point.status === "READY" && finite(row.point.s95))
       .map(({ time }) => ({ time, value: 1 })),
     scoreBandLowerData: chartRows.filter((row) => row.point.status === "READY" && finite(row.point.s95))
@@ -604,8 +682,9 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   }), [chartRows, observedRows]);
 
   const chartYValues = [
-    ...chartInput.expected.map(point => point.value),
-    ...chartInput.observed.map(point => point.value),
+    ...chartInput.base.filter(isFiniteGapAwarePoint).map(point => point.value),
+    ...chartInput.expected.filter(isFiniteGapAwarePoint).map(point => point.value),
+    ...chartInput.observed.filter(isFiniteGapAwarePoint).map(point => point.value),
     ...chartInput.bands.flatMap(point => [point.lower50, point.upper50, point.lower80, point.upper80, point.lower95, point.upper95].filter(finite)),
   ];
   const canUseLogScale = chartYValues.length > 0 && chartYValues.every(value => value > 0);
@@ -614,6 +693,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const zContainerRef = useRef<HTMLDivElement | null>(null);
   const mainChartRef = useRef<IChartApi | null>(null);
   const zChartRef = useRef<IChartApi | null>(null);
+  const baseSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const expectedSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const observedSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const zSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
@@ -628,13 +708,17 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const dataByTimeRef = useRef<Map<number, ModelPoint>>(new Map());
   const latestPointRef = useRef<ModelPoint | null>(latest ?? null);
   const latestTimestampRef = useRef<number>(latestTimestamp);
+  const selectedChartTimeRef = useRef<number | null>(
+    latestTimestamp > 0 ? Number(toChartTime(latestTimestamp)) : null,
+  );
   const fitModeRef = useRef(true);
   const [selectedPoint, setSelectedPoint] = useState<ModelPoint | null>(latest ?? null);
   const [selectedTimestampMs, setSelectedTimestampMs] = useState<number | null>(latestTimestamp > 0 ? latestTimestamp : null);
   const [showObserved, setShowObserved] = useState(true);
+  const [showBase, setShowBase] = useState(true);
   const [showExpected, setShowExpected] = useState(true);
-  const [show50, setShow50] = useState(false);
-  const [show80, setShow80] = useState(false);
+  const [show50, setShow50] = useState(true);
+  const [show80, setShow80] = useState(true);
   const [showScore, setShowScore] = useState(true);
   const [show95, setShow95] = useState(true);
   const [logScale, setLogScale] = useState(false);
@@ -654,8 +738,18 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     dataByTimeRef.current = new Map(points.map((point) => [Number(toChartTime(point.timestamp_ms)), point]));
     latestPointRef.current = latest ?? null;
     latestTimestampRef.current = latestTimestamp;
-    setSelectedPoint(latest ?? null);
-    setSelectedTimestampMs(latestTimestamp > 0 ? latestTimestamp : null);
+    const selectedTime = selectedChartTimeRef.current;
+    const stillSelected = selectedTime === null ? null : dataByTimeRef.current.get(selectedTime) ?? null;
+    if (stillSelected) {
+      // Preserve the operator's crosshair selection while new live points arrive.
+      setSelectedPoint(stillSelected);
+      setSelectedTimestampMs(stillSelected.timestamp_ms);
+    } else {
+      const nextTime = latestTimestamp > 0 ? Number(toChartTime(latestTimestamp)) : null;
+      selectedChartTimeRef.current = nextTime;
+      setSelectedPoint(latest ?? null);
+      setSelectedTimestampMs(latestTimestamp > 0 ? latestTimestamp : null);
+    }
   }, [points, latest, latestTimestamp]);
 
   useEffect(() => {
@@ -706,6 +800,18 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
 
     const main = createChart(mainNode, { ...chartOptions, height: 282 });
     const zChart = createChart(zNode, { ...chartOptions, height: 126 });
+    const base = main.addSeries(LineSeries, {
+      color: "#0d9488",
+      lineWidth: 1,
+      lineStyle: LineStyle.Dotted,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      crosshairMarkerVisible: false,
+      priceFormat: { type: "custom", minMove: 0.000001, formatter: (price: number) => formatMetric(price, series.unit) },
+      autoscaleInfoProvider: (original: () => AutoscaleInfo | null) =>
+        nonNegativeAutoscaleInfo(original, logScaleRef.current),
+      title: "Seasonal Base",
+    });
     const expected = main.addSeries(LineSeries, {
       color: "#7c3aed",
       lineWidth: 2,
@@ -716,7 +822,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       priceFormat: { type: "custom", minMove: 0.000001, formatter: (price: number) => formatMetric(price, series.unit) },
       autoscaleInfoProvider: (original: () => AutoscaleInfo | null) =>
         nonNegativeAutoscaleInfo(original, logScaleRef.current),
-      title: "Expected",
+      title: "Adaptive Expected",
     });
     const observed = main.addSeries(LineSeries, {
       color: "#2563eb",
@@ -806,6 +912,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     const bandPrimitive = new PredictionBandPrimitive([]);
     expected.attachPrimitive(bandPrimitive);
 
+    baseSeriesRef.current = base;
     expectedSeriesRef.current = expected;
     observedSeriesRef.current = observed;
     zSeriesRef.current = z;
@@ -832,19 +939,57 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     main.timeScale().subscribeVisibleLogicalRangeChange(syncMainRange);
     zChart.timeScale().subscribeVisibleLogicalRangeChange(syncZRange);
 
+    // Lightweight Charts does not expose whether a visible-range change came
+    // from a user gesture or a programmatic update. Detect actual wheel/drag
+    // gestures at the chart containers so live data does not reset a manually
+    // zoomed or panned operator view back to Fit.
+    const pointerStarts = new Map<number, { x: number; y: number }>();
+    const markManualRange = () => {
+      fitModeRef.current = false;
+      setRangePreset("custom");
+    };
+    const onWheel = () => markManualRange();
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.button !== 0 && event.pointerType !== "touch") return;
+      pointerStarts.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    };
+    const onPointerMove = (event: PointerEvent) => {
+      const start = pointerStarts.get(event.pointerId);
+      if (!start) return;
+      if (Math.hypot(event.clientX - start.x, event.clientY - start.y) >= 3) {
+        pointerStarts.delete(event.pointerId);
+        markManualRange();
+      }
+    };
+    const onPointerEnd = (event: PointerEvent) => pointerStarts.delete(event.pointerId);
+    for (const node of [mainNode, zNode]) {
+      node.addEventListener("wheel", onWheel, { passive: true });
+      node.addEventListener("pointerdown", onPointerDown, { passive: true });
+      node.addEventListener("pointermove", onPointerMove, { passive: true });
+      node.addEventListener("pointerup", onPointerEnd, { passive: true });
+      node.addEventListener("pointercancel", onPointerEnd, { passive: true });
+    }
+
     let crosshairSync = false;
     const mainCrosshair = (param: MouseEventParams<Time>) => {
       if (crosshairSync) return;
       if (typeof param.time !== "number") {
+        selectedChartTimeRef.current = latestTimestampRef.current > 0
+          ? Number(toChartTime(latestTimestampRef.current)) : null;
         setSelectedPoint(latestPointRef.current);
         setSelectedTimestampMs(latestTimestampRef.current > 0 ? latestTimestampRef.current : null);
         zChart.clearCrosshairPosition();
         return;
       }
-      const timestampMs = Math.round(Number(param.time) * 1000);
-      setSelectedTimestampMs(timestampMs);
+      selectedChartTimeRef.current = Number(param.time);
       const point = dataByTimeRef.current.get(Number(param.time));
-      if (!point) { setSelectedPoint(null); zChart.clearCrosshairPosition(); return; }
+      if (!point) {
+        setSelectedTimestampMs(Math.round(Number(param.time) * 1000));
+        setSelectedPoint(null);
+        zChart.clearCrosshairPosition();
+        return;
+      }
+      setSelectedTimestampMs(point.timestamp_ms);
       setSelectedPoint(point);
       if (finite(point.s95)) {
         crosshairSync = true;
@@ -857,15 +1002,22 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     const zCrosshair = (param: MouseEventParams<Time>) => {
       if (crosshairSync) return;
       if (typeof param.time !== "number") {
+        selectedChartTimeRef.current = latestTimestampRef.current > 0
+          ? Number(toChartTime(latestTimestampRef.current)) : null;
         setSelectedPoint(latestPointRef.current);
         setSelectedTimestampMs(latestTimestampRef.current > 0 ? latestTimestampRef.current : null);
         main.clearCrosshairPosition();
         return;
       }
-      const timestampMs = Math.round(Number(param.time) * 1000);
-      setSelectedTimestampMs(timestampMs);
+      selectedChartTimeRef.current = Number(param.time);
       const point = dataByTimeRef.current.get(Number(param.time));
-      if (!point) { setSelectedPoint(null); main.clearCrosshairPosition(); return; }
+      if (!point) {
+        setSelectedTimestampMs(Math.round(Number(param.time) * 1000));
+        setSelectedPoint(null);
+        main.clearCrosshairPosition();
+        return;
+      }
+      setSelectedTimestampMs(point.timestamp_ms);
       setSelectedPoint(point);
       if (finite(point.expected)) {
         crosshairSync = true;
@@ -883,11 +1035,20 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       zChart.unsubscribeCrosshairMove(zCrosshair);
       main.timeScale().unsubscribeVisibleLogicalRangeChange(syncMainRange);
       zChart.timeScale().unsubscribeVisibleLogicalRangeChange(syncZRange);
+      for (const node of [mainNode, zNode]) {
+        node.removeEventListener("wheel", onWheel);
+        node.removeEventListener("pointerdown", onPointerDown);
+        node.removeEventListener("pointermove", onPointerMove);
+        node.removeEventListener("pointerup", onPointerEnd);
+        node.removeEventListener("pointercancel", onPointerEnd);
+      }
+      pointerStarts.clear();
       expected.detachPrimitive(bandPrimitive);
       main.remove();
       zChart.remove();
       mainChartRef.current = null;
       zChartRef.current = null;
+      baseSeriesRef.current = null;
       expectedSeriesRef.current = null;
       observedSeriesRef.current = null;
       zSeriesRef.current = null;
@@ -905,6 +1066,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   useEffect(() => {
     const main = mainChartRef.current;
     const zChart = zChartRef.current;
+    const base = baseSeriesRef.current;
     const expected = expectedSeriesRef.current;
     const observed = observedSeriesRef.current;
     const z = zSeriesRef.current;
@@ -916,10 +1078,11 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     const scoreCriticalUpperData = scoreCriticalUpperRef.current;
     const scoreCriticalLowerData = scoreCriticalLowerRef.current;
     const band = bandPrimitiveRef.current;
-    if (!main || !zChart || !expected || !observed || !z || !zUpper || !zLower || !zZero ||
+    if (!main || !zChart || !base || !expected || !observed || !z || !zUpper || !zLower || !zZero ||
         !scoreBandUpperData || !scoreBandLowerData || !scoreCriticalUpperData || !scoreCriticalLowerData || !band) return;
 
     const previousRange = main.timeScale().getVisibleRange();
+    base.setData(chartInput.base);
     expected.setData(chartInput.expected);
     observed.setData(chartInput.observed);
     band.setData(chartInput.bands);
@@ -962,10 +1125,11 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   }, [canUseLogScale, logScale]);
 
   useEffect(() => {
+    baseSeriesRef.current?.applyOptions({ visible: showBase });
     expectedSeriesRef.current?.applyOptions({ visible: showExpected });
     observedSeriesRef.current?.applyOptions({ visible: showObserved });
     bandPrimitiveRef.current?.setVisibility(show50, show80, show95);
-  }, [showObserved, showExpected, show50, show80, show95]);
+  }, [showObserved, showBase, showExpected, show50, show80, show95]);
 
   const selected = selectedPoint || latest || null;
   const selectedTimestamp = selectedTimestampMs ?? selected?.timestamp_ms ?? latestObserved?.timestamp_ms ?? null;
@@ -1241,14 +1405,14 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
           <span>{modelRows.toLocaleString("en-US")} matched · {readyCount.toLocaleString("en-US")} READY · {plottedCount.toLocaleString("en-US")} Expected points</span>
         </div>
         <div className={"formula-v3-analysis-status " + (readyCount ? "is-ready" : "is-empty")}>
-          {frozenMode ? (plottedCount ? "FROZEN TEST CURVE" : "NO FROZEN TEST POINTS") : readyCount ? "MODEL POINTS READY" : plottedCount ? "PROVISIONAL CURVE · NOT READY" : series.formula_v3_status === "shadow_processing" ? "MODEL CALCULATION RUNNING" : "NO MODEL CURVE"}
+          {frozenMode ? (plottedCount ? "FROZEN TEST CURVE" : "NO FROZEN TEST POINTS") : readyCount ? "MODEL POINTS READY" : plottedCount ? "PROVISIONAL CURVE · NOT READY" : series.formula_v3_status === "shadow_processing" ? "MODEL CALCULATION RUNNING" : series.formula_v3_status === "shadow_error" ? "MODEL CALCULATION FAILED" : "NO MODEL CURVE"}
         </div>
       </div>
 
       {readyCount === 0 && (
         <div className="formula-v3-analysis-empty">
           <strong>{plottedCount ? "Live Expected curve is provisional; calibrated decisions remain unavailable" : "Observed telemetry is shown independently; Formula V4 model points are not available yet"}</strong>
-          <span>{series.formula_v3_reason || (series.formula_v3_status === "shadow_processing" ? "Formula V4 is calculating in the background from Collector V4 history." : "No live Formula V4 point with a finite Expected value is available for this window.")}</span>
+          <span>{series.formula_v3_reason || (series.formula_v3_status === "shadow_processing" ? "Formula V4 is calculating in the background from Collector V4 history." : series.formula_v3_status === "shadow_error" ? "Formula V4 calculation failed; see the server log for the exact cause." : "No live Formula V4 point with a finite Expected value is available for this window.")}</span>
           {historyRows !== null && <small>Live history context: {historyRows.toLocaleString("en-US")} rows · {historyDays} days</small>}
         </div>
       )}
@@ -1272,6 +1436,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
 
       <div className="formula-v3-chart-legend">
         <button type="button" aria-pressed={showObserved} onClick={() => setShowObserved((value) => !value)}><i className="observed" />Observed</button>
+        <button type="button" aria-pressed={showBase} onClick={() => setShowBase((value) => !value)}><i className="base" />Seasonal Base</button>
         <button type="button" aria-pressed={showExpected} onClick={() => setShowExpected((value) => !value)}><i className="expected" />Adaptive Expected</button>
         <button type="button" aria-pressed={show50} onClick={() => setShow50((value) => !value)}><i className="band50" />50% band</button>
         <button type="button" aria-pressed={show80} onClick={() => setShow80((value) => !value)}><i className="band80" />80% band</button>
@@ -1334,8 +1499,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <div><span>95% BAND DECISION</span><strong>{selectedBandStatus}</strong></div>
         <div><span>EXCURSION DIRECTION / DURATION</span><strong>{selected?.anomaly_direction || "NONE"} · {selectedExcursionDuration}</strong></div>
         <div><span>CONFIDENCE / DATA QUALITY</span><strong>{selectedConfidence} · {selected?.data_quality_status || "UNKNOWN"} · {finite(selected?.confidence_score) ? ((selected?.confidence_score as number) * 100).toFixed(0) + "%" : "—"}</strong></div>
-        <div><span>SEASONAL BASE · LOG1P</span><strong>{formatNumber(selected?.base)}</strong></div>
-        <div><span>ADAPTIVE LEVEL APPLIED · LOG1P</span><strong>{formatNumber(selected?.level_applied)}</strong></div>
+        <div><span>SEASONAL BASE</span><strong>{formatMetric(finite(selected?.base) ? Math.max(0, Math.expm1(selected.base)) : null, series.unit)}</strong></div>
+        <div><span>ADAPTIVE LEVEL VS SEASONAL BASE</span><strong>{formatLevelPercent(selected?.level_applied ?? selected?.level)}</strong></div>
         <div><span>ACTIVE ABSOLUTE LEVEL CAP · LOG1P</span><strong>{formatNumber(selected?.level_absolute_cap_log)}</strong></div>
         <div><span>REFERENCE SIGMA · LOG1P</span><strong>{formatNumber(selected?.reference_sigma ?? selected?.sigma)}</strong></div>
         <div><span>ADAPTATION SCALE · LOG1P</span><strong>{formatNumber(selected?.adaptation_scale)}</strong></div>

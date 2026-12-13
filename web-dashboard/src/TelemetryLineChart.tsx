@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createChart, LineSeries, LineStyle, PriceScaleMode, type IChartApi, type ISeriesApi, type Time } from "lightweight-charts";
+import { createChart, LineSeries, LineStyle, PriceScaleMode, type AutoscaleInfo, type IChartApi, type ISeriesApi, type Time } from "lightweight-charts";
 
 const numberFormat = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
 const fmt = (value?: number, unit?: string) => {
@@ -62,16 +62,18 @@ export function TelemetryLineChart({series,bands,thresholds,label}:TelemetryProp
     const gapData=(rows:Array<{timestamp_ms:number;value:number}>)=>{
       const sorted=rows.slice().sort((a,b)=>a.timestamp_ms-b.timestamp_ms);
       const ordered=sorted.reduce<Array<{timestamp_ms:number;value:number}>>((acc,p)=>{const second=Math.floor(p.timestamp_ms/1000);if(acc.length&&Math.floor(acc[acc.length-1].timestamp_ms/1000)===second)acc[acc.length-1]=p;else acc.push(p);return acc;},[]);
-      const deltas=ordered.slice(1).map((p,i)=>p.timestamp_ms-ordered[i].timestamp_ms).filter(d=>d>0).sort((a,b)=>a-b);
-      const typical=deltas.length?deltas[Math.floor((deltas.length-1)/2)]:120000;
+      // Collector V4 uses a two-minute cadence. Do not infer it from observed gaps.
+      // A large missing-data region must not inflate the gap threshold.
+
       const out:Array<any>=[];
-      ordered.forEach((p,i)=>{if(i&&p.timestamp_ms-ordered[i-1].timestamp_ms>Math.max(120000,typical*1.5)){const missing=Math.floor((ordered[i-1].timestamp_ms+p.timestamp_ms)/2000);out.push({time:missing as Time});}out.push({time:Math.floor(p.timestamp_ms/1000) as Time,value:p.value});});
+      ordered.forEach((p,i)=>{if(i&&p.timestamp_ms-ordered[i-1].timestamp_ms>180000){const missing=Math.floor((ordered[i-1].timestamp_ms+p.timestamp_ms)/2000);out.push({time:missing as Time});}out.push({time:Math.floor(p.timestamp_ms/1000) as Time,value:p.value});});
       return out;
     };
     const add=(title:string,color:string,rows:Array<{timestamp_ms:number;value:number}>,width:1|2,style=LineStyle.Solid,showLastValue=false,unit?:string)=>{
       const clean=rows.filter(p=>Number.isFinite(p.timestamp_ms)&&Number.isFinite(p.value));
       if(!clean.length)return;
-      const line=chart.addSeries(LineSeries,{title,color,lineWidth:width,lineStyle:style,priceLineVisible:false,lastValueVisible:showLastValue,crosshairMarkerVisible:showLastValue,priceFormat:{type:"custom",minMove:0.000001,formatter:(price:number)=>fmt(price,unit)}});
+      const nonNegativeMetric = unit === "bps" || unit === "count";
+      const line=chart.addSeries(LineSeries,{title,color,lineWidth:width,lineStyle:style,priceLineVisible:false,lastValueVisible:showLastValue,crosshairMarkerVisible:showLastValue,priceFormat:{type:"custom",minMove:0.000001,formatter:(price:number)=>fmt(price,unit)},...(nonNegativeMetric ? {autoscaleInfoProvider:(original:()=>AutoscaleInfo|null)=>{const info=original();if(!info?.priceRange)return info;return {...info,priceRange:{...info.priceRange,minValue:logScaleRef.current?Math.max(Number.MIN_VALUE,info.priceRange.minValue):0,maxValue:Math.max(0,info.priceRange.maxValue)}};}} : {})});
       line.setData(gapData(clean) as any);refs.push({api:line,label:title,color,unit});
     };
     for(const item of series){

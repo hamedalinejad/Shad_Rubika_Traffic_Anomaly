@@ -112,8 +112,6 @@
           "level_window_hours": 1,
           "level_exclusion_hours": 0.25,
           "minimum_level_samples": 20,
-          "level_admission_sigma_limit": 6.0,
-          "level_admission_sigma_floor_log": 0.07,
           "selection_status": "carry_forward_pending_replay",
           "validation_score": null
         },

@@ -59,7 +59,9 @@ def _collector_v4_startup_readiness() -> tuple[bool, list[str]]:
     try:
         registry = json.loads(registry_path.read_text(encoding="utf-8-sig"))
         baseline = json.loads(baseline_path.read_text(encoding="utf-8-sig"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        if not isinstance(registry, dict) or not isinstance(baseline, dict):
+            raise ValueError("Collector V4 Registry and Baseline policy must be JSON objects.")
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
         return False, [f"Cannot read Collector V4 startup policy: {exc}"]
 
     formula = (
@@ -100,13 +102,41 @@ def _collector_v4_startup_readiness() -> tuple[bool, list[str]]:
             continue
         try:
             metadata = json.loads(metadata_path.read_text(encoding="utf-8-sig"))
-            initial = metadata.get("initial_collection") or {}
+            if not isinstance(metadata, dict):
+                raise ValueError("Collector V4 metadata must be a JSON object.")
+            raw_initial = metadata.get("initial_collection")
+            initial = raw_initial if isinstance(raw_initial, dict) else {}
             status = str(initial.get("status") or "not_started").casefold()
             start_ms = int(initial.get("requested_from_ms") or 0)
             end_ms = int(initial.get("requested_to_ms") or 0)
             chunk_days = max(1, int(initial.get("chunk_days") or registry.get("chunk_days") or 5))
             if status not in {"success", "success_with_quality_warnings"}:
-                reasons.append(f"{series_id}: Initial Backfill status is {status}; waiting for completion.")
+                blocked_chunks = exhausted_chunks = 0
+                try:
+                    with sqlite3.connect(hot_path, timeout=2) as conn:
+                        blocked_chunks, exhausted_chunks = conn.execute(
+                            """SELECT
+                                 SUM(CASE WHEN status='blocked' THEN 1 ELSE 0 END),
+                                 SUM(CASE WHEN status IN ('failed','partial','in_progress')
+                                               AND attempts >= 12 THEN 1 ELSE 0 END)
+                               FROM collection_chunks
+                               WHERE historical_backfill=1"""
+                        ).fetchone() or (0, 0)
+                except sqlite3.Error:
+                    pass
+                blocked_chunks = int(blocked_chunks or 0)
+                exhausted_chunks = int(exhausted_chunks or 0)
+                if blocked_chunks or exhausted_chunks:
+                    reasons.append(
+                        f"{series_id}: Initial Backfill is {status}; "
+                        f"{blocked_chunks} blocked and {exhausted_chunks} retry-exhausted historical chunk(s). "
+                        f"After correcting the source/configuration, run: "
+                        f"python run_collector_v4.py --retry-exhausted --graph {graph_id}"
+                    )
+                else:
+                    reasons.append(
+                        f"{series_id}: Initial Backfill status is {status}; waiting for Collector V4 recovery."
+                    )
                 continue
             if end_ms <= start_ms or end_ms - start_ms < minimum_days * 86_400_000:
                 reasons.append(
@@ -156,7 +186,7 @@ def _collector_v4_startup_readiness() -> tuple[bool, list[str]]:
                 )
             if not rows:
                 reasons.append(f"{series_id}: no model-eligible Collector V4 source rows are available.")
-        except (OSError, UnicodeError, json.JSONDecodeError, sqlite3.Error, RuntimeError, TypeError, ValueError) as exc:
+        except (OSError, UnicodeError, json.JSONDecodeError, sqlite3.Error, RuntimeError, TypeError, ValueError, AttributeError) as exc:
             reasons.append(f"{series_id}: startup readiness could not be verified: {exc}")
 
     return not reasons, reasons
@@ -167,7 +197,11 @@ def _start_background_formula_v4_preparation() -> None:
     def worker() -> None:
         last_reason_signature: tuple[str, ...] | None = None
         while True:
-            ready, reasons = _collector_v4_startup_readiness()
+            try:
+                ready, reasons = _collector_v4_startup_readiness()
+            except Exception as exc:
+                ready = False
+                reasons = [f"startup readiness check failed: {type(exc).__name__}: {exc}"]
             if not ready:
                 signature = tuple(str(item) for item in reasons)
                 if signature != last_reason_signature:
@@ -187,15 +221,53 @@ def _start_background_formula_v4_preparation() -> None:
                 "visual checkpoints without blocking the dashboard.",
                 flush=True,
             )
-            try:
-                from src.baseline_worker import _prepare_formula_v4_live_checkpoints
-                result = _prepare_formula_v4_live_checkpoints()
-            except Exception as exc:
-                result = {
-                    "status": "FAILED",
-                    "error": f"{type(exc).__name__}: {exc}",
-                    "series": {},
-                }
+            max_attempts = 3
+            result: dict = {"status": "FAILED", "series": {}}
+            for attempt in range(1, max_attempts + 1):
+                try:
+                    from src.baseline_worker import _prepare_formula_v4_live_checkpoints
+                    result = _prepare_formula_v4_live_checkpoints()
+                except Exception as exc:
+                    result = {
+                        "status": "FAILED",
+                        "error": f"{type(exc).__name__}: {exc}",
+                        "series": {},
+                    }
+                if not isinstance(result, dict):
+                    result = {
+                        "status": "FAILED",
+                        "error": "visual Baseline preparation returned an invalid result payload",
+                        "series": {},
+                    }
+                if not isinstance(result.get("series"), dict):
+                    result["series"] = {}
+                    if str(result.get("status") or "").upper() == "PREPARED_FOR_VISUALS":
+                        result["status"] = "FAILED"
+                        result["error"] = "visual Baseline preparation returned an invalid series payload"
+                else:
+                    invalid_series_payload = any(
+                        not isinstance(item, dict) for item in result["series"].values()
+                    )
+                    result["series"] = {
+                        str(series_id): item if isinstance(item, dict) else {
+                            "status": "UNKNOWN", "reason": "invalid per-series result payload"
+                        }
+                        for series_id, item in result["series"].items()
+                    }
+                    if invalid_series_payload:
+                        result["status"] = "FAILED"
+                        result["error"] = "visual Baseline preparation returned an invalid per-series payload"
+                if str(result.get("status") or "").upper() == "PREPARED_FOR_VISUALS":
+                    break
+                print(
+                    f"BACKGROUND RETRY: visual Baseline prewarm attempt {attempt}/{max_attempts} "
+                    f"did not complete.",
+                    flush=True,
+                )
+                if result.get("error"):
+                    print("  - " + str(result["error"]), flush=True)
+                if attempt < max_attempts:
+                    time.sleep(10 * attempt)
 
             if str(result.get("status") or "").upper() == "PREPARED_FOR_VISUALS":
                 print(
@@ -214,7 +286,7 @@ def _start_background_formula_v4_preparation() -> None:
             else:
                 print(
                     "BACKGROUND WARNING: dashboard remains online, but visual "
-                    "Baseline prewarm did not complete.",
+                    "Baseline prewarm did not complete after bounded retries.",
                     flush=True,
                 )
                 if result.get("error"):

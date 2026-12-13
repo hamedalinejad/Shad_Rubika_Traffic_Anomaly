@@ -21,6 +21,7 @@
 .formula-v3-chart-legend i{display:inline-block;width:19px;height:0;border-top:2px solid currentColor;}
 .formula-v3-chart-legend i.observed{color:#2563eb;}
 .formula-v3-chart-legend i.expected{color:#7c3aed;border-top-style:dashed;}
+.formula-v3-chart-legend i.base{color:#0d9488;border-top-style:dotted;}
 .formula-v3-chart-legend i.band50{height:9px;width:13px;border:1px solid #0d9488;background:#0d948833;border-radius:2px;}
 .formula-v3-chart-legend i.band80{height:9px;width:13px;border:1px solid #3b82f6;background:#3b82f622;border-radius:2px;}
 .formula-v3-chart-legend i.zscore{color:#7c3aed;border-top-style:solid;}

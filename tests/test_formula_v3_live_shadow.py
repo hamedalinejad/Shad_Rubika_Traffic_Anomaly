@@ -16,7 +16,6 @@ if str(WEB_DIR) not in sys.path:
 
 from dashboard_api.web_dashboard_live_formula_v3 import (
     _build_frozen_reference_points,
-    _core_baseline_panel_map,
     _cache_connection,
     _historical_artifact_rows,
     _latest_ready_artifact_anchor,
@@ -30,32 +29,6 @@ from dashboard_api.web_dashboard_live_formula_v3 import (
 
 
 class FormulaV3LiveShadowTests(unittest.TestCase):
-    def test_core_baseline_panel_map_uses_collector_config_when_v4_graph_omits_mapping(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            project_root = Path(temporary)
-            config_dir = project_root / "config"
-            config_dir.mkdir()
-            (config_dir / "collector.json").write_text(json.dumps({
-                "series": [
-                    {"series_id": "SHAD_RUBIKA_TRAFFIC", "baseline_folder": "shad_traffic"},
-                    {"series_id": "SHAD_RUBIKA_SESSIONS", "baseline_folder": "shad_sessions"},
-                ]
-            }), encoding="utf-8")
-            v4_registry = {
-                "SHAD_RUBIKA_TRAFFIC": {"graph_id": "shad_rubika_traffic"},
-                "SHAD_RUBIKA_SESSIONS": {"graph_id": "shad_rubika_sessions"},
-            }
-            self.assertEqual(
-                _core_baseline_panel_map(
-                    project_root, v4_registry,
-                    ["SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"],
-                ),
-                {
-                    "SHAD_RUBIKA_TRAFFIC": "shad_traffic",
-                    "SHAD_RUBIKA_SESSIONS": "shad_sessions",
-                },
-            )
-
     def test_two_minute_grid_phase_is_preserved(self):
         self.assertEqual(_slot(60_000), 60_000)
         self.assertEqual(_slot(180_000), 180_000)
@@ -321,26 +294,18 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
                         ),
                     )
 
-            with patch(
-                "dashboard_api.web_dashboard_live_formula_v3.read_graph_revision_token",
-                side_effect=PermissionError(13, "Permission denied"),
-            ):
-                results = build_live_formula_v3_shadow(
-                    {
-                        "SHAD_RUBIKA_SESSIONS": [live_timestamp],
-                        "SHAD_RUBIKA_TRAFFIC": [live_timestamp],
-                    },
-                    project_root,
-                )
+            results = build_live_formula_v3_shadow(
+                {
+                    "SHAD_RUBIKA_SESSIONS": [live_timestamp],
+                    "SHAD_RUBIKA_TRAFFIC": [live_timestamp],
+                },
+                project_root,
+            )
 
             for series_id in ("SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC"):
                 with self.subTest(series_id=series_id):
                     result = results[series_id]
                     self.assertEqual(result["source"], "collector_v4_sqlite_recomputed")
-                    self.assertIn(
-                        "PermissionError",
-                        result["collector_v4_source_audit"]["revision_preflight_error"],
-                    )
                     self.assertEqual(result["historical_context_rows"], 1)
                     self.assertEqual(result["collector_v4_rows"], 1)
                     self.assertEqual(result["frozen_reference_meta"]["status"], "unavailable")

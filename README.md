@@ -162,3 +162,23 @@ Core تنها محل اجرای Rule است؛ Dashboard موتور تشخیص م
 ## آرشیو داده خام Collector
 
 Collector هر ۱۲ ساعت داده‌های خام پردازش‌شده قدیمی‌تر از ۶ ساعت را به دیتابیس تجمیعی `data/history/collector/collector_history.sqlite` منتقل می‌کند. انتقال فقط پس از کپی و تأیید کامل انجام می‌شود؛ داده‌های Pending و تمام Evaluationها، رویدادها و وضعیت‌های Core در محل فعلی باقی می‌مانند. فایل آرشیو در صورت نبود به‌صورت خودکار ساخته می‌شود و در اجراهای بعدی به همان دیتابیس اضافه خواهد شد.
+
+## HOTFIX5 — Formula V4 calibration and live alignment
+
+See:
+- `HOTFIX5_REMEDIATION_REPORT_FA.md` — confirmed root cause, performance changes, tests and safe installation.
+- `HOTFIX5_CHANGELOG_FA.md` — concise change list.
+- `BASELINE_OPERATION_GUIDE_FA.md` — updated Collector/Baseline/Dashboard operation guide.
+
+Formula V4 algorithm revision is `4.3.8`; rebuild Baseline once after installation. Keep existing Raw/Hot/Cold SQLite data.
+
+## Initial Backfill readiness diagnostics
+
+If Baseline snapshot creation reports that Initial Backfill is incomplete, do not bypass the guard or mark chunks successful manually. Run the read-only diagnostic from the project root:
+
+```powershell
+python diagnose_collector_v4_initial_backfill.py
+```
+
+It reports per-series metadata status, exact historical chunk-ledger counts, blocked/retry-exhausted ranges and their last errors without printing raw metric values or credentials.
+

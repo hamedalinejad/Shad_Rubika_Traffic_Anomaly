@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone, timedelta
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -116,6 +119,108 @@ class FormulaV4CollectorTests(unittest.TestCase):
             "expected_points": 5, "missing_points": 0, "off_grid_points": 0,
         })
         self.assertEqual(self.store.pending_chunks(limit=10), [])
+
+    def test_retry_backoff_keeps_exhausted_partial_chunks_automatic(self):
+        start, end = 60_000, 660_000
+        self.store.record_chunk(
+            start, end, "partial", historical_backfill=True, attempts=16,
+            stats={"expected_points": 100, "missing_points": 1},
+            error="Coverage incomplete",
+        )
+
+        # A recently attempted chunk is held in backoff.
+        self.assertEqual(self.store.pending_chunks(limit=10, historical_backfill=True), [])
+        self.assertEqual(self.store.count_pending_chunks(historical_backfill=True), 0)
+
+        old_time = (
+            datetime.now(timezone.utc) - timedelta(hours=1)
+        ).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        with sqlite3.connect(self.store.hot_path) as conn:
+            conn.execute(
+                "UPDATE collection_chunks SET updated_at_utc=? WHERE start_ms=? AND end_ms=?",
+                (old_time, start, end),
+            )
+            conn.commit()
+
+        # The same partial chunk becomes automatically retryable after backoff;
+        # no manual --retry-exhausted command or attempt-counter reset is needed.
+        self.assertEqual(
+            self.store.pending_chunks(limit=10, historical_backfill=True),
+            [(start, end)],
+        )
+        self.assertEqual(self.store.count_pending_chunks(historical_backfill=True), 1)
+
+    def test_permanent_blocked_chunk_is_not_auto_retried(self):
+        self.store.record_chunk(
+            60_000, 660_000, "blocked", historical_backfill=True,
+            attempts=40, error="HTTP 401: invalid credentials",
+        )
+        self.assertEqual(self.store.pending_chunks(limit=10), [])
+        self.assertEqual(self.store.count_pending_chunks(), 0)
+
+    def test_unchanged_integrity_reconciliation_does_not_reset_retry_backoff(self):
+        start, end = 60_000, 660_000  # five canonical 120-second slots
+        audit_error = (
+            "Stored history integrity check found 5/5 missing "
+            "two-minute source slots (coverage=0.00%, minimum=98.00%)."
+        )
+        self.store.record_chunk(
+            start, end, "partial", historical_backfill=True, attempts=16,
+            stats={"expected_points": 5, "missing_points": 5},
+            error=audit_error,
+        )
+        old_time = (
+            datetime.now(timezone.utc) - timedelta(hours=2)
+        ).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        with sqlite3.connect(self.store.hot_path) as conn:
+            conn.execute(
+                "UPDATE collection_chunks SET updated_at_utc=? WHERE start_ms=? AND end_ms=?",
+                (old_time, start, end),
+            )
+            conn.commit()
+
+        self.store.reconcile_initial_chunk_coverage(
+            [(start, end)], interval_seconds=120, minimum_coverage_ratio=0.98
+        )
+
+        with sqlite3.connect(self.store.hot_path) as conn:
+            updated_at = conn.execute(
+                "SELECT updated_at_utc FROM collection_chunks WHERE start_ms=? AND end_ms=?",
+                (start, end),
+            ).fetchone()[0]
+        self.assertEqual(updated_at, old_time)
+        # 0%-coverage chunks have a longer retry delay, but the old timestamp
+        # remains old enough to make this retry due.
+        self.assertEqual(self.store.pending_chunks(limit=10, historical_backfill=True), [(start, end)])
+
+    def test_initial_coverage_reconcile_preserves_fetch_diagnostics_and_counters(self):
+        start, end = 60_000, 660_000
+        self.store.record_chunk(
+            start, end, "partial", historical_backfill=True, attempts=4,
+            stats={
+                "received": 3, "inserted": 3, "already_present": 0,
+                "conflicts": 0, "invalid": 0, "off_grid_points": 0,
+                "expected_points": 5, "missing_points": 2,
+                "missing_ranges": [[420_000, 540_000]],
+            },
+            error="EmptyResultError: Grafana returned no frames for a 5-day range.",
+        )
+
+        incomplete = self.store.reconcile_initial_chunk_coverage(
+            [(start, end)], interval_seconds=120, minimum_coverage_ratio=0.98
+        )
+
+        self.assertEqual(incomplete, [(start, end)])
+        with sqlite3.connect(self.store.hot_path) as conn:
+            row = conn.execute(
+                """SELECT status,attempts,points_received,points_inserted,
+                          expected_points,missing_points,last_error
+                   FROM collection_chunks WHERE start_ms=? AND end_ms=?""",
+                (start, end),
+            ).fetchone()
+        self.assertEqual(row[:6], ("partial", 4, 3, 3, 5, 5))
+        self.assertIn("EmptyResultError: Grafana returned no frames", row[6])
+        self.assertIn("Stored history integrity check found", row[6])
 
     def test_recursive_payload_split_persists_successful_sibling_when_other_fails(self):
         class FakeClient:
@@ -235,6 +340,44 @@ class FormulaV4CollectorTests(unittest.TestCase):
         self.assertGreater(blocked, 0)
         self.assertEqual(self.store.retry_exhausted_chunks(), blocked)
         self.assertGreater(len(self.store.pending_chunks(limit=10)), 0)
+
+    def test_initial_backfill_schedules_live_tail_before_throttled_history(self):
+        graph = {**GRAPH, "query_file": "collector_v4/registry.json"}
+        cfg = {
+            "initial_history_days": 10,
+            "chunk_days": 5,
+            "incremental_overlap_seconds": 900,
+            "max_source_lag_seconds": 1800,
+            "max_recovery_chunks_per_cycle": 2,
+            "minimum_initial_history_coverage_ratio": 0.98,
+        }
+        captured = {}
+        empty_summary = {
+            "received": 0, "inserted": 0, "already_present": 0,
+            "duplicates_in_batch": 0, "conflicts": 0, "invalid": 0,
+            "failed_chunks": 0, "retried_chunks": 0, "retries_total": 0,
+            "expected_points": 0, "missing_points": 0, "off_grid_points": 0,
+        }
+
+        def fake_fetch(_client, _graph, ranges, _cfg, _store, _query_hash, **kwargs):
+            captured["ranges"] = list(ranges)
+            captured["historical_ranges"] = set(kwargs.get("historical_ranges") or ())
+            captured["recovery_ranges"] = set(kwargs.get("recovery_ranges") or ())
+            return dict(empty_summary)
+
+        with patch.object(collector, "_client", return_value=object()), \
+             patch.object(collector, "_fetch", side_effect=fake_fetch):
+            collector._collect_graph_with_store(cfg, graph, self.store)
+
+        ranges = captured["ranges"]
+        historical = captured["historical_ranges"]
+        recovery = captured["recovery_ranges"]
+        self.assertGreaterEqual(len(ranges), 3)
+        self.assertNotIn(ranges[0], historical)
+        self.assertTrue(historical)
+        self.assertTrue(historical.issubset(recovery))
+        self.assertEqual(ranges[0][1], max(end for _start, end in ranges))
+        self.assertLess(ranges[0][1] - ranges[0][0], 60 * 60_000)
 
     def test_initial_error_can_be_completed_after_successful_recovery(self):
         self.store.mark_initial_collection_started(1000, 9000, chunk_days=2)
@@ -439,6 +582,99 @@ class FormulaV4CollectorTests(unittest.TestCase):
         self.assertEqual(statuses[2.0], "stale")
         self.assertEqual(statuses[3.0], "future_timestamp")
         self.assertEqual(statuses[4.0], "historical_backfill")
+
+    def test_scheduler_rejects_single_request_slot_that_cannot_reserve_live_capacity(self):
+        cfg = {
+            "graphs": [GRAPH],
+            "max_concurrent_graphs": 1,
+            "max_concurrent_grafana_requests": 1,
+        }
+        with patch.object(collector, "load_registry", return_value=cfg):
+            with self.assertRaisesRegex(ValueError, "must be at least 2"):
+                collector.run_once()
+
+    def test_retry_exhausted_returns_nonzero_when_graph_lock_is_busy(self):
+        class BusyContext:
+            def __enter__(self):
+                raise RuntimeError("collector is currently using this graph")
+
+            def __exit__(self, _exc_type, _exc, _traceback):
+                return False
+
+        class BusyStore:
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            def single_instance_lock(self):
+                return BusyContext()
+
+        cfg = {"graphs": [GRAPH], "hot_days": 100}
+        with patch.object(collector, "load_registry", return_value=cfg), \
+             patch.object(collector, "GraphStore", BusyStore), \
+             patch.object(sys, "argv", ["run_collector_v4.py", "--retry-exhausted"]):
+            self.assertEqual(collector.main(), 1)
+
+    def test_collector_loop_lock_rejects_a_second_long_running_loop(self):
+        second_store = GraphStore(GRAPH, root=Path(self.temp.name), hot_days=100, initialize=False)
+        with self.store.collector_loop_lock():
+            with self.assertRaises(RuntimeError):
+                with second_store.collector_loop_lock():
+                    pass
+
+    def test_live_requests_keep_reserved_capacity_while_recovery_is_busy(self):
+        request_semaphore = threading.BoundedSemaphore(4)
+        recovery_semaphore = threading.BoundedSemaphore(2)
+        state_lock = threading.Lock()
+        active_recovery = 0
+        active_total = 0
+        max_active_recovery = 0
+        max_active_total = 0
+        live_started = 0
+
+        class FakeClient:
+            def query(self, body):
+                nonlocal active_recovery, active_total
+                nonlocal max_active_recovery, max_active_total, live_started
+                is_live = body[0] in {1, 2}
+                with state_lock:
+                    active_total += 1
+                    max_active_total = max(max_active_total, active_total)
+                    if is_live:
+                        live_started += 1
+                    else:
+                        active_recovery += 1
+                        max_active_recovery = max(max_active_recovery, active_recovery)
+                time.sleep(0.04)
+                with state_lock:
+                    active_total -= 1
+                    if not is_live:
+                        active_recovery -= 1
+                return {}
+
+        with patch.object(collector, "_body", side_effect=lambda _graph, start, end, _max: (start, end)), \
+             patch.object(collector, "extract_points", return_value=[]):
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                recovery = [
+                    pool.submit(
+                        collector._fetch_chunk, FakeClient(), GRAPH, 10 + index, 20 + index,
+                        2000, 0, request_semaphore=request_semaphore,
+                        recovery_semaphore=recovery_semaphore,
+                    )
+                    for index in range(4)
+                ]
+                live = [
+                    pool.submit(
+                        collector._fetch_chunk, FakeClient(), GRAPH, index, index + 10,
+                        2000, 0, request_semaphore=request_semaphore,
+                    )
+                    for index in (1, 2)
+                ]
+                for future in recovery + live:
+                    future.result()
+
+        self.assertEqual(live_started, 2)
+        self.assertLessEqual(max_active_recovery, 2)
+        self.assertLessEqual(max_active_total, 4)
 
     def test_portable_entrypoint_validates_from_another_working_directory(self):
         project_root = Path(__file__).resolve().parents[1]

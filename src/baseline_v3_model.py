@@ -63,8 +63,17 @@ def build_formula_v3_walk_forward(
     *,
     config: dict[str, Any],
     check_stop: Callable[[], None] | None = None,
+    calibration_output_start_ms: int | None = None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Build causal seasonal Base, adaptive Expected, empirical bands and anomaly evidence."""
+    """Build causal seasonal Base, adaptive Expected, empirical bands and anomaly evidence.
+
+    ``calibration_output_start_ms`` is an optional live-view optimization. The
+    causal calibration history is still accumulated from the beginning of the
+    supplied frame, but empirical quantiles are materialized only from this
+    timestamp onward. This is safe for a live tail because past quantile
+    outputs are not inputs to future Base, Level, or calibration errors. Offline
+    Baseline Studio builds omit the argument and retain the complete artifact.
+    """
     if frame is None or frame.empty:
         raise RuntimeError("Formula V4 requires non-empty prepared historical data.")
     required = {"baseline_slot_timestamp_ms", "value"}
@@ -73,6 +82,15 @@ def build_formula_v3_walk_forward(
         raise ValueError(f"Formula v3 input is missing columns: {missing}")
 
     cfg = dict(config) if isinstance(config, dict) else {}
+    if calibration_output_start_ms is not None:
+        if isinstance(calibration_output_start_ms, bool):
+            raise ValueError("calibration_output_start_ms must be an integer timestamp or None.")
+        try:
+            calibration_output_start_ms = int(calibration_output_start_ms)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("calibration_output_start_ms must be an integer timestamp or None.") from exc
+        if calibration_output_start_ms <= 0:
+            raise ValueError("calibration_output_start_ms must be a positive timestamp.")
     series_id = None
     if "series_id" in frame.columns:
         series_ids = {
@@ -516,10 +534,9 @@ def build_formula_v3_walk_forward(
         & (np.abs(residual) >= seasonal_reference_min_log_deviation)
     )
 
-    # Per-series admission gates are applied before Level, trend and volatility
-    # learning. Traffic uses a tolerant 6-sigma gate and Sessions a stricter
-    # 2-sigma gate; accepted points still pass causal Winsorization. The separate
-    # Seasonal Reference break remains active even while Level adapts.
+    # V4's default path uses causal Winsorization without a hard ReferenceSigma
+    # rejection. A series may opt into V3.1-compatible admission gates against
+    # both Seasonal Base and the causal prior Level, independently of pass count.
     prior_level = _rolling_median(
         residual_source, f"{level_window_hours:g}h"
     )
@@ -694,7 +711,9 @@ def build_formula_v3_walk_forward(
     )
     half_hour_bin = (minute_of_day // 30).astype(np.int16)
     weekday = tehran_index.day_of_week.to_numpy(dtype=np.int8)
-    primary_bucket = weekday * 48 + half_hour_bin
+    # Widen before multiplication: int8 overflows for weekdays 3..6 and
+    # aliases distinct weekday/half-hour buckets, corrupting calibration pools.
+    primary_bucket = weekday.astype(np.int16) * 48 + half_hour_bin
     secondary_bucket = half_hour_bin
 
     # Local volatility baseline: same Tehran half-hour bin, strictly prior
@@ -841,66 +860,77 @@ def build_formula_v3_walk_forward(
         ):
             secondary_values_history.popleft()
 
-        pool_values: list[np.ndarray] = []
-        pool_weights: list[np.ndarray] = []
+        # A live dashboard normally needs calibrated bands only for its
+        # visible window. The preceding fallback-calibration horizon is still
+        # evaluated in full so current 14-day coverage diagnostics remain
+        # exact. Avoid sorting/allocating the three empirical tiers for the
+        # older warm-up rows; their errors are still appended below and remain
+        # available to every later causal quantile calculation.
+        emit_quantiles = (
+            calibration_output_start_ms is None
+            or timestamp >= calibration_output_start_ms
+        )
+        if emit_quantiles:
+            pool_values: list[np.ndarray] = []
+            pool_weights: list[np.ndarray] = []
 
-        if primary_weight[index] > 0 and primary_values_history:
-            values_tier = np.fromiter(
-                (item[1] for item in primary_values_history),
-                dtype=np.float64,
-            )
-            pool_values.append(values_tier)
-            pool_weights.append(np.full(
-                len(values_tier),
-                float(primary_weight[index]) / len(values_tier),
-                dtype=np.float64,
-            ))
-
-        if secondary_weight[index] > 0 and secondary_values_history:
-            values_tier = np.fromiter(
-                (item[1] for item in secondary_values_history),
-                dtype=np.float64,
-            )
-            pool_values.append(values_tier)
-            pool_weights.append(np.full(
-                len(values_tier),
-                float(secondary_weight[index]) / len(values_tier),
-                dtype=np.float64,
-            ))
-
-        global_available = len(global_history_timestamps) - global_history_head
-        if global_weight[index] > 0 and global_available > 0:
-            if global_available <= global_sample_limit:
-                selected_positions = range(
-                    global_history_head, len(global_history_errors)
+            if primary_weight[index] > 0 and primary_values_history:
+                values_tier = np.fromiter(
+                    (item[1] for item in primary_values_history),
+                    dtype=np.float64,
                 )
-            else:
-                selected_positions = np.linspace(
-                    global_history_head,
-                    len(global_history_errors) - 1,
-                    global_sample_limit,
-                    dtype=np.int64,
-                )
-            values_tier = np.fromiter(
-                (global_history_errors[position] for position in selected_positions),
-                dtype=np.float64,
-            )
-            if values_tier.size:
                 pool_values.append(values_tier)
                 pool_weights.append(np.full(
                     len(values_tier),
-                    float(global_weight[index]) / len(values_tier),
+                    float(primary_weight[index]) / len(values_tier),
                     dtype=np.float64,
                 ))
 
-        if pool_values:
-            pooled_values = np.concatenate(pool_values)
-            pooled_weights = np.concatenate(pool_weights)
-            pooled = _weighted_empirical_quantiles(
-                pooled_values, pooled_weights, quantiles
-            )
-            for name, value in pooled.items():
-                calibrated_quantiles[name][index] = value
+            if secondary_weight[index] > 0 and secondary_values_history:
+                values_tier = np.fromiter(
+                    (item[1] for item in secondary_values_history),
+                    dtype=np.float64,
+                )
+                pool_values.append(values_tier)
+                pool_weights.append(np.full(
+                    len(values_tier),
+                    float(secondary_weight[index]) / len(values_tier),
+                    dtype=np.float64,
+                ))
+
+            global_available = len(global_history_timestamps) - global_history_head
+            if global_weight[index] > 0 and global_available > 0:
+                if global_available <= global_sample_limit:
+                    selected_positions = range(
+                        global_history_head, len(global_history_errors)
+                    )
+                else:
+                    selected_positions = np.linspace(
+                        global_history_head,
+                        len(global_history_errors) - 1,
+                        global_sample_limit,
+                        dtype=np.int64,
+                    )
+                values_tier = np.fromiter(
+                    (global_history_errors[position] for position in selected_positions),
+                    dtype=np.float64,
+                )
+                if values_tier.size:
+                    pool_values.append(values_tier)
+                    pool_weights.append(np.full(
+                        len(values_tier),
+                        float(global_weight[index]) / len(values_tier),
+                        dtype=np.float64,
+                    ))
+
+            if pool_values:
+                pooled_values = np.concatenate(pool_values)
+                pooled_weights = np.concatenate(pool_weights)
+                pooled = _weighted_empirical_quantiles(
+                    pooled_values, pooled_weights, quantiles
+                )
+                for name, value in pooled.items():
+                    calibrated_quantiles[name][index] = value
 
         # Closed-left semantics: add the current calibration error only after
         # evaluating this timestamp, so it can never calibrate its own band.
@@ -1465,6 +1495,23 @@ def build_formula_v3_walk_forward(
         "reference_compute_seconds": round(reference_compute_seconds, 6),
         "level_compute_seconds": round(level_compute_seconds, 6),
         "calibration_compute_seconds": round(calibration_compute_seconds, 6),
+        "calibration_quantiles_computed_from_timestamp_ms": (
+            max(int(timestamps[0]), int(calibration_output_start_ms))
+            if calibration_output_start_ms is not None else int(timestamps[0])
+        ),
+        "calibration_quantile_coverage_lookback_ms": int(
+            calibration_fallback_days * DAY_MS
+        ),
+        "calibration_quantile_rows_computed": int(
+            np.count_nonzero(
+                timestamps >= calibration_output_start_ms
+            ) if calibration_output_start_ms is not None else n
+        ),
+        "calibration_quantile_rows_deferred": int(
+            np.count_nonzero(
+                timestamps < calibration_output_start_ms
+            ) if calibration_output_start_ms is not None else 0
+        ),
     }
     metadata = {
         "algorithm": "causal_weekly_reference_adaptive_level_hierarchical_error_calibration_v4",
@@ -1498,15 +1545,7 @@ def build_formula_v3_walk_forward(
             "minimum_reference_samples": 30,
         },
         "adaptation_scale_formula": "max(1.4826 * rolling median absolute residual after local 1h median trend removal, configured per-series floor); 6h scale for winsorization, separate 1h scale for causal band-width adaptation",
-        "level_admission_policy": (
-            "per-series causal residual admission; base-relative and prior-Level sigma gates "
-            "when configured; causal Winsorization; current rolling sample count and fresh update required"
-        ),
-        "level_admission_sigma_limit": level_admission_sigma_limit,
-        "level_admission_sigma_floor_log": (
-            level_admission_sigma_floor_log
-            if level_admission_sigma_limit is not None else None
-        ),
+        "level_admission_policy": "per-series causal residual admission and configurable 1- or 2-pass Winsorization; optional base-relative and prior-Level sigma gates; current rolling sample count and fresh update required",
         "level_winsorization_passes": level_winsorization_passes,
         "level_winsor_radius_floor_log": level_winsor_radius_floor_log,
         "level_window": f"[t-{level_window_hours + level_exclusion_hours:g}h, t-{level_exclusion_hours:g}h]",

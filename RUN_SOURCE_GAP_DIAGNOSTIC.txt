@@ -1,0 +1,14 @@
+HOTFIX7 — READ-ONLY SOURCE GAP DIAGNOSTIC
+
+1. Extract the package into a separate folder or copy the changed files into the current project.
+2. Copy diagnose_collector_v4_source_gaps.py to the project root (next to run_collector_v4.py).
+3. Ensure the same Grafana credentials used by Collector V4 are available through config/secrets.json or the configured environment variables.
+4. From the project root run:
+
+   python diagnose_collector_v4_source_gaps.py
+
+The script reads both graph stores and queries Grafana only. It does not update SQLite, metadata, chunk status, or Grafana data.
+
+This package also prevents new Shad/Rubika Formula V4 background builds while Initial Backfill is incomplete. After deploying it, restart the Dashboard API service once to clear any old in-memory background calculation. The chart should then show LIVE · WARMUP with the source-readiness reason instead of claiming that a model is still calculating.
+
+Do NOT run --retry-exhausted until the output establishes that the missing source data is actually available.

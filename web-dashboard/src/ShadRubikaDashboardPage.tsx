@@ -1,6 +1,7 @@
+import { memo } from "react";
 import { SourceDashboardPage } from "./SourceDashboardPage";
 
-/** Dedicated Shad/Rubika page entrypoint; it shares only the source-dashboard renderer. */
-export function ShadRubikaDashboardPage() {
+/** Avoid re-rendering the live charts when only the global Collector status poll changes. */
+export const ShadRubikaDashboardPage = memo(function ShadRubikaDashboardPage() {
   return <SourceDashboardPage dashboardType="shad-rubika" />;
-}
+});

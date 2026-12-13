@@ -1,0 +1,16 @@
+IMPORTANT — Frontend build required for HOTFIX5
+
+The TypeScript source includes:
+- the V3.1 GapAwareLinePoint type guard,
+- the HOTFIX5 canonical two-minute timestamp alignment for Observed,
+- the earlier dashboard freshness and chart lifecycle fixes.
+
+A full TypeScript/Vite build was not run in the authoring environment because the project node_modules were not available. The included web-dashboard/dist is inherited from the previous package and is stale relative to these TSX source changes.
+
+Before using the new dashboard UI, run in the target environment:
+
+  cd web-dashboard
+  npm ci
+  npm run build
+
+The server serves web-dashboard/dist. Do not treat the inherited dist as containing the HOTFIX5 chart alignment change until the build succeeds.

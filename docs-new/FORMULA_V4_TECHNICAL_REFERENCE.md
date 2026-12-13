@@ -9,7 +9,7 @@
 
 Formula V4 replaces the V3 statistical path for the Shad/Rubika anomaly preview and Shadow output. It does not replace the Core Baseline, publish an Active Pointer, modify Collector raw data, or make an operational decision.
 
-The current implementation revision is **4.3.8**. It retains Level freshness, pooled weighted empirical calibration, and raw-unit Band Efficiency. Seasonal Reference breaks remain independent anomaly evidence (reference-relative score plus a 0.18-log severe-shift guard) and do not freeze Level or Calibration learning. Per-series admission protects the adaptive path before samples enter Level, detrending, and short-volatility estimation: Traffic uses a tolerant 6.0-sigma gate and Sessions retains its stricter 2.0-sigma gate. Both use a 0.07 log1p admission floor; this floor applies only to admission and does not widen prediction bands. Empirical interval tails are still scaled by a causal one-hour robust volatility estimate relative to the strictly prior 14-day median for the same Tehran half-hour bin, bounded to 0.7–3.0. This keeps ordinary live adaptation while preventing isolated extreme points from inflating the volatility estimate. The implementation deliberately keeps the existing module, API entry point, request fields, and dashboard navigation names where they are compatibility contracts. The Live cache model revision is 28 and the durable checkpoint schema remains 6; old model caches are invalidated without changing checkpoint structure.
+The current implementation revision is **4.3.7**. It retains Level freshness, pooled weighted empirical calibration, and raw-unit Band Efficiency. Seasonal Reference breaks remain independent anomaly evidence (reference-relative score plus a 0.18-log severe-shift guard) but no longer freeze Level or Calibration learning; robust admission, Winsorization, and forecast-error inlier controls remain the protection against isolated outliers. The production Sessions profile retains a stricter 2.0-sigma base-relative admission gate so sustained large session jumps remain visible; Traffic retains its ungated adaptive Level path. Empirical interval tails are additionally scaled by a causal one-hour robust volatility estimate relative to the strictly prior 14-day median for the same Tehran half-hour bin, bounded to 0.7–3.0. The implementation deliberately keeps the existing module, API entry point, request fields, and dashboard navigation names where they are compatibility contracts. The Live cache model revision is 27 and the durable checkpoint schema is 6; prior revisions are not reused.
 
 ## 2. Three independent references
 
@@ -25,7 +25,7 @@ Base_t = \operatorname{median}(R_t)
 ReferenceSigma_t = 1.4826\cdot MAD(R_t)
 \]
 
-ReferenceSigma has **no unconditional 0.07 floor**. It describes historical dispersion and does not determine empirical prediction-band width. When a series explicitly enables a Level admission gate, its threshold is measured against max(ReferenceSigma, level_admission_sigma_floor_log); the floor is confined to that admission decision.
+ReferenceSigma has **no fixed 0.07 floor**. It describes historical dispersion only. It is not used to admit Level samples and it does not determine empirical prediction-band width.
 
 The reference remains independent from the adaptive correction. A sustained shift can move Adaptive Expected while the original seasonal reference continues to show a structural deviation.
 
@@ -35,7 +35,7 @@ The independent Seasonal Reference break score is:
 S_{ref,t}=\frac{|r_t|}{\max(ReferenceSigma_t, ReferenceFloor)}
 \]
 
-`AdaptationScale` is deliberately excluded from this denominator. The configured `seasonal_reference_floor_log` is 0.01; the current break threshold is 3.0 and the minimum absolute log1p deviation is 0.05. A qualified break remains independent anomaly evidence, but does not freeze Level or Calibration. Level admission and forecast-error inlier checks decide which observations may train the adaptive path; therefore the model can follow a persistent legitimate operating-level change while the unchanged Seasonal Reference continues to report a structural deviation. Legacy freeze fields remain only for checkpoint compatibility.
+`AdaptationScale` is deliberately excluded from this denominator. The configured `seasonal_reference_floor_log` is 0.01; the current break threshold is 2.5 and the minimum absolute log1p deviation is 0.05. A qualified break freezes Level updates and prevents its samples from training Calibration or entering Level/Trend history. Freeze releases only after three consecutive qualified observations with `Sref < 1.5` and absolute residual below 0.05. Missing or unqualified reference observations do not count as recovery.
 
 ### 2.2 Adaptive Expected
 
@@ -51,7 +51,7 @@ Level admission and Winsorization are separate controls. A profile may set `leve
 
 The Level estimator supports one or two causal Winsorization passes. Both paths first calculate a causal Prior Level from qualified residuals. One-pass mode clips each eligible residual once around that Prior Level and sends the result directly to the final rolling Level median. It does not calculate an intermediate `preliminary_level` median and does not apply a second clip. Two-pass mode retains the original V4 sequence: first clip, intermediate rolling median, second clip, then final rolling median. The radius is `max(level_winsor_radius_floor_log, winsor_clip_scale × AdaptationScale)`.
 
-Shad/Rubika Traffic uses a tolerant 6.0-sigma admission gate with a 0.07 log1p floor and retains the two-pass V4 estimator. This admits the previously validated persistent 20–30% level changes while filtering much larger isolated deviations before they can enter Level, trend, or short-volatility history. Sessions retains its stricter 2.0-sigma gate with the 0.07 log1p floor, a single Winsor pass, and a 0.07 log1p Winsor-radius floor. Both profiles remain preview/shadow settings pending real-data replay and holdout validation; neither changes Core Baseline activation.
+Shad/Rubika Sessions uses the V3.1-compatible 3-sigma admission gates with a 0.07 log1p admission floor, a single Winsor pass, and a 0.07 log1p Winsor-radius floor. Traffic keeps the existing two-pass V4 estimator. The Sessions controls are preview/shadow settings and remain pending the real 28-day selection plus 7-day holdout Replay; they are not a Core activation.
 
 The effective Level window and exclusion are per-series profile values. The rolling sample count reported at each timestamp is the count in the **current** Level window; it is never forward-filled from an earlier qualified window. If current evidence is insufficient, the previous Level value is frozen, but the point cannot become READY from that old value alone. Each point exposes `last_level_update_timestamp_ms` and `level_staleness_ms`, and readiness additionally requires current Level support plus a fresh update.
 
@@ -59,8 +59,8 @@ Current carried-forward profiles are intentionally marked pending replay:
 
 | Series | Window | Exclusion | Minimum accepted samples | Level estimator | Meaning |
 |---|---:|---:|---:|---|---|
-| Shad/Rubika Traffic | 1 h | 15 min | 20 | Two Winsor passes; 6.0-sigma gate | Tolerant gate; persistent moderate shifts remain learnable |
-| Shad/Rubika Sessions | 1 h | 15 min | 20 | One Winsor pass; 2.0-sigma gate; radius floor 0.07 | Stricter isolation of large session jumps |
+| Shad/Rubika Traffic | 1 h | 15 min | 20 | Two Winsor passes | Existing Traffic path retained |
+| Shad/Rubika Sessions | 1 h | 15 min | 20 | One Winsor pass; radius floor 0.07 | Focused low-latency correction; pending real-data Replay |
 
 Level has two independent constraints:
 

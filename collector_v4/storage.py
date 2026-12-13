@@ -143,6 +143,12 @@ class GraphStore:
             yield
 
     @contextmanager
+    def collector_loop_lock(self, *, wait_seconds: float = 0.0):
+        """Allow only one long-running Formula V4 loop for this project."""
+        with self._named_file_lock(".process.lock", wait_seconds=wait_seconds):
+            yield
+
+    @contextmanager
     def data_snapshot_lock(self, *, wait_seconds: float = 30.0):
         """Exclude only multi-database mutations while a Hot/Cold snapshot is read."""
         with self._named_file_lock(".snapshot.lock", wait_seconds=wait_seconds):
@@ -927,27 +933,74 @@ class GraphStore:
             audit = audits[(start_ms, end_ms)]
             with self._connect(self.hot_path) as conn:
                 row = conn.execute(
-                    "SELECT status,historical_backfill FROM collection_chunks WHERE start_ms=? AND end_ms=?",
+                    """SELECT status,historical_backfill,last_error,points_received,
+                              points_inserted,points_existing,conflicts,invalid_points,
+                              off_grid_points,missing_ranges_json,expected_points,
+                              missing_points,updated_at_utc
+                       FROM collection_chunks WHERE start_ms=? AND end_ms=?""",
                     (start_ms, end_ms),
                 ).fetchone()
             previous_status = str(row[0] if row else "").casefold()
             previous_historical = bool(row[1]) if row else False
+            previous_error = str(row[2] or "").strip() if row else ""
+            # Reconciliation is an audit, not a new fetch. Preserve the fetch
+            # counters and original source error instead of replacing them with
+            # zero-valued defaults / a generic coverage message on every cycle.
+            previous_missing_ranges = []
+            if row and row[9]:
+                try:
+                    parsed_missing_ranges = json.loads(row[9])
+                    if isinstance(parsed_missing_ranges, list):
+                        previous_missing_ranges = parsed_missing_ranges
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    previous_missing_ranges = []
+            preserved_stats = {
+                "received": int(row[3] or 0) if row else 0,
+                "inserted": int(row[4] or 0) if row else 0,
+                "already_present": int(row[5] or 0) if row else 0,
+                "conflicts": int(row[6] or 0) if row else 0,
+                "invalid": int(row[7] or 0) if row else 0,
+                "off_grid_points": int(row[8] or 0) if row else 0,
+                "missing_ranges": previous_missing_ranges,
+                "expected_points": int(audit.get("expected_points", 0)),
+                "missing_points": int(audit.get("missing_points", 0)),
+            }
 
             if audit["coverage_ratio"] < minimum_coverage_ratio:
-                self.record_chunk(
-                    start_ms,
-                    end_ms,
-                    "partial",
-                    historical_backfill=True,
-                    attempts=0,
-                    stats=audit,
-                    error=(
-                        "Stored history integrity check found "
-                        f"{audit['missing_points']}/{audit['expected_points']} missing "
-                        f"two-minute source slots (coverage={audit['coverage_ratio']:.2%}, "
-                        f"minimum={minimum_coverage_ratio:.2%})."
-                    ),
+                audit_detail = (
+                    "Stored history integrity check found "
+                    f"{audit['missing_points']}/{audit['expected_points']} missing "
+                    f"two-minute source slots (coverage={audit['coverage_ratio']:.2%}, "
+                    f"minimum={minimum_coverage_ratio:.2%})."
                 )
+                # Keep the actual Grafana/extraction failure visible. The audit
+                # detail is appended, never substituted for the source error.
+                audit_error = previous_error or ""
+                if audit_detail not in audit_error:
+                    audit_error = f"{audit_error} | {audit_detail}".strip(" |")
+
+                # Reconciliation runs on every collector cycle. Rewriting an
+                # unchanged partial row here would refresh updated_at_utc and
+                # continually reset its automatic retry backoff, preventing an
+                # exhausted chunk from ever becoming due. Only write when the
+                # audited coverage/status actually changed.
+                already_reconciled = bool(
+                    previous_status == "partial"
+                    and previous_historical
+                    and int(row[10] or 0) == int(audit.get("expected_points", 0))
+                    and int(row[11] or 0) == int(audit.get("missing_points", 0))
+                    and audit_detail in previous_error
+                )
+                if not already_reconciled:
+                    self.record_chunk(
+                        start_ms,
+                        end_ms,
+                        "partial",
+                        historical_backfill=True,
+                        attempts=0,
+                        stats=preserved_stats,
+                        error=audit_error,
+                    )
                 incomplete.append((start_ms, end_ms))
             elif previous_status != "success" or not previous_historical:
                 # Recreate absent legacy ledger rows, promote accepted coverage,
@@ -958,7 +1011,7 @@ class GraphStore:
                     "success",
                     historical_backfill=True,
                     attempts=0,
-                    stats=audit,
+                    stats=preserved_stats,
                 )
         return incomplete
 
@@ -1004,32 +1057,89 @@ class GraphStore:
                 counts[status] = counts.get(status, 0) + 1
         return counts
 
+    @staticmethod
+    def _retry_delay_seconds(attempts: int, expected_points: int, missing_points: int) -> float:
+        """Bound retries without permanently abandoning recoverable historical gaps.
+
+        ``attempts`` is cumulative Grafana request attempts, not collector cycles.
+        Once the former 12-request ceiling is reached, transient/partial work
+        remains automatic but backs off. Empty/near-empty historical ranges back
+        off more aggressively because they are often outside source retention.
+        """
+        attempts = max(0, int(attempts))
+        if attempts < 12:
+            return 0.0
+        expected = max(0, int(expected_points))
+        missing = max(0, int(missing_points))
+        coverage = 1.0 - (min(expected, missing) / expected) if expected else 0.0
+        base = 1800.0 if coverage <= 0.10 else 300.0
+        retry_round = max(0, (attempts - 12) // 4)
+        return min(6 * 3600.0, base * (2 ** min(6, retry_round)))
+
+    @staticmethod
+    def _retry_due(updated_at_utc: str | None, delay_seconds: float, now: datetime) -> bool:
+        if delay_seconds <= 0:
+            return True
+        try:
+            raw = str(updated_at_utc or "").strip()
+            if not raw:
+                return True
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            age = (now - parsed.astimezone(timezone.utc)).total_seconds()
+            return age >= delay_seconds
+        except (TypeError, ValueError, OverflowError):
+            # A malformed operational timestamp must not strand valid recovery work.
+            return True
+
+    def _eligible_pending_chunk_rows(
+        self, *, historical_backfill: bool | None = None
+    ) -> list[sqlite3.Row]:
+        clauses = ["status IN ('failed','in_progress','partial')"]
+        params: list[object] = []
+        if historical_backfill is not None:
+            clauses.append("historical_backfill = ?")
+            params.append(int(bool(historical_backfill)))
+        with self._connect(self.hot_path) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                """SELECT start_ms,end_ms,historical_backfill,status,attempts,
+                          expected_points,missing_points,updated_at_utc
+                   FROM collection_chunks WHERE """ + " AND ".join(clauses) +
+                " ORDER BY updated_at_utc ASC, start_ms ASC",
+                params,
+            ).fetchall()
+        now = datetime.now(timezone.utc)
+        eligible = []
+        for row in rows:
+            delay = self._retry_delay_seconds(
+                row["attempts"], row["expected_points"], row["missing_points"]
+            )
+            if self._retry_due(row["updated_at_utc"], delay, now):
+                eligible.append(row)
+        return eligible
+
     def pending_chunk_records(
         self,
         limit: int = 2,
         *,
         historical_backfill: bool | None = None,
     ) -> list[tuple[int, int, bool]]:
-        """Return retryable work, optionally isolating the initial-history queue.
+        """Return due retry work; exhausted partial history is retried with backoff.
 
-        Initial backfill recovery must not be starved by unrelated incremental
-        tail chunks. The provenance flag is therefore a first-class queue filter.
+        Permanent configuration/auth failures are stored as ``blocked`` and are
+        intentionally excluded. Recoverable transport/coverage gaps never become
+        permanently abandoned merely because cumulative request attempts reached 12.
         """
         limit = max(1, min(100, int(limit)))
-        clauses = ["status IN ('failed','in_progress','partial')", "attempts < 12"]
-        params: list[object] = []
-        if historical_backfill is not None:
-            clauses.append("historical_backfill = ?")
-            params.append(int(bool(historical_backfill)))
-        params.append(limit)
-        with self._connect(self.hot_path) as conn:
-            rows = conn.execute(
-                """SELECT start_ms,end_ms,historical_backfill FROM collection_chunks
-                   WHERE """ + " AND ".join(clauses) +
-                " ORDER BY updated_at_utc ASC, start_ms ASC LIMIT ?",
-                params,
-            ).fetchall()
-        return [(int(start), int(end), bool(historical)) for start, end, historical in rows]
+        rows = self._eligible_pending_chunk_rows(
+            historical_backfill=historical_backfill
+        )
+        return [
+            (int(row["start_ms"]), int(row["end_ms"]), bool(row["historical_backfill"]))
+            for row in rows[:limit]
+        ]
 
     def pending_chunks(
         self,
@@ -1045,18 +1155,10 @@ class GraphStore:
         ]
 
     def count_pending_chunks(self, *, historical_backfill: bool | None = None) -> int:
-        """Count the full automatic retry queue (not a capped preview)."""
-        clauses = ["status IN ('failed','in_progress','partial')", "attempts < 12"]
-        params: list[object] = []
-        if historical_backfill is not None:
-            clauses.append("historical_backfill = ?")
-            params.append(int(bool(historical_backfill)))
-        with self._connect(self.hot_path) as conn:
-            row = conn.execute(
-                "SELECT COUNT(*) FROM collection_chunks WHERE " + " AND ".join(clauses),
-                params,
-            ).fetchone()
-        return int(row[0] or 0)
+        """Count currently due automatic retries, including backoff-managed work."""
+        return len(self._eligible_pending_chunk_rows(
+            historical_backfill=historical_backfill
+        ))
 
     def count_unresolved_chunks(self, *, historical_backfill: bool | None = None) -> int:
         """Count all non-success ledger rows, including exhausted/blocked work."""

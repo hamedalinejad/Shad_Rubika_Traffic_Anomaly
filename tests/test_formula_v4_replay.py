@@ -1,5 +1,6 @@
 """Regression tests for Formula V4 replay event attribution and guardrails."""
 import json
+import gc
 import tempfile
 import time
 import unittest
@@ -316,6 +317,8 @@ class FormulaV4ReplayTests(unittest.TestCase):
                     self.assertIsNone(result["first_critical_delay_ms"], result)
                 else:
                     self.assertTrue(result["seasonal_reference_preserved"], result)
+                del result
+                gc.collect()
 
     def test_profile_apply_requires_both_series_and_passing_baselines(self):
         def ready_result(baseline_status="candidate_not_activated", coverage=0.91):

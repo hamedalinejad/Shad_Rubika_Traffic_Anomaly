@@ -11,7 +11,6 @@ import json
 import math
 import os
 import sqlite3
-import time
 from collections import Counter
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -36,49 +35,23 @@ def _utc_now() -> str:
 
 def _read_only(path: Path) -> sqlite3.Connection:
     path = Path(path)
-    retry_delays = (0.15, 0.35)
-    for attempt in range(len(retry_delays) + 1):
-        conn: sqlite3.Connection | None = None
-        try:
-            if not path.is_file():
-                raise FileNotFoundError(f"Collector V4 SQLite database is missing: {path}")
-            conn = sqlite3.connect(
-                path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5
-            )
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA query_only=ON")
-            conn.execute("PRAGMA busy_timeout=5000")
-            conn.execute("BEGIN")
-            return conn
-        except PermissionError as exc:
-            if conn is not None:
-                conn.close()
-            if attempt < len(retry_delays):
-                time.sleep(retry_delays[attempt])
-                continue
-            raise PermissionError(
-                f"Permission denied while opening Collector V4 SQLite database '{path}': {exc}"
-            ) from exc
-        except sqlite3.OperationalError as exc:
-            if conn is not None:
-                conn.close()
-            message = str(exc).casefold()
-            retryable = any(token in message for token in (
-                "unable to open database file", "permission denied", "access is denied",
-            ))
-            if retryable and attempt < len(retry_delays):
-                time.sleep(retry_delays[attempt])
-                continue
-            raise RuntimeError(
-                f"SQLite read failed for Collector V4 database '{path}': {exc}"
-            ) from exc
-        except sqlite3.Error as exc:
-            if conn is not None:
-                conn.close()
-            raise RuntimeError(
-                f"SQLite read failed for Collector V4 database '{path}': {exc}"
-            ) from exc
-    raise RuntimeError(f"Could not open Collector V4 SQLite database: {path}")
+    try:
+        if not path.is_file():
+            raise FileNotFoundError(f"Collector V4 SQLite database is missing: {path}")
+        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("BEGIN")
+        return conn
+    except PermissionError as exc:
+        raise PermissionError(
+            f"Permission denied while opening Collector V4 SQLite database '{path}': {exc}"
+        ) from exc
+    except sqlite3.Error as exc:
+        raise RuntimeError(
+            f"SQLite read failed for Collector V4 database '{path}': {exc}"
+        ) from exc
 
 
 def _numeric_equal(left: Any, right: Any) -> bool:
@@ -168,7 +141,64 @@ def read_graph_revision_token(
     ).hexdigest()
 
 
-def _read_graph_points_once(
+def read_graph_storage_summary(
+    graph: dict[str, Any],
+    *,
+    project_root: Path = ROOT,
+) -> dict[str, Any] | None:
+    """Read cheap Hot/Cold revision and row-count summaries without scanning history."""
+    project_root = Path(project_root).resolve()
+    store = GraphStore(
+        graph,
+        root=project_root / "data" / "graphs",
+        initialize=False,
+    )
+    revisions: dict[str, int] = {}
+    totals: list[int] = []
+    first_values: list[int] = []
+    last_values: list[int] = []
+    with store.data_snapshot_lock(wait_seconds=3):
+        for path in (store.hot_path, store.cold_path):
+            if not path.is_file():
+                return None
+            conn = _read_only(path)
+            try:
+                has_revision = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='raw_data_revision'"
+                ).fetchone()
+                has_stats = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='store_stats'"
+                ).fetchone()
+                if not has_revision or not has_stats:
+                    return None
+                revision_row = conn.execute(
+                    "SELECT revision FROM raw_data_revision WHERE id=1"
+                ).fetchone()
+                stats_row = conn.execute(
+                    "SELECT total_points,first_timestamp_ms,last_timestamp_ms "
+                    "FROM store_stats WHERE id=1"
+                ).fetchone()
+                if revision_row is None or stats_row is None:
+                    return None
+                key = str(path.relative_to(project_root))
+                revisions[key] = int(revision_row[0])
+                totals.append(int(stats_row[0]))
+                if stats_row[1] is not None:
+                    first_values.append(int(stats_row[1]))
+                if stats_row[2] is not None:
+                    last_values.append(int(stats_row[2]))
+            finally:
+                conn.rollback()
+                conn.close()
+    return {
+        "db_revisions": revisions,
+        "total_raw_points": int(sum(totals)),
+        "first_timestamp_ms": min(first_values) if first_values else None,
+        "last_timestamp_ms": max(last_values) if last_values else None,
+    }
+
+
+def read_graph_points(
     graph: dict[str, Any],
     *,
     project_root: Path = ROOT,
@@ -288,18 +318,27 @@ def _read_graph_points_once(
             # Keep collection-control metadata beside the data snapshot so
             # Baseline preparation can reject a nominally complete but damaged
             # history without confusing it with Formula READY coverage.
+            metadata: dict[str, Any] = {}
             try:
-                metadata = json.loads(store.metadata_path.read_text(encoding="utf-8"))
-                initial_meta = metadata.get("initial_collection") if isinstance(metadata, dict) else {}
+                loaded_metadata = json.loads(store.metadata_path.read_text(encoding="utf-8-sig"))
+                if not isinstance(loaded_metadata, dict):
+                    raise ValueError("Collector V4 metadata must be a JSON object.")
+                metadata = loaded_metadata
+                raw_initial_meta = metadata.get("initial_collection")
+                initial_meta = raw_initial_meta if isinstance(raw_initial_meta, dict) else {}
                 collection_health["initial_collection_status"] = str(
-                    (initial_meta or {}).get("status") or "not_started"
+                    initial_meta.get("status") or "not_started"
                 ).casefold()
-                collection_health["initial_requested_from_ms"] = (initial_meta or {}).get("requested_from_ms")
-                collection_health["initial_requested_to_ms"] = (initial_meta or {}).get("requested_to_ms")
+                collection_health["initial_requested_from_ms"] = initial_meta.get("requested_from_ms")
+                collection_health["initial_requested_to_ms"] = initial_meta.get("requested_to_ms")
                 collection_health["last_collection_status"] = str(
                     metadata.get("last_collection_status") or "unknown"
                 ).casefold()
-            except (OSError, UnicodeError, json.JSONDecodeError):
+            except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError):
+                # A damaged sidecar must not prevent a read-only telemetry
+                # snapshot. Readiness remains conservative because the audit
+                # explicitly reports metadata_available=False.
+                metadata = {}
                 collection_health["metadata_available"] = False
             else:
                 collection_health["metadata_available"] = True
@@ -338,53 +377,59 @@ def _read_graph_points_once(
 
                     initial_from = collection_health.get("initial_requested_from_ms")
                     initial_to = collection_health.get("initial_requested_to_ms")
-                    initial_chunk_days = max(
-                        1,
-                        int((metadata.get("initial_collection") or {}).get("chunk_days") or 5),
-                    )
-                    if (
-                        isinstance(initial_from, int)
-                        and isinstance(initial_to, int)
-                        and initial_to > initial_from
-                    ):
-                        initial_chunk_ms = initial_chunk_days * 86_400_000
-                        phase_ms, grid_ms = GRID_PHASE_MS, GRID_MS
-                        aligned_start = initial_from - ((initial_from - phase_ms) % grid_ms)
-                        expected_ranges = [
-                            (cursor, min(initial_to, cursor + initial_chunk_ms))
-                            for cursor in range(aligned_start, initial_to, initial_chunk_ms)
-                        ]
-                        initial_status_counts: dict[str, int] = {}
-                        for range_start, range_end in expected_ranges:
-                            chunk_row = hot_conn.execute(
-                                """SELECT status FROM collection_chunks
-                                   WHERE start_ms=? AND end_ms=?
-                                     AND historical_backfill=1""",
-                                (range_start, range_end),
-                            ).fetchone()
-                            chunk_status = (
-                                str(chunk_row[0]).casefold() if chunk_row else "missing"
-                            )
-                            initial_status_counts[chunk_status] = (
-                                initial_status_counts.get(chunk_status, 0) + 1
-                            )
-                        expected_initial_chunks = len(expected_ranges)
-                        actual_initial_chunks = sum(initial_status_counts.values())
-                        unresolved_initial_chunks = sum(
-                            count for status, count in initial_status_counts.items()
-                            if status != "success"
+                    initial_meta = metadata.get("initial_collection")
+                    initial_meta = initial_meta if isinstance(initial_meta, dict) else {}
+                    try:
+                        initial_chunk_days = max(1, int(initial_meta.get("chunk_days") or 5))
+                    except (TypeError, ValueError, OverflowError):
+                        # Without a valid chunk contract, retain the conservative
+                        # default for diagnostics; the missing metadata still
+                        # prevents startup Baseline readiness.
+                        initial_chunk_days = 5
+                    try:
+                        expected_ranges = _initial_backfill_chunk_ranges(
+                            int(initial_from), int(initial_to), initial_chunk_days
                         )
-                        collection_health.update({
-                            "expected_initial_chunks": int(expected_initial_chunks),
-                            "initial_chunk_status_counts": initial_status_counts,
-                            "initial_chunk_count": actual_initial_chunks,
-                            "unresolved_initial_chunk_count": unresolved_initial_chunks,
-                            "initial_chunk_ledger_complete": (
-                                actual_initial_chunks == expected_initial_chunks
-                                and initial_status_counts.get("success", 0) == expected_initial_chunks
-                                and unresolved_initial_chunks == 0
-                            ),
-                        })
+                    except (TypeError, ValueError, OverflowError):
+                        expected_ranges = []
+
+                    # Always populate the exact initial-ledger audit when the
+                    # metadata bounds are valid. In V7 this block was indented
+                    # under the exception handler, so valid metadata left
+                    # initial_chunk_ledger_complete unset and snapshot publication
+                    # rejected an otherwise complete Baseline.
+                    initial_status_counts: dict[str, int] = {}
+                    for range_start, range_end in expected_ranges:
+                        chunk_row = hot_conn.execute(
+                            """SELECT status FROM collection_chunks
+                               WHERE start_ms=? AND end_ms=?
+                                 AND historical_backfill=1""",
+                            (range_start, range_end),
+                        ).fetchone()
+                        chunk_status = (
+                            str(chunk_row[0]).casefold() if chunk_row else "missing"
+                        )
+                        initial_status_counts[chunk_status] = (
+                            initial_status_counts.get(chunk_status, 0) + 1
+                        )
+                    expected_initial_chunks = len(expected_ranges)
+                    actual_initial_chunks = sum(initial_status_counts.values())
+                    unresolved_initial_chunks = sum(
+                        count for status, count in initial_status_counts.items()
+                        if status != "success"
+                    )
+                    collection_health.update({
+                        "expected_initial_chunks": int(expected_initial_chunks),
+                        "initial_chunk_status_counts": initial_status_counts,
+                        "initial_chunk_count": actual_initial_chunks,
+                        "unresolved_initial_chunk_count": unresolved_initial_chunks,
+                        "initial_chunk_ledger_complete": (
+                            expected_initial_chunks > 0
+                            and actual_initial_chunks == expected_initial_chunks
+                            and initial_status_counts.get("success", 0) == expected_initial_chunks
+                            and unresolved_initial_chunks == 0
+                        ),
+                    })
         finally:
             for conn in connections:
                 try:
@@ -601,30 +646,368 @@ def _read_graph_points_once(
     return accepted, identity
 
 
-def read_graph_points(
+def _initial_backfill_chunk_ranges(
+    requested_from_ms: int, requested_to_ms: int, chunk_days: int
+) -> list[tuple[int, int]]:
+    """Return the exact persisted initial-backfill chunk boundaries."""
+    start_ms = max(0, int(requested_from_ms))
+    end_ms = int(requested_to_ms)
+    if end_ms <= start_ms:
+        return []
+    chunk_ms = max(1, int(chunk_days)) * DAY_MS
+    aligned_start = start_ms - ((start_ms - GRID_PHASE_MS) % GRID_MS)
+    aligned_start = max(0, aligned_start)
+    return [
+        (cursor, min(end_ms, cursor + chunk_ms))
+        for cursor in range(aligned_start, end_ms, chunk_ms)
+    ]
+
+
+def _read_window_slot_coverage(
+    graph: dict[str, Any],
+    *,
+    project_root: Path,
+    lower_ms: int,
+    upper_ms: int,
+) -> dict[str, Any]:
+    """Read model-eligible slot coverage for the exact requested window, read-only."""
+    lower_ms, upper_ms = int(lower_ms), int(upper_ms)
+    if upper_ms <= lower_ms:
+        raise ValueError("Baseline readiness window must be non-empty.")
+
+    store = GraphStore(
+        graph, root=Path(project_root) / "data" / "graphs", initialize=False
+    )
+    if not store.hot_path.is_file() or not store.cold_path.is_file():
+        raise FileNotFoundError("Collector V4 Hot/Cold SQLite store is incomplete.")
+
+    def first_slot_at_or_after(timestamp_ms: int) -> int:
+        quotient, remainder = divmod(int(timestamp_ms) - GRID_PHASE_MS, GRID_MS)
+        if remainder:
+            quotient += 1
+        return quotient * GRID_MS + GRID_PHASE_MS
+
+    first_slot = first_slot_at_or_after(lower_ms)
+    last_slot = ((upper_ms - GRID_PHASE_MS) // GRID_MS) * GRID_MS + GRID_PHASE_MS
+    expected = (
+        (last_slot - first_slot) // GRID_MS + 1
+        if last_slot >= first_slot else 0
+    )
+    if expected <= 0:
+        raise ValueError("Baseline readiness window contains no canonical 120-second slots.")
+
+    with store.data_snapshot_lock(wait_seconds=3):
+        conn = _read_only(store.hot_path)
+        try:
+            cold_uri = store.cold_path.resolve().as_uri() + "?mode=ro"
+            conn.execute("ATTACH DATABASE ? AS cold_db", (cold_uri,))
+            first_slot_index = (first_slot - GRID_PHASE_MS) // GRID_MS
+            last_slot_index = (last_slot - GRID_PHASE_MS) // GRID_MS
+            row = conn.execute(
+                """
+                WITH eligible_timestamps AS (
+                    SELECT timestamp_ms
+                    FROM raw_points
+                    WHERE timestamp_ms >= ? AND timestamp_ms <= ?
+                      AND grid_status NOT IN ('stale','future_timestamp','conflict','interpolated','invalid')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM conflicts c WHERE c.timestamp_ms=raw_points.timestamp_ms
+                      )
+                    UNION
+                    SELECT timestamp_ms
+                    FROM cold_db.raw_points
+                    WHERE timestamp_ms >= ? AND timestamp_ms <= ?
+                      AND grid_status NOT IN ('stale','future_timestamp','conflict','interpolated','invalid')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM cold_db.conflicts c
+                          WHERE c.timestamp_ms=cold_db.raw_points.timestamp_ms
+                      )
+                ),
+                canonical_slots AS (
+                    SELECT
+                        timestamp_ms,
+                        CAST(
+                            (timestamp_ms - ?) / ?
+                            + CASE
+                                WHEN (timestamp_ms - ?) % ? > ? THEN 1
+                                ELSE 0
+                              END
+                            AS INTEGER
+                        ) AS slot_index
+                    FROM eligible_timestamps
+                )
+                SELECT COUNT(DISTINCT slot_index), MIN(timestamp_ms), MAX(timestamp_ms)
+                FROM canonical_slots
+                WHERE slot_index BETWEEN ? AND ?
+                """,
+                (
+                    lower_ms, upper_ms, lower_ms, upper_ms,
+                    GRID_PHASE_MS, GRID_MS, GRID_PHASE_MS, GRID_MS, GRID_MS // 2,
+                    first_slot_index, last_slot_index,
+                ),
+            ).fetchone()
+        finally:
+            conn.rollback()
+            conn.close()
+
+    observed = int(row[0] or 0)
+    return {
+        "requested_window_start_ms": lower_ms,
+        "requested_window_end_ms": upper_ms,
+        "expected_slots": int(expected),
+        "observed_slots": observed,
+        "missing_slots": max(0, expected - observed),
+        "coverage_ratio": round(min(1.0, observed / expected), 6),
+        "first_timestamp_ms": int(row[1]) if row[1] is not None else None,
+        "last_timestamp_ms": int(row[2]) if row[2] is not None else None,
+    }
+
+
+def read_initial_backfill_health(
     graph: dict[str, Any],
     *,
     project_root: Path = ROOT,
-    lower_ms: int | None = None,
-    upper_ms: int | None = None,
-    now_ms: int | None = None,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Retry a whole read snapshot on short-lived Windows file ACL/rename races."""
-    retry_delays = (0.2, 0.6)
-    for attempt in range(len(retry_delays) + 1):
+    required_from_ms: int | None = None,
+    required_to_ms: int | None = None,
+    minimum_coverage_ratio: float = 0.98,
+) -> dict[str, Any]:
+    """Read collection health, optionally proving readiness for the current model window.
+
+    The default preserves the original exact Initial Backfill contract. Baseline
+    and Live callers may provide the current required window; in that mode the
+    exact model-eligible 120-second slot coverage is authoritative. Old unresolved
+    chunks outside the requested model window no longer block a valid rolling
+    100-day snapshot.
+    """
+    project_root = Path(project_root).resolve()
+    store = GraphStore(graph, root=project_root / "data" / "graphs", initialize=False)
+    health: dict[str, Any] = {
+        "ready": False,
+        "metadata_available": False,
+        "collection_ledger_available": False,
+        "initial_collection_status": "unknown",
+        "last_collection_status": "unknown",
+        "expected_initial_chunks": 0,
+        "successful_initial_chunks": 0,
+        "initial_chunk_status_counts": {},
+        "unresolved_initial_chunk_count": None,
+        "initial_chunk_ledger_complete": False,
+        "blocked_initial_chunks": 0,
+        "retry_backoff_initial_chunks": 0,
+        "retry_exhausted_initial_chunks": 0,  # backward-compatible alias
+        "unresolved_initial_chunks": [],
+    }
+
+    with store.data_snapshot_lock(wait_seconds=3):
+        metadata: dict[str, Any] = {}
         try:
-            return _read_graph_points_once(
-                graph,
-                project_root=project_root,
-                lower_ms=lower_ms,
-                upper_ms=upper_ms,
-                now_ms=now_ms,
+            loaded = json.loads(store.metadata_path.read_text(encoding="utf-8-sig"))
+            if not isinstance(loaded, dict):
+                raise ValueError("metadata.json root must be an object")
+            metadata = loaded
+            health["metadata_available"] = True
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError) as exc:
+            health["metadata_error"] = f"{type(exc).__name__}: {exc}"
+
+        initial_raw = metadata.get("initial_collection")
+        initial = initial_raw if isinstance(initial_raw, dict) else {}
+        status = str(initial.get("status") or "not_started").strip().casefold()
+        health.update({
+            "initial_collection_status": status,
+            "last_collection_status": str(metadata.get("last_collection_status") or "unknown").casefold(),
+            "initial_requested_from_ms": initial.get("requested_from_ms"),
+            "initial_requested_to_ms": initial.get("requested_to_ms"),
+            "initial_chunk_days": initial.get("chunk_days"),
+            "last_collection_attempt_utc": metadata.get("last_collection_attempt_utc"),
+        })
+
+        try:
+            chunk_days = max(1, int(initial.get("chunk_days") or 5))
+            requested_from = int(initial.get("requested_from_ms"))
+            requested_to = int(initial.get("requested_to_ms"))
+            expected_ranges = _initial_backfill_chunk_ranges(
+                requested_from, requested_to, chunk_days
             )
-        except PermissionError:
-            if attempt >= len(retry_delays):
-                raise
-            time.sleep(retry_delays[attempt])
-    raise RuntimeError("Collector V4 snapshot read exhausted its permission retries.")
+        except (TypeError, ValueError, OverflowError):
+            expected_ranges = []
+
+        health["expected_initial_chunks"] = len(expected_ranges)
+        if not store.hot_path.is_file():
+            health["ledger_error"] = f"Hot SQLite database is missing: {store.hot_path}"
+            return health
+
+        conn = _read_only(store.hot_path)
+        try:
+            has_ledger = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='collection_chunks'"
+            ).fetchone() is not None
+            if not has_ledger:
+                health["ledger_error"] = "collection_chunks table is missing"
+                return health
+            health["collection_ledger_available"] = True
+            counts: Counter[str] = Counter()
+            unresolved: list[dict[str, Any]] = []
+            blocked = 0
+            exhausted = 0
+            for range_start, range_end in expected_ranges:
+                row = conn.execute(
+                    """SELECT status,attempts,last_error,updated_at_utc
+                       FROM collection_chunks
+                       WHERE start_ms=? AND end_ms=? AND historical_backfill=1""",
+                    (range_start, range_end),
+                ).fetchone()
+                chunk_status = str(row["status"] if row else "missing").casefold()
+                counts[chunk_status] += 1
+                attempts = int(row["attempts"] or 0) if row else 0
+                if chunk_status == "blocked":
+                    blocked += 1
+                if chunk_status in {"failed", "partial", "in_progress"} and attempts >= 12:
+                    exhausted += 1
+                if chunk_status != "success" and len(unresolved) < 12:
+                    unresolved.append({
+                        "from_ms": range_start,
+                        "to_ms": range_end,
+                        "status": chunk_status,
+                        "attempts": attempts,
+                        "last_error": str(row["last_error"] or "")[:400] if row else "No ledger row",
+                        "updated_at_utc": row["updated_at_utc"] if row else None,
+                    })
+            unresolved_count = sum(count for key, count in counts.items() if key != "success")
+            expected_count = len(expected_ranges)
+            successful_count = counts.get("success", 0)
+            health.update({
+                "initial_chunk_status_counts": dict(counts),
+                "successful_initial_chunks": successful_count,
+                "unresolved_initial_chunk_count": unresolved_count,
+                "initial_chunk_ledger_complete": (
+                    expected_count > 0
+                    and successful_count == expected_count
+                    and unresolved_count == 0
+                ),
+                "blocked_initial_chunks": blocked,
+                "retry_backoff_initial_chunks": exhausted,
+                "retry_exhausted_initial_chunks": exhausted,  # backward-compatible alias
+                "unresolved_initial_chunks": unresolved,
+            })
+        finally:
+            conn.rollback()
+            conn.close()
+
+    window_requested = required_from_ms is not None or required_to_ms is not None
+    if window_requested:
+        if required_from_ms is None or required_to_ms is None:
+            health["window_coverage_error"] = (
+                "Both required_from_ms and required_to_ms must be supplied."
+            )
+            window_audit = None
+        else:
+            try:
+                minimum_coverage_ratio = float(minimum_coverage_ratio)
+                if (
+                    not math.isfinite(minimum_coverage_ratio)
+                    or not 0.0 < minimum_coverage_ratio <= 1.0
+                ):
+                    raise ValueError("minimum_coverage_ratio must be between 0 and 1.")
+                window_audit = _read_window_slot_coverage(
+                    graph,
+                    project_root=project_root,
+                    lower_ms=int(required_from_ms),
+                    upper_ms=int(required_to_ms),
+                )
+                try:
+                    registry_config = json.loads(
+                        (project_root / "collector_v4" / "registry.json").read_text(
+                            encoding="utf-8-sig"
+                        )
+                    )
+                    max_source_lag_ms = max(
+                        30 * 60_000,
+                        int(registry_config.get("max_source_lag_seconds", 1800)) * 1000,
+                    )
+                except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError):
+                    max_source_lag_ms = 30 * 60_000
+                span_ready = bool(
+                    window_audit["first_timestamp_ms"] is not None
+                    and window_audit["last_timestamp_ms"] is not None
+                    and int(window_audit["first_timestamp_ms"])
+                        <= int(required_from_ms) + max_source_lag_ms
+                    and int(window_audit["last_timestamp_ms"])
+                        >= int(required_to_ms) - max_source_lag_ms
+                )
+                health.update({
+                    "readiness_basis": "current_requested_model_window",
+                    "required_window_coverage_ratio": window_audit["coverage_ratio"],
+                    "required_window_expected_slots": window_audit["expected_slots"],
+                    "required_window_observed_slots": window_audit["observed_slots"],
+                    "required_window_missing_slots": window_audit["missing_slots"],
+                    "required_window_first_timestamp_ms": window_audit["first_timestamp_ms"],
+                    "required_window_last_timestamp_ms": window_audit["last_timestamp_ms"],
+                    "required_window_minimum_coverage_ratio": minimum_coverage_ratio,
+                    "required_window_span_ready": span_ready,
+                })
+            except Exception as exc:
+                health["window_coverage_error"] = f"{type(exc).__name__}: {exc}"
+                window_audit = None
+
+        health["ready"] = bool(
+            health.get("metadata_available") is True
+            and health.get("collection_ledger_available") is True
+            and window_audit is not None
+            and float(window_audit["coverage_ratio"]) >= minimum_coverage_ratio
+            and health.get("required_window_span_ready") is True
+        )
+    else:
+        health["readiness_basis"] = "exact_initial_backfill_ledger"
+        health["ready"] = bool(
+            health.get("metadata_available") is True
+            and health.get("initial_collection_status") in {"success", "success_with_quality_warnings"}
+            and health.get("collection_ledger_available") is True
+            and health.get("initial_chunk_ledger_complete") is True
+            and int(health.get("unresolved_initial_chunk_count") or 0) == 0
+        )
+    return health
+
+
+def _initial_backfill_not_ready_message(series_id: str, health: dict[str, Any]) -> str:
+    counts = health.get("initial_chunk_status_counts") or {}
+    unresolved = health.get("unresolved_initial_chunks") or []
+    details = []
+    if health.get("metadata_error"):
+        details.append(f"metadata_error={health['metadata_error']}")
+    if health.get("ledger_error"):
+        details.append(f"ledger_error={health['ledger_error']}")
+    details.extend([
+        f"readiness_basis={health.get('readiness_basis', 'exact_initial_backfill_ledger')}",
+        f"metadata_available={health.get('metadata_available')}",
+        f"status={health.get('initial_collection_status')}",
+        f"last_collection_status={health.get('last_collection_status')}",
+        f"chunks={health.get('successful_initial_chunks', 0)}/{health.get('expected_initial_chunks', 0)} successful",
+        f"chunk_statuses={counts}",
+        f"unresolved={health.get('unresolved_initial_chunk_count')}",
+        f"blocked={health.get('blocked_initial_chunks', 0)}",
+        f"retry_backoff={health.get('retry_backoff_initial_chunks', health.get('retry_exhausted_initial_chunks', 0))}",
+    ])
+    if health.get("required_window_coverage_ratio") is not None:
+        details.append(
+            f"current_window_coverage={float(health['required_window_coverage_ratio']):.2%} "
+            f"(minimum={float(health.get('required_window_minimum_coverage_ratio') or 0.98):.2%}; "
+            f"missing_slots={health.get('required_window_missing_slots')}; "
+            f"span_ready={health.get('required_window_span_ready')})"
+        )
+    if health.get("window_coverage_error"):
+        details.append(f"window_coverage_error={health['window_coverage_error']}")
+    if unresolved:
+        details.append("first_unresolved=" + json.dumps(unresolved[:3], ensure_ascii=False, default=str))
+    scope = (
+        "current rolling model window"
+        if health.get("readiness_basis") == "current_requested_model_window"
+        else "Initial Backfill"
+    )
+    return (
+        f"{series_id}: {scope} is not ready; snapshot was not published. "
+        + "; ".join(details)
+        + ". Keep Collector V4 running. Recoverable partial/failed chunks are retried automatically with backoff; blocked chunks require fixing their recorded source/configuration error."
+    )
 
 
 def create_graph_snapshot(
@@ -667,6 +1050,19 @@ def create_graph_snapshot(
         int(registry_config.get("max_source_lag_seconds", 1800)) * 1000,
     )
 
+    # Fail fast before loading the full 100-day Hot/Cold telemetry set.
+    # The detailed check is repeated against the actual snapshot audit below to
+    # protect against a collector mutation between this preflight and the read.
+    initial_health = read_initial_backfill_health(
+        graph,
+        project_root=project_root,
+        required_from_ms=int(lower_ms),
+        required_to_ms=int(upper_ms),
+        minimum_coverage_ratio=minimum_coverage,
+    )
+    if not initial_health.get("ready"):
+        raise RuntimeError(_initial_backfill_not_ready_message(series_id, initial_health))
+
     rows, audit = read_graph_points(
         graph, project_root=project_root, lower_ms=lower_ms, upper_ms=upper_ms
     )
@@ -686,21 +1082,17 @@ def create_graph_snapshot(
         raise RuntimeError(
             f"No model-eligible Collector V4 rows for {series_id}; audit={audit['rows_excluded_by_reason']}"
         )
-    if (
-        collection_health.get("metadata_available") is not True
-        or str(collection_health.get("initial_collection_status") or "").casefold()
-            not in {"success", "success_with_quality_warnings"}
-    ):
+    # The current requested model window is the readiness contract. The original
+    # Initial Backfill ledger may still contain older unresolved chunks that have
+    # aged out of this rolling window; those must not block a snapshot whose exact
+    # model-eligible slot coverage is independently verified below.
+    if collection_health.get("metadata_available") is not True:
         raise RuntimeError(
-            f"{series_id}: refusing to publish a snapshot before Initial Backfill is complete."
+            f"{series_id}: Collector V4 metadata is unavailable; snapshot not published."
         )
-    if (
-        collection_health.get("collection_ledger_available") is not True
-        or collection_health.get("initial_chunk_ledger_complete") is not True
-        or int(collection_health.get("unresolved_initial_chunk_count") or 0) > 0
-    ):
+    if collection_health.get("collection_ledger_available") is not True:
         raise RuntimeError(
-            f"{series_id}: refusing to publish a snapshot with an incomplete or unresolved Collector ledger."
+            f"{series_id}: Collector V4 collection ledger is unavailable; snapshot not published."
         )
     if coverage_ratio < minimum_coverage:
         raise RuntimeError(

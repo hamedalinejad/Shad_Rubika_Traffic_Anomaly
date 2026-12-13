@@ -92,7 +92,8 @@
       ],
       "source_query_ref_id": "A",
       "source_query_key": "32DK0lc4z:zabbix.history_uint:771910",
-      "source_axis_alias": "Shad-Trraffic"
+      "source_axis_alias": "Shad-Trraffic",
+      "collection_owner": "collector_v4"
     },
     {
       "series_id": "SHAD_RUBIKA_SESSIONS",
@@ -139,7 +140,8 @@
       ],
       "source_query_ref_id": "A",
       "source_query_key": "32DK0lc4z:zabbix.history_uint:771818",
-      "source_axis_alias": "Shad-Sessions"
+      "source_axis_alias": "Shad-Sessions",
+      "collection_owner": "collector_v4"
     },
     {
       "series_id": "MCI_TOHID_FG_SESSIONS_RE608",

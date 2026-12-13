@@ -1,6 +1,7 @@
 """Read-only Collector V4 source snapshot quality and timestamp contracts."""
 from __future__ import annotations
 
+import json
 import sqlite3
 import tempfile
 import time
@@ -10,7 +11,12 @@ from pathlib import Path
 
 from collector_v4.storage import GraphStore
 from collector_v4.baseline_source import (
-    _read_only, create_graph_snapshot, read_graph_points, read_graph_revision_token,
+    create_graph_snapshot,
+    read_graph_points,
+    read_graph_revision_token,
+    read_graph_storage_summary,
+    read_initial_backfill_health,
+    _initial_backfill_chunk_ranges,
 )
 
 GRAPH = {
@@ -33,42 +39,166 @@ class CollectorV4BaselineSourceTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def test_snapshot_retries_a_transient_permission_denial(self):
-        with patch(
-            "collector_v4.baseline_source._read_graph_points_once",
-            side_effect=[PermissionError(13, "Permission denied"), ([], {"snapshot": "ok"})],
-        ) as read_once:
-            rows, audit = read_graph_points(
-                GRAPH, project_root=self.project_root, now_ms=int(time.time() * 1000)
+    def test_initial_backfill_health_reports_unresolved_sessions_chunks(self):
+        now_ms = int(time.time() * 1000)
+        start_ms = now_ms - 10 * 86_400_000
+        end_ms = now_ms
+        ranges = _initial_backfill_chunk_ranges(start_ms, end_ms, 5)
+        self.store.metadata_path.write_text(
+            json.dumps({
+                "initial_collection": {
+                    "status": "partial_history",
+                    "requested_from_ms": start_ms,
+                    "requested_to_ms": end_ms,
+                    "chunk_days": 5,
+                },
+                "last_collection_status": "partial_history",
+            }),
+            encoding="utf-8",
+        )
+        for index, (chunk_start, chunk_end) in enumerate(ranges):
+            self.store.record_chunk(
+                chunk_start, chunk_end,
+                "success" if index == 0 else "blocked",
+                historical_backfill=True, attempts=1,
+                error=None if index == 0 else "Grafana HTTP 401",
             )
-        self.assertEqual(rows, [])
-        self.assertEqual(audit, {"snapshot": "ok"})
-        self.assertEqual(read_once.call_count, 2)
 
-    def test_read_only_retries_a_transient_permission_denial(self):
-        real_connect = sqlite3.connect
-        calls = 0
+        health = read_initial_backfill_health(GRAPH, project_root=self.project_root)
 
-        def connect_with_one_transient_denial(*args, **kwargs):
-            nonlocal calls
-            calls += 1
-            if calls == 1:
-                raise PermissionError(13, "Permission denied")
-            return real_connect(*args, **kwargs)
+        self.assertFalse(health["ready"])
+        self.assertEqual(health["expected_initial_chunks"], len(ranges))
+        self.assertEqual(health["successful_initial_chunks"], 1)
+        self.assertEqual(health["unresolved_initial_chunk_count"], len(ranges) - 1)
+        self.assertEqual(health["blocked_initial_chunks"], len(ranges) - 1)
+        self.assertIn("Grafana HTTP 401", health["unresolved_initial_chunks"][0]["last_error"])
 
-        with patch(
-            "collector_v4.baseline_source.sqlite3.connect",
-            side_effect=connect_with_one_transient_denial,
+    def test_initial_backfill_health_accepts_only_complete_exact_chunk_ledger(self):
+        now_ms = int(time.time() * 1000)
+        start_ms = now_ms - 10 * 86_400_000
+        end_ms = now_ms
+        ranges = _initial_backfill_chunk_ranges(start_ms, end_ms, 5)
+        self.store.metadata_path.write_text(
+            json.dumps({
+                "initial_collection": {
+                    "status": "success",
+                    "requested_from_ms": start_ms,
+                    "requested_to_ms": end_ms,
+                    "chunk_days": 5,
+                },
+                "last_collection_status": "success",
+            }),
+            encoding="utf-8",
+        )
+        for chunk_start, chunk_end in ranges:
+            self.store.record_chunk(
+                chunk_start, chunk_end, "success",
+                historical_backfill=True, attempts=1,
+            )
+
+        health = read_initial_backfill_health(GRAPH, project_root=self.project_root)
+
+        self.assertTrue(health["ready"])
+        self.assertTrue(health["initial_chunk_ledger_complete"])
+        self.assertEqual(health["unresolved_initial_chunk_count"], 0)
+
+    def test_current_model_window_can_be_ready_when_old_initial_chunks_are_unresolved(self):
+        now_ms = int(time.time() * 1000)
+        lower_ms = now_ms - 2 * 86_400_000
+        upper_ms = now_ms
+        first_slot = lower_ms + ((60_000 - lower_ms) % 120_000)
+        points = [
+            (timestamp, 100.0)
+            for timestamp in range(first_slot, upper_ms + 1, 120_000)
+        ]
+        self.store.insert_points(points, "rolling-window-test", historical_backfill=True)
+
+        original_start = lower_ms - 5 * 86_400_000
+        self.store.metadata_path.write_text(
+            json.dumps({
+                "initial_collection": {
+                    "status": "partial_history",
+                    "requested_from_ms": original_start,
+                    "requested_to_ms": upper_ms,
+                    "chunk_days": 5,
+                },
+                "last_collection_status": "partial_history",
+            }),
+            encoding="utf-8",
+        )
+        ranges = _initial_backfill_chunk_ranges(original_start, upper_ms, 5)
+        for start, end in ranges:
+            self.store.record_chunk(
+                start, end, "partial", historical_backfill=True,
+                attempts=16, stats={"expected_points": 3600, "missing_points": 120},
+            )
+
+        health = read_initial_backfill_health(
+            GRAPH,
+            project_root=self.project_root,
+            required_from_ms=lower_ms,
+            required_to_ms=upper_ms,
+            minimum_coverage_ratio=0.98,
+        )
+
+        self.assertTrue(health["ready"])
+        self.assertEqual(health["readiness_basis"], "current_requested_model_window")
+        self.assertEqual(health["initial_collection_status"], "partial_history")
+        self.assertFalse(health["initial_chunk_ledger_complete"])
+        self.assertEqual(health["required_window_coverage_ratio"], 1.0)
+
+        _rows, audit = read_graph_points(
+            GRAPH,
+            project_root=self.project_root,
+            lower_ms=lower_ms,
+            upper_ms=upper_ms,
+            now_ms=now_ms,
+        )
+        collection_health = audit["collection_health"]
+        # Regression: these fields were previously populated only inside the
+        # invalid-metadata exception branch, making a valid snapshot look ledger-incomplete.
+        self.assertIn("initial_chunk_ledger_complete", collection_health)
+        self.assertFalse(collection_health["initial_chunk_ledger_complete"])
+        self.assertEqual(collection_health["initial_chunk_status_counts"]["partial"], len(ranges))
+
+    def test_current_model_window_below_98_percent_remains_blocked(self):
+        now_ms = int(time.time() * 1000)
+        lower_ms = now_ms - 2 * 86_400_000
+        upper_ms = now_ms
+        first_slot = lower_ms + ((60_000 - lower_ms) % 120_000)
+        points = [
+            (timestamp, 100.0)
+            for index, timestamp in enumerate(range(first_slot, upper_ms + 1, 120_000))
+            if index % 20 != 0  # 5% missing: must remain below the 98% guard.
+        ]
+        self.store.insert_points(points, "rolling-window-incomplete-test", historical_backfill=True)
+        self.store.metadata_path.write_text(
+            json.dumps({
+                "initial_collection": {
+                    "status": "partial_history",
+                    "requested_from_ms": lower_ms - 5 * 86_400_000,
+                    "requested_to_ms": upper_ms,
+                    "chunk_days": 5,
+                },
+                "last_collection_status": "partial_history",
+            }),
+            encoding="utf-8",
+        )
+        for start, end in _initial_backfill_chunk_ranges(
+            lower_ms - 5 * 86_400_000, upper_ms, 5
         ):
-            connection = _read_only(self.store.hot_path)
-        try:
-            self.assertEqual(
-                connection.execute("SELECT COUNT(*) FROM raw_points").fetchone()[0],
-                0,
-            )
-            self.assertEqual(calls, 2)
-        finally:
-            connection.close()
+            self.store.record_chunk(start, end, "partial", historical_backfill=True, attempts=16)
+
+        health = read_initial_backfill_health(
+            GRAPH,
+            project_root=self.project_root,
+            required_from_ms=lower_ms,
+            required_to_ms=upper_ms,
+            minimum_coverage_ratio=0.98,
+        )
+
+        self.assertFalse(health["ready"])
+        self.assertLess(health["required_window_coverage_ratio"], 0.98)
 
     def test_odd_minute_delayed_samples_and_historical_backfill_are_eligible(self):
         now_ms = int(time.time() * 1000)
@@ -130,6 +260,36 @@ class CollectorV4BaselineSourceTests(unittest.TestCase):
             ).fetchone()[0]
         self.assertEqual(revision_before, revision_after)
 
+    def test_corrupt_metadata_does_not_crash_read_only_source_snapshot(self):
+        now_ms = int(time.time() * 1000)
+        timestamp = (((now_ms - 600_000 - 60_000) // 120_000) * 120_000) + 60_000
+        self.store.insert_points([(timestamp, "123.5")], "metadata-corruption-test")
+        self.store.metadata_path.write_text("{broken", encoding="utf-8")
+
+        rows, audit = read_graph_points(
+            GRAPH, project_root=self.project_root,
+            lower_ms=timestamp - 120_000, upper_ms=timestamp + 120_000,
+            now_ms=now_ms,
+        )
+
+        self.assertIn(timestamp, {row["timestamp_ms"] for row in rows})
+        self.assertFalse(audit["collection_health"]["metadata_available"])
+
+    def test_non_object_metadata_is_treated_as_unavailable_not_crash(self):
+        now_ms = int(time.time() * 1000)
+        timestamp = (((now_ms - 600_000 - 60_000) // 120_000) * 120_000) + 60_000
+        self.store.insert_points([(timestamp, "123.5")], "metadata-shape-test")
+        self.store.metadata_path.write_text("[]", encoding="utf-8")
+
+        rows, audit = read_graph_points(
+            GRAPH, project_root=self.project_root,
+            lower_ms=timestamp - 120_000, upper_ms=timestamp + 120_000,
+            now_ms=now_ms,
+        )
+
+        self.assertIn(timestamp, {row["timestamp_ms"] for row in rows})
+        self.assertFalse(audit["collection_health"]["metadata_available"])
+
     def test_revision_token_is_stable_and_changes_with_raw_telemetry(self):
         first = read_graph_revision_token(GRAPH, project_root=self.project_root)
         repeated = read_graph_revision_token(GRAPH, project_root=self.project_root)
@@ -150,6 +310,38 @@ class CollectorV4BaselineSourceTests(unittest.TestCase):
             conn.commit()
         after_update = read_graph_revision_token(GRAPH, project_root=self.project_root)
         self.assertNotEqual(after_insert, after_update)
+
+    def test_storage_summary_tracks_append_counts_and_revision_counters(self):
+        before = read_graph_storage_summary(GRAPH, project_root=self.project_root)
+        self.assertIsNotNone(before)
+        self.assertEqual(before["total_raw_points"], 0)
+
+        now_ms = int(time.time() * 1000)
+        first = (((now_ms - 600_000 - 60_000) // 120_000) * 120_000) + 60_000
+        second = first + 120_000
+        self.store.insert_points([(first, "100.0"), (second, "101.0")], "summary-test")
+        after = read_graph_storage_summary(GRAPH, project_root=self.project_root)
+        self.assertIsNotNone(after)
+        self.assertEqual(after["total_raw_points"] - before["total_raw_points"], 2)
+        self.assertEqual(after["first_timestamp_ms"], first)
+        self.assertEqual(after["last_timestamp_ms"], second)
+        self.assertEqual(
+            sum(after["db_revisions"].values()) - sum(before["db_revisions"].values()),
+            2,
+        )
+
+        with sqlite3.connect(self.store.hot_path) as conn:
+            conn.execute(
+                "UPDATE raw_points SET value=?, value_raw=? WHERE timestamp_ms=?",
+                (102.0, "102.0", second),
+            )
+            conn.commit()
+        updated = read_graph_storage_summary(GRAPH, project_root=self.project_root)
+        self.assertEqual(updated["total_raw_points"], after["total_raw_points"])
+        self.assertEqual(
+            sum(updated["db_revisions"].values()) - sum(after["db_revisions"].values()),
+            1,
+        )
 
     def test_hot_cold_overlap_with_different_values_is_excluded_as_conflict(self):
         now_ms = int(time.time() * 1000)

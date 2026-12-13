@@ -131,6 +131,7 @@ type DcnPayload = {
 
 const SHAD_RUBIKA_LIVE_REFRESH_MS = 120_000;
 const SHAD_RUBIKA_TAIL_OVERLAP_MS = 15 * 60_000;
+const SHAD_RUBIKA_STALE_AFTER_MS = 7 * 60_000;
 const SHAD_RUBIKA_FORMULA_SERIES_IDS = new Set([
   "SHAD_RUBIKA_TRAFFIC",
   "SHAD_RUBIKA_SESSIONS",
@@ -138,20 +139,75 @@ const SHAD_RUBIKA_FORMULA_SERIES_IDS = new Set([
 
 type PendingFormulaTimestamps = { current: Record<string, Set<number>> };
 
+function applyShadRubikaFreshness(payload: DcnPayload, nowMs: number): DcnPayload {
+  return {
+    ...payload,
+    panels: (payload.panels || []).map((panel) => ({
+      ...panel,
+      series: (panel.series || []).map((series) => {
+        const seriesId = String(series.series_id || "");
+        const currentStatus = String(series.status || "").toLowerCase();
+        if (
+          !SHAD_RUBIKA_FORMULA_SERIES_IDS.has(seriesId)
+          || !series.enabled
+          || (currentStatus !== "ready" && currentStatus !== "stale")
+        ) return series;
+        const latestTimestamp = (series.points || []).reduce((maximum, point) => {
+          const timestamp = Number(point.timestamp_ms);
+          return Number.isFinite(timestamp) && timestamp > 0
+            ? Math.max(maximum, timestamp)
+            : maximum;
+        }, 0);
+        if (latestTimestamp <= 0) return series;
+        const stale = nowMs - latestTimestamp > SHAD_RUBIKA_STALE_AFTER_MS;
+        const previousReason = String(series.reason || "");
+        const wasFreshnessReason = previousReason.startsWith("Latest Collector V4 observation is older than the");
+        return {
+          ...series,
+          status: stale ? "stale" : "ready",
+          reason: stale
+            ? `Latest Collector V4 observation is older than the ${Math.round(SHAD_RUBIKA_STALE_AFTER_MS / 60_000)}-minute freshness window.`
+            : wasFreshnessReason ? null : series.reason ?? null,
+        };
+      }),
+    })),
+  };
+}
+
+function shadRubikaSlot(timestampMs: number): number {
+  const remainder = ((timestampMs - 60_000) % 120_000 + 120_000) % 120_000;
+  const signedOffset = remainder <= 60_000 ? remainder : remainder - 120_000;
+  return timestampMs - signedOffset;
+}
+
 function mergeTimestampRows<T extends { timestamp_ms: number }>(
   current: T[] | undefined,
   incoming: T[] | undefined,
+  canonicalTwoMinuteSlots = false,
 ): T[] {
   const byTimestamp = new Map<number, T>();
-  for (const point of current || []) {
+  for (const point of [...(current || []), ...(incoming || [])]) {
     const timestamp = Number(point.timestamp_ms);
-    if (Number.isSafeInteger(timestamp) && timestamp > 0) byTimestamp.set(timestamp, point);
-  }
-  for (const point of incoming || []) {
-    const timestamp = Number(point.timestamp_ms);
-    if (Number.isSafeInteger(timestamp) && timestamp > 0) byTimestamp.set(timestamp, point);
+    if (!Number.isSafeInteger(timestamp) || timestamp <= 0) continue;
+    const key = canonicalTwoMinuteSlots ? shadRubikaSlot(timestamp) : timestamp;
+    const previous = byTimestamp.get(key);
+    // Formula V4 uses the latest source observation mapped to each canonical
+    // slot. Equal timestamps from the incoming tail replace the prior row.
+    if (!previous || timestamp >= Number(previous.timestamp_ms)) byTimestamp.set(key, point);
   }
   return [...byTimestamp.values()].sort((left, right) => left.timestamp_ms - right.timestamp_ms);
+}
+
+function mergeSeriesTimestampRows<T extends { timestamp_ms: number }>(
+  seriesId: string,
+  current: T[] | undefined,
+  incoming: T[] | undefined,
+): T[] {
+  return mergeTimestampRows(
+    current,
+    incoming,
+    SHAD_RUBIKA_FORMULA_SERIES_IDS.has(seriesId),
+  );
 }
 
 function sourceRevisionSignature(audit: Record<string, any> | null | undefined): string {
@@ -162,6 +218,27 @@ function sourceRevisionSignature(audit: Record<string, any> | null | undefined):
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([key, value]) => `${key}:${value}`)
     .join("|");
+}
+
+function sourceRevisionDelta(
+  previous: Record<string, any> | null | undefined,
+  incoming: Record<string, any> | null | undefined,
+): number | null {
+  const oldRevisions = previous?.db_revisions;
+  const newRevisions = incoming?.db_revisions;
+  if (!oldRevisions || !newRevisions || typeof oldRevisions !== "object" ||
+      typeof newRevisions !== "object" || Array.isArray(oldRevisions) || Array.isArray(newRevisions)) {
+    return null;
+  }
+  const keys = new Set([...Object.keys(oldRevisions), ...Object.keys(newRevisions)]);
+  let delta = 0;
+  for (const key of keys) {
+    const oldValue = Number(oldRevisions[key]);
+    const newValue = Number(newRevisions[key]);
+    if (!Number.isSafeInteger(oldValue) || !Number.isSafeInteger(newValue) || newValue < oldValue) return null;
+    delta += newValue - oldValue;
+  }
+  return delta;
 }
 
 function queueFormulaTimestamps(
@@ -523,15 +600,17 @@ type QueryAnalyticsProps = {
   historical?: boolean;
   chartRangeKey?: string;
   refreshIntervalSeconds?: number;
+  formulaOnly?: boolean;
 };
 
-/** One independent live chart per unique collected series; repeated panel references are deduplicated. */
+/** One independent chart per unique collected series; repeated panel references are deduplicated. */
 function QueryAnalytics({
   panels,
   search,
   historical = false,
   chartRangeKey = "default",
   refreshIntervalSeconds = 30,
+  formulaOnly = false,
 }: QueryAnalyticsProps) {
   const uniqueCards = new Map<string, { key: string; panel: DcnPanel; series: DcnSeries; panelTitles: string[] }>();
   for (const panel of panels) {
@@ -621,12 +700,14 @@ function QueryAnalytics({
       <div className="query-analytics-heading">
         <div>
           <span className="query-analytics-kicker">SIGNAL-LEVEL OBSERVABILITY</span>
-          <h2>Query-Level Live Analytics</h2>
-          <p>Each collected signal has an independent chart. Repeated references to the same series across panels are displayed only once.</p>
+          <h2>{formulaOnly ? "Shad/Rubika Live Baseline" : "Query-Level Live Analytics"}</h2>
+          <p>{formulaOnly
+            ? "Live observations, historical Seasonal Base, Adaptive Expected and the normal range for each primary signal."
+            : "Each collected signal has an independent chart. Repeated references to the same series across panels are displayed only once."}</p>
         </div>
         <div className="query-analytics-total"><strong>{queryCards.length}</strong><span>UNIQUE LIVE SERIES</span></div>
       </div>
-      <section className="formula-v3-executive" aria-label="Formula V4 executive validation summary">
+      {!formulaOnly && <section className="formula-v3-executive" aria-label="Formula V4 executive validation summary">
         <div className="formula-v3-executive-heading">
           <div>
             <span>MANAGEMENT VIEW · MODEL EVIDENCE</span>
@@ -647,8 +728,8 @@ function QueryAnalytics({
           Comparator · same signal and same 2-minute slot one week earlier; only exact prior-week pairs are scored.
           Positive reduction means lower error than this reference; negative means higher error. Frozen reference metrics are test-only, not rolling operational acceptance. This snapshot does not prove a global minimum error.
         </div>
-      </section>
-      <div className="query-analytics-summary">
+      </section>}
+      {!formulaOnly && <div className="query-analytics-summary">
         <div><i className="query-dot query-dot-ready" /><strong>{ready}</strong><span>With data</span></div>
         <div><i className="query-dot query-dot-empty" /><strong>{withNoData}</strong><span>Waiting for data</span></div>
         <div><i className="query-dot query-dot-muted" /><strong>{unavailable}</strong><span>Disabled / Needs attention</span></div>
@@ -662,7 +743,7 @@ function QueryAnalytics({
               ? "Latest data refreshes every 2 minutes; the full visible Formula V4 curve is reconciled when the Collector revision changes · Historical windows stay fixed"
               : "Latest data refreshes every 2 minutes; the full visible Formula V4 curve is reconciled when the Collector revision changes · Historical windows stay fixed"}
         </small>
-      </div>
+      </div>}
       {queryCards.length ? (
         <div className="query-analytics-grid">
           {queryCards.map(({ key, panel, series, queryIndex }) => {
@@ -746,6 +827,7 @@ function QueryAnalytics({
                   <div><span>COLLECTED POINTS</span><strong>{ordered.length.toLocaleString("en-US")}</strong></div>
                   <div><span>CHANGE IN WINDOW</span><strong className={delta === null ? "" : delta > 0 ? "query-positive" : delta < 0 ? "query-negative" : ""}>{delta === null ? "—" : (delta > 0 ? "+" : "") + metricLabel(delta, series.unit)}</strong></div>
                 </div>
+                {!formulaOnly && (
                 <div className="query-band-controls query-band-controls-card" role="group" aria-label={"Baseline source and visibility controls for " + series.label}>
                   <span className="query-band-controls-label">Source</span>
                   <button type="button" className={baselineSource === "formula_v3_candidate" ? "is-active" : ""} aria-pressed={baselineSource === "formula_v3_candidate"} disabled={!formulaCandidateAvailable}
@@ -790,6 +872,8 @@ function QueryAnalytics({
                   })}
                   <button type="button" className="query-band-reset" onClick={() => setBandVisibilityBySeries((state) => ({ ...state, [key]: DEFAULT_BANDS }))}>Reset</button>
                 </div>
+                )}
+                {!formulaOnly && (
                 <div className="query-threshold-controls" role="group" aria-label={"Dynamic Baseline threshold controls for " + series.label}>
                   <label className="query-threshold-field query-threshold-above">
                     <span><i /> + ABOVE BASELINE</span>
@@ -813,17 +897,33 @@ function QueryAnalytics({
                   </label>
                   <small className="query-threshold-help">Enter a percentage; leave a field empty to hide its line. Limits follow the selected Baseline source at each timestamp.</small>
                 </div>
+                )}
+                {!formulaOnly && (
                 <div className="query-chart-plot">
                   <Chart key={key + ":" + chartRangeKey} series={[displaySeries]} bands={bandVisibilityBySeries[key] || DEFAULT_BANDS} thresholds={thresholdValues} />
                 </div>
+                )}
                 <section aria-label={"Formula V4 analysis for " + series.label} style={{ borderTop: "1px solid var(--line)", paddingTop: 12, marginTop: 12, display: "grid", gap: 8 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <strong style={{ fontSize: 11, letterSpacing: ".06em" }}>EXPERIMENTAL MODEL · FORMULA V4</strong>
-                    <span className={"query-status " + (baselineSource === "formula_v3_frozen_reference" ? "query-status-waiting" : series.formula_v3_status === "shadow_ready" ? "query-status-ready" : "query-status-waiting")}>
-                      {baselineSource === "formula_v3_frozen_reference"
-                        ? "FROZEN TEST · NOT OPERATIONAL"
-                        : series.formula_v3_status === "shadow_processing"
+                    <strong style={{ fontSize: 11, letterSpacing: ".06em" }}>{formulaOnly ? "LIVE BASELINE VIEW · FORMULA V4 SHADOW" : "EXPERIMENTAL MODEL · FORMULA V4"}</strong>
+                    <span className={"query-status " + (
+                      formulaOnly
+                        ? series.formula_v3_status === "shadow_ready" ? "query-status-ready" : "query-status-waiting"
+                        : baselineSource === "formula_v3_frozen_reference" ? "query-status-waiting"
+                          : series.formula_v3_status === "shadow_ready" ? "query-status-ready" : "query-status-waiting"
+                    )}>
+                      {formulaOnly
+                        ? series.formula_v3_status === "shadow_processing" ? "LIVE · MODEL CALCULATING"
+                          : series.formula_v3_status === "shadow_error" ? "LIVE · CALCULATION FAILED"
+                          : series.formula_v3_status === "shadow_ready" ? "LIVE · FULLY READY"
+                            : series.formula_v3_status === "shadow_partial_ready" ? "LIVE · PARTIAL READY"
+                              : "LIVE · WARMUP"
+                        : baselineSource === "formula_v3_frozen_reference"
+                          ? "FROZEN TEST · NOT OPERATIONAL"
+                          : series.formula_v3_status === "shadow_processing"
                           ? "LIVE · MODEL CALCULATING"
+                          : series.formula_v3_status === "shadow_error"
+                            ? "LIVE · CALCULATION FAILED"
                         : series.formula_v3_source === "collector_v4_sqlite_recomputed" || series.formula_v3_source === "collector_v4_sqlite" || series.formula_v3_source === "saved_artifact_warm_started" || series.formula_v3_source === "saved_artifact_live_continuation"
                         ? series.formula_v3_status === "shadow_ready"
                           ? historical ? "HISTORICAL · FULLY READY" : (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "LIVE FULLY READY · SAVED BUILD AVAILABLE" : "LIVE FULLY READY"
@@ -839,7 +939,7 @@ function QueryAnalytics({
                               : "PREVIEW NOT AVAILABLE"}
                     </span>
                   </div>
-                  <FormulaV3AnalysisChart series={series} mode={baselineSource === "formula_v3_frozen_reference" ? "frozen" : "live"} />
+                  <FormulaV3AnalysisChart series={series} mode={!formulaOnly && baselineSource === "formula_v3_frozen_reference" ? "frozen" : "live"} />
                   {series.formula_v3_historical_run_id && series.formula_v3_historical_compatibility && (
                     <small className="query-threshold-help">
                       STUDIO CANDIDATE · {series.formula_v3_historical_compatibility.compatible
@@ -851,14 +951,15 @@ function QueryAnalytics({
                   )}
                   <small style={{ color: "var(--muted)", fontSize: 9 }}>Read-only comparison · Live Formula V4 uses the validated Core Baseline or its own causal six-week reference. Studio CSV remains a separate candidate unless its source and configuration signatures match exactly.</small>
                 </section>
-                {hasThresholdInput && !hasBaselineMedian && (
+                {!formulaOnly && hasThresholdInput && !hasBaselineMedian && (
                   <p className="query-threshold-notice">Threshold values are saved for this query, but no active READY Baseline median points are available to draw the lines.</p>
                 )}
-                {displaySeries.baseline_points?.length && !hasInnerQuantiles && baselineSource === "core_active" && (
+                {!formulaOnly && displaySeries.baseline_points?.length && !hasInnerQuantiles && baselineSource === "core_active" && (
                   <p className="query-baseline-notice">
                     P25–P75 values are not stored in this Core active Baseline version.
                   </p>
                 )}
+                {!formulaOnly && (
                 <div className="query-baseline-legend">
                   <span><i className="query-legend-live" /> OBSERVED TELEMETRY</span>
                   <span><i className="query-legend-baseline" /> {baselineSource === "formula_v3_candidate" ? "FORMULA V4 EXPECTED" : "CORE BASELINE MEDIAN"}</span>
@@ -876,6 +977,7 @@ function QueryAnalytics({
                         ? "CORE BASELINE · NOT ACTIVATED"
                         : "CORE BASELINE · " + String(series.baseline_status || "UNKNOWN").replace(/_/g, " ").toUpperCase()}</small>
                 </div>
+                )}
                 <div className="query-chart-foot">
                   <span>{series.source === "collector_v4_hot_cold_sqlite" ? "SOURCE · COLLECTOR V4 HOT/COLD SQLITE" : series.source === "collector_bus" ? "SOURCE · COLLECTOR BUS" : series.series_id ? `SERIES · ${series.series_id}` : series.itemid ? `ITEM · ${series.itemid}` : "UNMAPPED SOURCE QUERY"}</span>
                   <span>{latest ? `${historical ? "WINDOW END" : "LATEST"} · ${timeLabel(latest.timestamp_ms)} IRAN` : series.reason || statusText(series)}</span>
@@ -1016,10 +1118,14 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       // The first source snapshot is published immediately. Baseline and
       // Formula V4 enrichments remain separate requests and cannot delay the
       // Observed chart from appearing.
-      const sourceSnapshot = { ...result, panels: (result.panels || []) as DcnPanel[] } as DcnPayload;
+      const snapshotAt = Date.now();
+      const rawSourceSnapshot = { ...result, panels: (result.panels || []) as DcnPanel[] } as DcnPayload;
+      const sourceSnapshot = isShadRubika
+        ? applyShadRubikaFreshness(rawSourceSnapshot, snapshotAt)
+        : rawSourceSnapshot;
       dataRef.current = sourceSnapshot;
       setData(sourceSnapshot);
-      setLastUpdatedAt(Date.now());
+      setLastUpdatedAt(snapshotAt);
       setError("");
 
       const seriesTimestamps: Record<string, number[]> = {};
@@ -1048,7 +1154,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
         }
         const formulaEntries = Object.entries(formulaRequestTimestamps);
         const [baselineResult, shadowItems] = await Promise.all([
-          fetchBaselineCurves(seriesTimestamps).catch(() => null),
+          isShadRubika ? Promise.resolve(null) : fetchBaselineCurves(seriesTimestamps).catch(() => null),
           (async () => {
             const combined: Record<string, any> = {};
             for (let start = 0; start < formulaEntries.length; start += 250) {
@@ -1125,7 +1231,10 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
           };
         }),
       }));
-      const enrichedSnapshot = { ...sourceSnapshot, panels: panelsWithBaselines };
+      const rawEnrichedSnapshot = { ...sourceSnapshot, panels: panelsWithBaselines };
+      const enrichedSnapshot = isShadRubika
+        ? applyShadRubikaFreshness(rawEnrichedSnapshot, Date.now())
+        : rawEnrichedSnapshot;
       dataRef.current = enrichedSnapshot;
       setData(enrichedSnapshot);
       setLastUpdatedAt(Date.now());
@@ -1183,12 +1292,65 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       }
 
       const latestData = dataRef.current || initial;
-      const tailSeriesById = new Map<string, DcnSeries>();
-      for (const panel of (tailResult.panels || []) as DcnPanel[]) {
-        for (const series of panel.series || []) {
-          const seriesId = String(series.series_id || "").trim();
-          if (seriesId && !tailSeriesById.has(seriesId)) tailSeriesById.set(seriesId, series);
+      const collectSeriesById = (payload: DcnPayload) => {
+        const result = new Map<string, DcnSeries>();
+        for (const panel of (payload.panels || []) as DcnPanel[]) {
+          for (const series of panel.series || []) {
+            const seriesId = String(series.series_id || "").trim();
+            if (seriesId && !result.has(seriesId)) result.set(seriesId, series);
+          }
         }
+        return result;
+      };
+      let tailSeriesById = collectSeriesById(tailResult);
+      let fullVisibleRefresh = false;
+
+      // If the database Revision changed by more than the new tail rows explain,
+      // an older row may have been corrected/deleted outside the 15-minute
+      // overlap. Re-read the visible source window before merging so deleted
+      // observations cannot remain in the browser's old state.
+      for (const [seriesId, incoming] of tailSeriesById.entries()) {
+        if (!SHAD_RUBIKA_FORMULA_SERIES_IDS.has(seriesId)) continue;
+        const currentSeries = latestData.panels
+          .flatMap((panel) => panel.series || [])
+          .find((series) => series.series_id === seriesId);
+        if (!currentSeries) continue;
+        const oldRevision = sourceRevisionSignature(currentSeries.source_audit);
+        const newRevision = sourceRevisionSignature(incoming.source_audit);
+        if (oldRevision === newRevision) continue;
+        if (!oldRevision || !newRevision) {
+          fullVisibleRefresh = true;
+          break;
+        }
+        const existingByTimestamp = new Map(
+          (currentSeries.points || []).map((point) => [point.timestamp_ms, point]),
+        );
+        const changedCount = (incoming.points || []).filter((point) => {
+          const timestamp = Number(point.timestamp_ms);
+          if (!Number.isSafeInteger(timestamp) || timestamp <= 0) return false;
+          const previous = existingByTimestamp.get(timestamp);
+          return !previous || Number(previous.value) !== Number(point.value);
+        }).length;
+        const revisionDelta = sourceRevisionDelta(currentSeries.source_audit, incoming.source_audit);
+        if (revisionDelta === null || revisionDelta !== changedCount) {
+          fullVisibleRefresh = true;
+          break;
+        }
+      }
+
+      if (fullVisibleRefresh) {
+        const fullResult = await fetchSourceDashboard(
+          "shad-rubika",
+          Number(limit),
+          rangeFromMs,
+          nowMs,
+        );
+        if (fullResult.status !== "ok") {
+          throw new Error(
+            fullResult.error || "Historical source revision changed, but the full visible source refresh failed."
+          );
+        }
+        tailSeriesById = collectSeriesById(fullResult);
       }
 
       const formulaUpdates: Record<string, number[]> = {};
@@ -1198,6 +1360,10 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
           .flatMap((panel) => panel.series || [])
           .find((series) => series.series_id === seriesId);
         if (!currentSeries) continue;
+        const previousLatestTimestamp = (currentSeries.points || []).reduce(
+          (maximum, point) => Math.max(maximum, Number(point.timestamp_ms) || 0),
+          0,
+        );
         const existingByTimestamp = new Map(
           (currentSeries.points || []).map((point) => [point.timestamp_ms, point]),
         );
@@ -1212,15 +1378,50 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
         const oldRevision = sourceRevisionSignature(currentSeries.source_audit);
         const newRevision = sourceRevisionSignature(incoming.source_audit);
         const sourceRevisionChanged = Boolean(oldRevision && newRevision && oldRevision !== newRevision);
-        if (changedTimestamps.length || sourceRevisionChanged) {
-          // A source revision can contain a correction to an older slot, not
-          // only a new tail point. Re-evaluate the entire visible window so a
-          // historical curve never mixes points from two model/source states.
-          const visiblePoints = mergeTimestampRows(currentSeries.points || [], incoming.points || [])
-            .filter((point) => point.timestamp_ms >= rangeFromMs && point.timestamp_ms <= nowMs);
-          formulaUpdates[seriesId] = visiblePoints
-            .map((point) => Number(point.timestamp_ms))
-            .filter((timestamp) => Number.isSafeInteger(timestamp) && timestamp > 0);
+        if (changedTimestamps.length || sourceRevisionChanged || fullVisibleRefresh) {
+          const revisionDelta = sourceRevisionDelta(currentSeries.source_audit, incoming.source_audit);
+          const revisionIsAppendOnly = sourceRevisionChanged
+            && changedTimestamps.length > 0
+            && revisionDelta === changedTimestamps.length;
+          // A revision increase that cannot be fully explained by new tail
+          // observations may include an old-row correction/deletion. In that
+          // case re-evaluate the visible window rather than risk stale output.
+          const isHistoricalOrSameSlotChange = changedTimestamps.some((timestamp) =>
+            SHAD_RUBIKA_FORMULA_SERIES_IDS.has(seriesId)
+              ? shadRubikaSlot(timestamp) <= shadRubikaSlot(previousLatestTimestamp)
+              : timestamp <= previousLatestTimestamp
+          );
+          if (
+            fullVisibleRefresh
+            || isHistoricalOrSameSlotChange
+            || (sourceRevisionChanged && !revisionIsAppendOnly)
+          ) {
+            const existingForMerge = fullVisibleRefresh
+              ? (currentSeries.points || []).filter(
+                  (point) => point.timestamp_ms < rangeFromMs || point.timestamp_ms > nowMs
+                )
+              : currentSeries.points || [];
+            const visiblePoints = mergeSeriesTimestampRows(
+              seriesId, existingForMerge, incoming.points || []
+            ).filter((point) => point.timestamp_ms >= rangeFromMs && point.timestamp_ms <= nowMs);
+            formulaUpdates[seriesId] = visiblePoints
+              .map((point) => Number(point.timestamp_ms))
+              .filter((timestamp) => Number.isSafeInteger(timestamp) && timestamp > 0);
+          } else if (changedTimestamps.length) {
+            // Pure forward append: only new timestamps are sent to the
+            // incremental evaluator. Historical corrections still replay the
+            // complete visible window above.
+            formulaUpdates[seriesId] = changedTimestamps;
+          } else {
+            // Revision changed without a visible append: the mutation may be
+            // outside the 15-minute tail, so verify the whole visible window.
+            const visiblePoints = mergeSeriesTimestampRows(
+              seriesId, currentSeries.points || [], incoming.points || []
+            ).filter((point) => point.timestamp_ms >= rangeFromMs && point.timestamp_ms <= nowMs);
+            formulaUpdates[seriesId] = visiblePoints
+              .map((point) => Number(point.timestamp_ms))
+              .filter((timestamp) => Number.isSafeInteger(timestamp) && timestamp > 0);
+          }
         }
       }
 
@@ -1241,35 +1442,44 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
               "table_missing",
             ].includes(String(incoming.status || ""));
             const changedFormulaTail = Boolean(formulaUpdates[seriesId]?.length);
-            const previousLatestTimestamp = (series.points || []).reduce(
+            const existingPointsForMerge = fullVisibleRefresh
+              ? (series.points || []).filter(
+                  (point) => point.timestamp_ms < rangeFromMs || point.timestamp_ms > nowMs
+                )
+              : series.points || [];
+            const mergedPoints = mergeSeriesTimestampRows(seriesId, existingPointsForMerge, incomingPoints)
+              .filter((point) => point.timestamp_ms >= rangeFromMs && point.timestamp_ms <= nowMs);
+            const latestVisibleTimestamp = mergedPoints.reduce(
               (maximum, point) => Math.max(maximum, Number(point.timestamp_ms) || 0),
               0,
             );
-            const latestVisibleTimestamp = incomingPoints.reduce(
-              (maximum, point) => Math.max(maximum, Number(point.timestamp_ms) || 0),
-              previousLatestTimestamp,
-            );
-            const feedIsStale = !incomingPoints.length
-              && latestVisibleTimestamp > 0
-              && nowMs - latestVisibleTimestamp > 7 * 60_000;
+            const feedIsStale = latestVisibleTimestamp <= 0
+              || nowMs - latestVisibleTimestamp > SHAD_RUBIKA_STALE_AFTER_MS;
+            const feedIsFresh = latestVisibleTimestamp > 0 && !feedIsStale;
             return {
               ...series,
-              points: mergeTimestampRows(series.points || [], incomingPoints)
-                .filter((point) => point.timestamp_ms >= rangeFromMs && point.timestamp_ms <= nowMs),
+              points: mergedPoints,
+              formula_v3_points: fullVisibleRefresh && Boolean(formulaUpdates[seriesId])
+                ? (series.formula_v3_points || []).filter(
+                    (point) => point.timestamp_ms < rangeFromMs || point.timestamp_ms > nowMs
+                  )
+                : series.formula_v3_points || [],
               status: sourceFailed
                 ? incoming.status
-                : incomingPoints.length
+                : feedIsFresh
                   ? "ready"
                   : feedIsStale
                     ? "stale"
-                  : series.status,
+                    : series.status,
               reason: sourceFailed
                 ? incoming.reason || "Collector source tail could not be read."
-                : incomingPoints.length
-                  ? null
-                  : feedIsStale
-                    ? "No new Collector V4 observation has arrived within the expected seven-minute freshness window."
-                  : series.reason,
+                : feedIsStale
+                  ? latestVisibleTimestamp > 0
+                    ? `Latest Collector V4 observation is older than the expected ${Math.round(SHAD_RUBIKA_STALE_AFTER_MS / 60_000)}-minute freshness window.`
+                    : "No valid Collector V4 observations are available in the visible time window."
+                  : feedIsFresh
+                    ? null
+                    : series.reason,
               source: incoming.source || series.source,
               source_audit: incoming.source_audit || series.source_audit,
               semantic: incoming.semantic || series.semantic,
@@ -1286,11 +1496,21 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       if (Object.keys(formulaUpdates).length) {
         queueFormulaTimestamps(pendingFormulaTimestamps, formulaUpdates);
       }
-      dataRef.current = updatedPayload;
-      setData(updatedPayload);
+      const freshnessPayload = applyShadRubikaFreshness(updatedPayload, nowMs);
+      dataRef.current = freshnessPayload;
+      setData(freshnessPayload);
       setLastUpdatedAt(nowMs);
       setError("");
     } catch (reason) {
+      // A failed tail read must not leave an old "ready" state on the operator
+      // view. Preserve observations but recompute their age so the page can
+      // visibly transition to STALE while the source is unavailable.
+      const current = dataRef.current;
+      if (current) {
+        const freshnessUpdated = applyShadRubikaFreshness(current, Date.now());
+        dataRef.current = freshnessUpdated;
+        setData(freshnessUpdated);
+      }
       setError(errorMessage(reason));
     } finally {
       liveTailRefreshInFlight.current = false;
@@ -1322,7 +1542,44 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
         if (!componentMounted.current || requestVersion !== requestSequence.current) return;
 
         if (String(status.calculation_status || "") === "shadow_processing") return;
-        if (String(status.calculation_status || "") === "completed") {
+        if (String(status.calculation_status || "") === "failed") {
+          const failureReason = String(
+            status.error || "Formula V4 background calculation failed. Check the dashboard server log."
+          );
+          // A failed job is terminal for this exact timestamp batch. Remove
+          // those timestamps from the queue and show the failure instead of
+          // silently resubmitting the same failing calculation every 15s.
+          for (const [seriesId, timestamps] of Object.entries(activeTimestamps)) {
+            const pending = pendingFormulaTimestamps.current[seriesId];
+            if (pending) {
+              for (const timestamp of timestamps) pending.delete(timestamp);
+              if (!pending.size) delete pendingFormulaTimestamps.current[seriesId];
+            }
+          }
+          const current = dataRef.current;
+          if (current) {
+            const failedSeries = new Set(seriesIds);
+            const updated: DcnPayload = {
+              ...current,
+              panels: current.panels.map((panel) => ({
+                ...panel,
+                series: (panel.series || []).map((series) =>
+                  failedSeries.has(String(series.series_id || ""))
+                    ? {
+                        ...series,
+                        formula_v3_status: "shadow_error",
+                        formula_v3_reason: failureReason,
+                      }
+                    : series
+                ),
+              })),
+            };
+            dataRef.current = updated;
+            setData(updated);
+          }
+          activeFormulaCalculationId.current = null;
+          activeFormulaTimestamps.current = {};
+        } else if (String(status.calculation_status || "") === "completed") {
           const items = status.items || {};
           clearCompletedFormulaTimestamps(
             pendingFormulaTimestamps,
@@ -1336,25 +1593,23 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
               panels: current.panels.map((panel) => ({
                 ...panel,
                 series: (panel.series || []).map((series) => {
-                  const formulaV4 = series.series_id ? items[series.series_id] : null;
+                  const seriesId = String(series.series_id || "").trim();
+                  const formulaV4 = seriesId ? items[seriesId] : null;
                   if (!formulaV4) return series;
                   return {
                     ...series,
-                    formula_v3_points: mergeTimestampRows(
-                      series.formula_v3_points || [],
-                      formulaV4.points || [],
+                    formula_v3_points: mergeSeriesTimestampRows(
+                      seriesId, series.formula_v3_points || [], formulaV4.points || [],
                     ),
-                    formula_v3_historical_points: mergeTimestampRows(
-                      series.formula_v3_historical_points || [],
-                      formulaV4.historical_artifact_points || [],
+                    formula_v3_historical_points: mergeSeriesTimestampRows(
+                      seriesId, series.formula_v3_historical_points || [], formulaV4.historical_artifact_points || [],
                     ),
                     formula_v3_historical_source: formulaV4.historical_artifact_source ?? series.formula_v3_historical_source ?? null,
                     formula_v3_historical_run_id: formulaV4.historical_artifact_id ?? series.formula_v3_historical_run_id ?? null,
                     formula_v3_historical_build_metrics: formulaV4.historical_build_metrics ?? series.formula_v3_historical_build_metrics ?? null,
                       formula_v3_historical_compatibility: formulaV4.historical_artifact_compatibility ?? series.formula_v3_historical_compatibility ?? null,
-                    formula_v3_frozen_points: mergeTimestampRows(
-                      series.formula_v3_frozen_points || [],
-                      formulaV4.frozen_reference_points || [],
+                    formula_v3_frozen_points: mergeSeriesTimestampRows(
+                      seriesId, series.formula_v3_frozen_points || [], formulaV4.frozen_reference_points || [],
                     ),
                     formula_v3_frozen_meta: formulaV4.frozen_reference_meta ?? series.formula_v3_frozen_meta ?? null,
                     formula_v3_status: formulaV4.status || "shadow_unavailable",
@@ -1414,17 +1669,18 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
                 panels: current.panels.map((panel) => ({
                   ...panel,
                   series: (panel.series || []).map((series) => {
-                    const formulaV4 = series.series_id ? combined[series.series_id] : null;
+                    const seriesId = String(series.series_id || "").trim();
+                    const formulaV4 = seriesId ? combined[seriesId] : null;
                     if (!formulaV4) return series;
                     return {
                       ...series,
-                      formula_v3_points: mergeTimestampRows(series.formula_v3_points || [], formulaV4.points || []),
-                      formula_v3_historical_points: mergeTimestampRows(series.formula_v3_historical_points || [], formulaV4.historical_artifact_points || []),
+                      formula_v3_points: mergeSeriesTimestampRows(seriesId, series.formula_v3_points || [], formulaV4.points || []),
+                      formula_v3_historical_points: mergeSeriesTimestampRows(seriesId, series.formula_v3_historical_points || [], formulaV4.historical_artifact_points || []),
                       formula_v3_historical_source: formulaV4.historical_artifact_source ?? series.formula_v3_historical_source ?? null,
                       formula_v3_historical_run_id: formulaV4.historical_artifact_id ?? series.formula_v3_historical_run_id ?? null,
                       formula_v3_historical_build_metrics: formulaV4.historical_build_metrics ?? series.formula_v3_historical_build_metrics ?? null,
                     formula_v3_historical_compatibility: formulaV4.historical_artifact_compatibility ?? series.formula_v3_historical_compatibility ?? null,
-                      formula_v3_frozen_points: mergeTimestampRows(series.formula_v3_frozen_points || [], formulaV4.frozen_reference_points || []),
+                      formula_v3_frozen_points: mergeSeriesTimestampRows(seriesId, series.formula_v3_frozen_points || [], formulaV4.frozen_reference_points || []),
                       formula_v3_frozen_meta: formulaV4.frozen_reference_meta ?? series.formula_v3_frozen_meta ?? null,
                       formula_v3_status: formulaV4.status || "shadow_unavailable",
                       formula_v3_source: formulaV4.source ?? series.formula_v3_source ?? null,
@@ -1579,12 +1835,12 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
           <p className="dcn-source-note" role="status">90-day navigator unavailable · {historyOverviewError}</p>
         )}
       </div>
-      {data && data.panels.length > 0 ? (
+      {dashboardType !== "shad-rubika" && data && data.panels.length > 0 ? (
         <div className="dcn-panel-grid">
           {filteredPanels.map((panel) => <PanelCard key={panel.panel_id} panel={panel} search={search} />)}
           {filteredPanels.length === 0 && <div className="dcn-empty-chart">No panels or signals match this filter.</div>}
         </div>
-      ) : loading ? (
+      ) : dashboardType === "shad-rubika" ? null : loading ? (
         <div className="dcn-empty-chart" role="status">Loading source dashboard panels and stored telemetry…</div>
       ) : error ? (
         <div className="dcn-empty-chart" role="alert">The source dashboard could not be loaded. Check the API and source dashboard assets, then refresh.</div>
@@ -1597,6 +1853,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
         historical={dashboardType === "shad-rubika" && rangeEndMs !== null}
         chartRangeKey={dashboardType === "shad-rubika" ? rangeHours + ":" + (rangeEndMs ?? "latest") : "live"}
         refreshIntervalSeconds={dashboardType === "shad-rubika" ? SHAD_RUBIKA_LIVE_REFRESH_MS / 1000 : 30}
+        formulaOnly={dashboardType === "shad-rubika"}
       />
     </div>
   );

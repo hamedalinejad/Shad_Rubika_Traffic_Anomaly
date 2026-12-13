@@ -212,6 +212,7 @@ def _emit(
             "stopped": "stopped",
             "cancelled": "cancelled",
             "failed": "failed",
+            "waiting_for_initial_backfill": "waiting_for_initial_backfill",
         }
         manifest["status"] = terminal_statuses.get(stage, "running")
         manifest["stage"] = stage
@@ -404,8 +405,10 @@ def _run_formula_v4_profile_replay(
     }
 
 
-def _prepare_formula_v4_live_checkpoints() -> dict[str, Any]:
-    """Warm and verify the real Formula V4 Live cache and Checkpoint for both graphs."""
+def _prepare_formula_v4_live_checkpoints(
+    candidate_artifacts: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Warm and verify Formula V4 Live, reusing verified just-built artifacts when possible."""
     import sys as _sys
 
     dashboard_path = str(ROOT / "web-dashboard")
@@ -474,7 +477,12 @@ def _prepare_formula_v4_live_checkpoints() -> dict[str, Any]:
         )
         source_audits[series_id] = audit
 
-    live_items = live_engine.build_live_formula_v3_shadow(requested, ROOT)
+    if candidate_artifacts:
+        live_items = live_engine.build_live_formula_v3_shadow(
+            requested, ROOT, candidate_artifacts=candidate_artifacts
+        )
+    else:
+        live_items = live_engine.build_live_formula_v3_shadow(requested, ROOT)
     cache_path = ROOT / "data" / "baseline" / "formula_v3_live_cache.sqlite"
     if not cache_path.is_file():
         raise RuntimeError("Formula V4 Live evaluator returned without creating its derived cache.")
@@ -1659,7 +1667,12 @@ def run_worker(args: argparse.Namespace) -> int:
                 )
 
             if collector_v4_mode:
-                from collector_v4.baseline_source import create_graph_snapshot
+                from collector_v4.baseline_source import (
+                    create_graph_snapshot,
+                    read_initial_backfill_health,
+                    _initial_backfill_not_ready_message,
+                    load_v4_registry,
+                )
 
                 baseline_cfg = _read_json(ROOT / "config" / "baseline.json") or {}
                 formula_cfg = ((baseline_cfg.get("algorithm") or {}).get("formula_v3") or {})
@@ -1676,6 +1689,51 @@ def run_worker(args: argparse.Namespace) -> int:
                     raise ValueError(
                         "Formula V4 minimum_source_coverage_ratio must be between 0 and 1."
                     )
+                snapshot_upper_ms = int(time.time() * 1000)
+                snapshot_lower_ms = snapshot_upper_ms - history_context_days * 86_400_000
+
+                # Readiness is evaluated against the exact rolling model window,
+                # not every chunk from the original first-run window. Older gaps
+                # that have aged out must not permanently block a valid 100-day
+                # model, but the current 100-day window must still meet the
+                # unchanged 98% model-eligible coverage requirement.
+                v4_registry = load_v4_registry(ROOT)
+                readiness = {
+                    str(panel["series_id"]): read_initial_backfill_health(
+                        v4_registry[str(panel["series_id"])],
+                        project_root=ROOT,
+                        required_from_ms=snapshot_lower_ms,
+                        required_to_ms=snapshot_upper_ms,
+                        minimum_coverage_ratio=minimum_source_coverage,
+                    )
+                    for panel in expected
+                }
+                not_ready = [
+                    _initial_backfill_not_ready_message(series_id, health)
+                    for series_id, health in readiness.items()
+                    if not health.get("ready")
+                ]
+                manifest["collector_v4_initial_backfill_readiness"] = readiness
+                if not_ready:
+                    manifest["errors"] = [{
+                        "stage": "waiting_for_initial_backfill",
+                        "error_type": "InitialBackfillNotReady",
+                        "retryable": True,
+                        "message": " | ".join(not_ready),
+                    }]
+                    manifest["next_action"] = (
+                        "Keep Collector V4 running. Re-run Baseline Studio after both "
+                        "current model windows reach the configured source-coverage threshold."
+                    )
+                    manifest["current_stage"] = "waiting_for_initial_backfill"
+                    manifest["finished_at_utc"] = _utc_now()
+                    _emit(
+                        manifest_path=manifest_path,
+                        progress_path=progress_path,
+                        manifest=manifest,
+                        stage="waiting_for_initial_backfill",
+                    )
+                    return 0
                 max_source_lag_ms = max(
                     30 * 60_000,
                     int(
@@ -1684,8 +1742,6 @@ def run_worker(args: argparse.Namespace) -> int:
                         )
                     ) * 1000,
                 )
-                snapshot_upper_ms = int(time.time() * 1000)
-                snapshot_lower_ms = snapshot_upper_ms - history_context_days * 86_400_000
                 snapshot_summaries: dict[str, dict[str, Any]] = {}
                 for panel in expected:
                     if stop_file.is_file():
@@ -1726,27 +1782,14 @@ def run_worker(args: argparse.Namespace) -> int:
                             f"{series_id}: Collector V4 snapshot has no valid first/last source timestamp."
                         )
 
-                    initial_status = str(
-                        collection_health.get("initial_collection_status") or ""
-                    ).casefold()
-                    if (
-                        collection_health.get("metadata_available") is not True
-                        or initial_status not in {"success", "success_with_quality_warnings"}
-                    ):
+                    if collection_health.get("metadata_available") is not True:
                         raise RuntimeError(
-                            f"{series_id}: initial Collector history is not complete "
-                            f"(status={initial_status or 'unknown'}). Run Collector V4 recovery first."
+                            f"{series_id}: Collector V4 metadata is unavailable; snapshot cannot be trusted."
                         )
-                    if (
-                        collection_health.get("collection_ledger_available") is not True
-                        or collection_health.get("initial_chunk_ledger_complete") is not True
-                        or int(collection_health.get("unresolved_initial_chunk_count") or 0) > 0
-                    ):
+                    if collection_health.get("collection_ledger_available") is not True:
                         raise RuntimeError(
-                            f"{series_id}: Collector V4 chunk ledger is incomplete or unresolved "
-                            f"(initial={collection_health.get('initial_chunk_status_counts')}, "
-                            f"window={collection_health.get('chunk_status_counts')}). "
-                            "Finish Collector V4 recovery before building a Baseline."
+                            f"{series_id}: Collector V4 collection ledger is unavailable; "
+                            "snapshot cannot be trusted."
                         )
                     if coverage_ratio < minimum_source_coverage:
                         raise RuntimeError(
@@ -1923,7 +1966,21 @@ def run_worker(args: argparse.Namespace) -> int:
                     # Always warm and persist both visual curves; keep Replay
                     # approval as separate metadata and never silently apply a
                     # profile that failed its own guardrails.
-                    live_preparation = _prepare_formula_v4_live_checkpoints()
+                    candidate_artifacts: dict[str, dict[str, Any]] = {}
+                    for panel_result in manifest.get("panels") or []:
+                        if not isinstance(panel_result, dict) or str(panel_result.get("status") or "") != "COMPLETED":
+                            continue
+                        series_id = str(panel_result.get("series_id") or "").strip()
+                        artifact_file = str(panel_result.get("baseline_file") or "").strip()
+                        artifact_manifest = str(panel_result.get("baseline_artifact_manifest") or "").strip()
+                        if series_id and artifact_file and artifact_manifest:
+                            candidate_artifacts[series_id] = {
+                                "artifact_path": artifact_file,
+                                "manifest_path": artifact_manifest,
+                            }
+                    live_preparation = _prepare_formula_v4_live_checkpoints(
+                        candidate_artifacts or None
+                    )
                 except Exception as exc:
                     live_preparation = {
                         "status": "FAILED",

@@ -1,0 +1,5 @@
+Shad/Rubika Traffic Anomaly
+Package: HOTFIX4 REMEDIATED V4 (HOTFIX5 corrections)
+Formula V4 Algorithm Revision: 4.3.8
+Live Cache Model Revision: 28
+Frontend: source changed; run npm ci && npm run build before dashboard use.

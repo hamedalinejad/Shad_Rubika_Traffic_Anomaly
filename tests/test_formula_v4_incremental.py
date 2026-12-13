@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 import zlib
+from unittest.mock import patch
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +18,7 @@ sys.path.insert(0, str(ROOT / "web-dashboard"))
 
 from src.baseline_v3_model import build_formula_v3_walk_forward
 from src.formula_v4_incremental import append_formula_v4_points
+from dashboard_api import web_dashboard_live_formula_v3 as live_formula
 from dashboard_api.web_dashboard_live_formula_v3 import (
     _attach_active_core_baseline,
     _checkpoint_prefix_is_unchanged,
@@ -72,6 +74,172 @@ def _observations(days: int = 30) -> pd.DataFrame:
 
 
 class FormulaV4IncrementalTests(unittest.TestCase):
+    def test_multiple_point_append_matches_full_calibration_bands(self):
+        target = pd.Timestamp("2026-12-13 10:31:00", tz="Asia/Tehran")
+        last_timestamp = int(target.tz_convert("UTC").timestamp() * 1000)
+        count = 60 * DAY_MS // GRID_MS
+        timestamps = last_timestamp - np.arange(count - 1, -1, -1, dtype=np.int64) * GRID_MS
+        values = 1_000.0 + 7.0 * np.sin(np.arange(count) / 31.0)
+        frame = pd.DataFrame({
+            "series_id": "SHAD_RUBIKA_SESSIONS",
+            "baseline_slot_timestamp_ms": timestamps,
+            "value": values,
+            "active_baseline_log1p": np.log1p(1_000.0),
+            "active_baseline_sigma_log": 0.08,
+            "active_baseline_count": 150,
+            "active_baseline_ready": True,
+            "active_baseline_source": "validated_candidate_baseline",
+        })
+        tail_size = 18
+        first_tail_timestamp = int(timestamps[-tail_size])
+        calibration_start = first_tail_timestamp - 14 * DAY_MS - GRID_MS
+        prefix_model, _ = build_formula_v3_walk_forward(
+            frame.iloc[:-tail_size].copy(),
+            config=_config(),
+            calibration_output_start_ms=calibration_start,
+        )
+        full_model, _ = build_formula_v3_walk_forward(
+            frame,
+            config=_config(),
+            calibration_output_start_ms=calibration_start,
+        )
+        tail = frame.iloc[-tail_size:].copy()
+        incremental = append_formula_v4_points(
+            prefix_model,
+            tail,
+            config=_config(),
+            series_id="SHAD_RUBIKA_SESSIONS",
+        )
+        self.assertEqual(len(incremental), tail_size)
+        expected = full_model.tail(tail_size).reset_index(drop=True)
+        actual = incremental.reset_index(drop=True)
+        for column in (
+            "calibration_primary_count",
+            "calibration_secondary_count",
+            "calibration_sample_count",
+            "calibration_q025",
+            "calibration_q975",
+            "band_volatility_multiplier",
+            "lower_95",
+            "upper_95",
+            "s95",
+        ):
+            np.testing.assert_allclose(
+                pd.to_numeric(actual[column], errors="coerce").to_numpy(dtype=np.float64),
+                pd.to_numeric(expected[column], errors="coerce").to_numpy(dtype=np.float64),
+                rtol=1e-10,
+                atol=1e-9,
+                equal_nan=True,
+                err_msg=f"Incremental calibration mismatch in {column}",
+            )
+
+    def test_primary_weekday_bucket_does_not_overflow_int8(self):
+        # Sunday 10:31 Tehran used to collide with Tuesday 02:31 because
+        # weekday (int8) was multiplied by 48 before widening. The collision
+        # doubled the primary calibration pool and distorted empirical bands.
+        target = pd.Timestamp("2026-12-13 10:31:00", tz="Asia/Tehran")
+        last_timestamp = int(target.tz_convert("UTC").timestamp() * 1000)
+        self.assertEqual(last_timestamp % GRID_MS, 60_000)
+        count = 60 * DAY_MS // GRID_MS
+        timestamps = last_timestamp - np.arange(count - 1, -1, -1, dtype=np.int64) * GRID_MS
+        values = np.full(count, 1_000_000.0, dtype=np.float64)
+        frame = pd.DataFrame({
+            "series_id": "SHAD_RUBIKA_SESSIONS",
+            "baseline_slot_timestamp_ms": timestamps,
+            "value": values,
+            "active_baseline_log1p": np.log1p(1_000_000.0),
+            "active_baseline_sigma_log": 0.08,
+            "active_baseline_count": 150,
+            "active_baseline_ready": True,
+            "active_baseline_source": "validated_candidate_baseline",
+        })
+        model, _ = build_formula_v3_walk_forward(
+            frame,
+            config=_config(),
+            calibration_output_start_ms=int(timestamps[-1]),
+        )
+        last = model.iloc[-1]
+        local_times = pd.to_datetime(
+            model["timestamp_ms"], unit="ms", utc=True
+        ).dt.tz_convert("Asia/Tehran")
+        last_local = local_times.iloc[-1]
+        last_bucket = int(last_local.day_of_week) * 48 + int(
+            (last_local.hour * 60 + last_local.minute) // 30
+        )
+        prior_window = model.loc[
+            (model["timestamp_ms"] >= int(timestamps[-1]) - 56 * DAY_MS)
+            & (model["timestamp_ms"] < int(timestamps[-1]))
+        ].copy()
+        prior_local = local_times.loc[prior_window.index]
+        prior_buckets = (
+            prior_local.dt.day_of_week.to_numpy(dtype=np.int16) * 48
+            + (
+                (prior_local.dt.hour.to_numpy(dtype=np.int16) * 60
+                 + prior_local.dt.minute.to_numpy(dtype=np.int16)) // 30
+            )
+        )
+        eligible = (
+            prior_window["calibration_inlier"].fillna(False).to_numpy(dtype=bool)
+            & np.isfinite(pd.to_numeric(
+                prior_window["forecast_error"], errors="coerce"
+            ).to_numpy(dtype=np.float64))
+            & (prior_buckets == last_bucket)
+        )
+        expected_count = int(eligible.sum())
+        self.assertGreater(expected_count, 0)
+        self.assertEqual(int(last["calibration_primary_count"]), expected_count)
+
+    def test_large_append_is_processed_in_bounded_incremental_batches(self):
+        checkpoint = pd.DataFrame({
+            "timestamp_ms": [60_000],
+            "value_raw": [100.0],
+        })
+        appended = pd.DataFrame({
+            "baseline_slot_timestamp_ms": 180_000 + np.arange(245, dtype=np.int64) * GRID_MS,
+            "value": np.arange(245, dtype=np.float64) + 101.0,
+        })
+        batch_sizes = []
+
+        def fake_append(current, batch, *, config, series_id):
+            batch_sizes.append(len(batch))
+            return pd.DataFrame({
+                "timestamp_ms": batch["baseline_slot_timestamp_ms"].to_numpy(dtype=np.int64),
+                "value_raw": batch["value"].to_numpy(dtype=np.float64),
+            })
+
+        with patch.object(live_formula, "append_formula_v4_points", side_effect=fake_append):
+            result = live_formula._append_formula_v4_in_batches(
+                checkpoint, appended, config={}, series_id="SHAD_RUBIKA_SESSIONS", batch_size=120
+            )
+
+        self.assertEqual(batch_sizes, [120, 120, 5])
+        self.assertEqual(len(result), 245)
+        self.assertEqual(int(result["timestamp_ms"].iloc[-1]), int(appended["baseline_slot_timestamp_ms"].iloc[-1]))
+
+    def test_batched_large_append_matches_single_incremental_append(self):
+        complete = _observations(days=30)
+        split = len(complete) - 245
+        initial = complete.iloc[:split].reset_index(drop=True)
+        appended = complete.iloc[split:].reset_index(drop=True)
+        config = _config()
+        checkpoint, _ = build_formula_v3_walk_forward(initial, config=config)
+
+        single = append_formula_v4_points(
+            checkpoint, appended, config=config, series_id="SHAD_RUBIKA_SESSIONS"
+        )
+        batched = live_formula._append_formula_v4_in_batches(
+            checkpoint, appended, config=config, series_id="SHAD_RUBIKA_SESSIONS"
+        )
+
+        pd.testing.assert_frame_equal(
+            batched.reset_index(drop=True),
+            single.reset_index(drop=True),
+            check_dtype=False,
+            check_exact=False,
+            rtol=1e-8,
+            atol=1e-8,
+        )
+
     def test_append_only_result_matches_full_walk_forward(self):
         complete = _observations()
         split = len(complete) - 6

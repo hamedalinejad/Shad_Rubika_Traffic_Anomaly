@@ -51,7 +51,10 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 from process_utils import is_process_alive
 from dashboard_api.web_dashboard_live_formula_v3 import build_live_formula_v3_shadow
-from collector_v4.baseline_source import load_v4_registry, read_graph_revision_token
+from collector_v4.baseline_source import (
+    load_v4_registry, read_graph_revision_token, read_initial_backfill_health,
+    _initial_backfill_not_ready_message,
+)
 
 
 class BaselineStudioError(RuntimeError):
@@ -1358,7 +1361,7 @@ def _formula_candidate_compatibility(
             "Candidate is not backed by a Collector V4 immutable snapshot",
         ),
         (
-            str(core_baseline.get("status") or "") == "not_activated",
+            str(core_baseline.get("status") or "") in {"not_activated", "not_used"},
             "Live Formula uses a Core Baseline; Studio Candidate uses its own six-week reference",
         ),
         (
@@ -1558,6 +1561,10 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
     candidate_errors: dict[str, str] = {}
 
     for run_dir in _iter_runs(_reports_root()):
+        # Runs are newest-first. Once every requested Series has a valid
+        # candidate, older run manifests cannot improve the selection.
+        if len(candidates) >= len(normalized):
+            break
         try:
             run_manifest = _read_json(run_dir / "manifest.json")
         except BaselineStudioError:
@@ -1854,9 +1861,122 @@ def _shadow_response_with_calculation_id(
     return result
 
 
+_SHAD_RUBIKA_LIVE_SERIES = frozenset({
+    "SHAD_RUBIKA_TRAFFIC",
+    "SHAD_RUBIKA_SESSIONS",
+})
+
+
+def _shadow_initial_backfill_gate(series_ids: list[str]) -> dict[str, Any] | None:
+    """Do not launch a costly live model build until the paired source history is complete."""
+    requested_ids = {str(value).strip() for value in series_ids if str(value).strip()}
+    if not requested_ids or not requested_ids.issubset(_SHAD_RUBIKA_LIVE_SERIES):
+        return None
+
+    registry = load_v4_registry(PROJECT_ROOT)
+    blocked: dict[str, dict[str, Any]] = {}
+    baseline_config = _read_json(BASELINE_CONFIG_PATH)
+    formula_config = (
+        (baseline_config.get("algorithm") or {}).get("formula_v3") or {}
+    )
+    history_days = max(98, int(formula_config.get("history_context_days") or 100))
+    minimum_coverage = float(formula_config.get("minimum_source_coverage_ratio") or 0.98)
+    if not 0.0 < minimum_coverage <= 1.0:
+        raise BaselineStudioError("Formula V4 minimum_source_coverage_ratio is invalid.")
+    window_upper_ms = int(time.time() * 1000)
+    window_lower_ms = window_upper_ms - history_days * 86_400_000
+
+    for series_id in sorted(requested_ids):
+        graph = registry.get(series_id)
+        if graph is None:
+            blocked[series_id] = {
+                "ready": False,
+                "metadata_available": False,
+                "initial_collection_status": "series_unregistered",
+            }
+            continue
+        try:
+            health = read_initial_backfill_health(
+                graph,
+                project_root=PROJECT_ROOT,
+                required_from_ms=window_lower_ms,
+                required_to_ms=window_upper_ms,
+                minimum_coverage_ratio=minimum_coverage,
+            )
+        except Exception as exc:
+            health = {
+                "ready": False,
+                "metadata_available": False,
+                "initial_collection_status": "health_check_error",
+                "metadata_error": f"{type(exc).__name__}: {exc}",
+            }
+        if not health.get("ready"):
+            blocked[series_id] = health
+
+    if not blocked:
+        return None
+
+    items: dict[str, Any] = {}
+    for series_id in sorted(requested_ids):
+        health = blocked.get(series_id)
+        if health is None:
+            reason = (
+                "The paired Shad/Rubika current model windows are not yet sufficiently covered; "
+                "Formula V4 is waiting so both operational graphs use the same verified history."
+            )
+            diagnostics = {"calculation_state": "WAITING_FOR_PAIRED_INITIAL_BACKFILL"}
+        else:
+            reason = _initial_backfill_not_ready_message(series_id, health)
+            diagnostics = {
+                "calculation_state": "WAITING_FOR_INITIAL_BACKFILL",
+                "initial_backfill_status": health.get("initial_collection_status"),
+                "successful_chunks": health.get("successful_initial_chunks", 0),
+                "expected_chunks": health.get("expected_initial_chunks", 0),
+                "unresolved_chunks": health.get("unresolved_initial_chunk_count"),
+                "retry_backoff_chunks": health.get(
+                    "retry_backoff_initial_chunks",
+                    health.get("retry_exhausted_initial_chunks", 0),
+                ),
+                "current_window_coverage": health.get("required_window_coverage_ratio"),
+                "current_window_missing_slots": health.get("required_window_missing_slots"),
+                "minimum_window_coverage": health.get("required_window_minimum_coverage_ratio"),
+            }
+        items[series_id] = {
+            "status": "shadow_warmup",
+            "reason": reason,
+            "source": "collector_v4_initial_backfill_gate",
+            "points": [],
+            "formula_v3": {
+                "algorithm": "causal_weekly_reference_adaptive_level_hierarchical_error_calibration_v4",
+                "algorithm_version": 4,
+                "diagnostics": diagnostics,
+            },
+        }
+    return {
+        "ok": True,
+        "mode": "shadow_only",
+        "calculation_status": "waiting_for_initial_backfill",
+        "items": items,
+    }
+
+
 def _shadow_curves_background(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     """Start the expensive walk-forward build; subsequent reads use its ID."""
     group_key, identity, series_ids = _shadow_background_identity(payload)
+    waiting_response = _shadow_initial_backfill_gate(series_ids)
+    if waiting_response is not None:
+        # Do not keep presenting an obsolete in-memory job as RUNNING when the
+        # source-history contract is no longer satisfied. A running Python
+        # thread cannot be force-killed, but queued work is cancelled and no new
+        # 100-day calculation is submitted until the backfill is ready.
+        with _SHADOW_BACKGROUND_LOCK:
+            previous_state = _SHADOW_BACKGROUND_JOBS.pop(group_key, None)
+            if previous_state is not None:
+                previous_future = previous_state.get("future")
+                if previous_future is not None and not previous_future.done():
+                    previous_future.cancel()
+        return 200, waiting_response
+
     with _SHADOW_BACKGROUND_LOCK:
         state = _SHADOW_BACKGROUND_JOBS.get(group_key)
         if state is not None:

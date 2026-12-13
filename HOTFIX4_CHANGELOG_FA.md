@@ -81,3 +81,64 @@
 ```bat
 bin\Python\python.exe scripts\diagnose_v4_runtime.py --grafana
 ```
+
+
+---
+
+## Remediated V2 — اصلاحات محدود Collector، Incremental و نمای NOC
+
+### Collector و مالکیت داده
+- برای حلقه بلندمدت Collector V4 قفل Process-level اضافه شد تا دو حلقه مستقل هم‌زمان اجرا نشوند.
+- مالکیت دو سری `SHAD_RUBIKA_TRAFFIC` و `SHAD_RUBIKA_SESSIONS` به `collector_v4` واگذار شد؛ Legacy آن‌ها را دریافت نمی‌کند اما Registry آن‌ها فعال می‌ماند.
+- Status CLI تعداد سری‌های Legacy و V4-owned را جدا نشان می‌دهد.
+- بازه جاری پیش از Recovery ارسال می‌شود و ظرفیت درخواست Grafana برای Live رزرو می‌شود.
+- Retry Exhausted/Blocked در پیام آماده‌سازی Baseline به‌صورت صریح گزارش می‌شود و دستور Retry دستی ارائه می‌شود.
+- Initialize در مسیر Retry دستی نیز زیر Snapshot Lock انجام می‌شود.
+
+### Formula V4 و Checkpoint
+- Append بزرگ‌تر از ۱۲۰ نقطه دیگر به‌خاطر اندازه Append باعث Full Replay نمی‌شود؛ پردازش در Batchهای متوالی حداکثر ۱۲۰تایی انجام می‌شود.
+- Full Replay برای تغییر تاریخی، حذف/ورود دیرهنگام، تغییر تنظیمات یا Checkpoint نامعتبر حفظ شده است.
+- درخواست Formula در Frontend برای Append خالص به Timestampهای جدید محدود می‌شود؛ تغییر تاریخی یا Revision مبهم همچنان محدوده قابل مشاهده را مجدداً ارزیابی می‌کند.
+
+### داشبورد
+- صفحه Shad/Rubika از Poll سراسری وضعیت Collector جدا شد تا نمودار به‌دلیل Poll پانزده‌ثانیه‌ای بازسازی نشود.
+- نمایش تکراری PanelCard/Core برای این صفحه کنار گذاشته شد و دو سری یکتا در نمای Formula V4 نمایش داده می‌شوند.
+- ادغام داده‌های دو سری بر اساس Slot canonical دو دقیقه‌ای انجام می‌شود.
+- شکاف Slotهای مفقود در Observed، Expected، Base، S95 و ناحیه باند حفظ می‌شود.
+- خط Seasonal Base در واحد خام اضافه شد؛ مقدار Base از log1p با `expm1` تبدیل می‌شود.
+- Level در Crosshair به درصد نسبت به Seasonal Base نمایش داده می‌شود.
+- انتخاب Crosshair هنگام به‌روزرسانی داده حفظ می‌شود، تا وقتی نقطه انتخاب‌شده هنوز موجود باشد.
+
+### اعتبارسنجی
+- Collector و Ownership: ۵۱ تست موفق.
+- تست‌های منتخب Incremental/Checkpoint: چهار تست و ۵۴ Subtest موفق.
+- آزمون واقعی Append ۲۴۵نقطه‌ای: یک تست موفق؛ خروجی Batchهای ۱۲۰/۱۲۰/۵ با Append یک‌مرحله‌ای برابر شد.
+- Background API: دو تست موفق.
+- Registry check: دو Graph معتبر، بدون درخواست Grafana.
+- Python compile و Syntax parsing سه فایل TSX موفق.
+- Build کامل Vite/TypeScript به‌علت نبود وابستگی‌های Node در محیط بررسی انجام نشد.
+- Replay واقعی روی دیتابیس عملیاتی و تأیید پوشش ۹۵٪ انجام نشده است؛ نسخه هنوز تأیید عملیاتی نهایی نیست.
+
+---
+
+## تکمیل V3 — اصلاحات باقی‌مانده با حداقل تغییر
+
+- رفع Crash مسیر Baseline Source هنگام خرابی یا نوع نامعتبر `metadata.json`؛ Metadata خراب همچنان Baseline Readiness را مسدود می‌کند.
+- اولویت‌دهی به یک Live tail کوتاه در Backfill اولیه و محدودکردن هم‌زمانی درخواست‌های تاریخچه.
+- ردکردن تنظیم `max_concurrent_grafana_requests=1` برای جلوگیری از اشغال تنها ظرفیت درخواست توسط Recovery.
+- Fresh/Stale بر اساس آخرین Timestamp واقعی از اولین نمایش تا خطای دریافت.
+- حذف درخواست Core Baseline غیرضروری در صفحه Formula-only شاد/روبیکا.
+- حفظ Zoom/Pan دستی هنگام به‌روزرسانی داده‌های نمودار.
+- Retry محدود سه‌مرحله‌ای برای Visual Checkpoint Startup.
+- Exit Code غیرصفر در صورت شکست فرمان `--retry-exhausted`.
+- هیچ تغییری در فرمول Formula V4، داده‌های SQLite، Checkpointها یا پارامترهای مدل انجام نشده است.
+- جزئیات تست و محدودیت‌ها در `AUDIT_AND_REMEDIATION_REPORT_V3_FA.md` ثبت شده‌اند.
+
+- خلوت‌شدن نمای NOC شاد/روبیکا: حذف کارت‌های مدیریتی WAPE/Core Baseline از حالت Formula-only و عنوان روشن‌تر برای صفحه عملیاتی.
+
+### V3.1 — اصلاح TypeScript Build در Formula V4 Chart
+- رفع خطاهای TS2339 در محاسبه `chartYValues` برای Union type مربوط به `GapAwareLinePoint`.
+- افزودن Type Guard محدود `isFiniteGapAwarePoint` و استفاده از آن برای Base، Expected و Observed.
+- Gap markerهای فاقد `value` همچنان در سری نمودار حفظ می‌شوند تا شکست خط در Missing Slot از بین نرود؛ فقط از محاسبه محور Y کنار گذاشته می‌شوند.
+- هیچ تغییر در فرمول، داده، API، تنظیمات، وابستگی‌ها یا ساختار پروژه اعمال نشده است.
+- Type Guard در آزمون مستقل TypeScript strict موفق بود؛ Build کامل پروژه باید در محیط مقصد دوباره اجرا شود.

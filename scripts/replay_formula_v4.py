@@ -8,6 +8,7 @@ not modify config, raw telemetry, artifacts, or the live Shadow cache. Use
 from __future__ import annotations
 
 import argparse
+import gc
 import hashlib
 import json
 import math
@@ -519,11 +520,17 @@ def build_profile(
     window_hours: float,
     exclusion_hours: float,
     minimum_samples: int,
+    *,
+    calibration_output_start_ms: int | None = None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     cfg = profile_config(
         formula_config, series_id, window_hours, exclusion_hours, minimum_samples
     )
-    return build_formula_v3_walk_forward(prepared, config=cfg)
+    return build_formula_v3_walk_forward(
+        prepared,
+        config=cfg,
+        calibration_output_start_ms=calibration_output_start_ms,
+    )
 
 
 def synthetic_event(
@@ -589,9 +596,22 @@ def evaluate_anomaly_scenario(
         profile["level_exclusion_hours"],
         profile["minimum_level_samples"],
     )
+    scenario_calibration_start_ms = (
+        int(event_start)
+        - int(max(1.0, float(cfg.get("calibration_fallback_days", 14))) * DAY_MS)
+        - GRID_MS
+    )
     if baseline_model is None:
-        baseline_model, _ = build_formula_v3_walk_forward(prepared, config=cfg)
-    model, metadata = build_formula_v3_walk_forward(changed, config=cfg)
+        baseline_model, _ = build_formula_v3_walk_forward(
+            prepared,
+            config=cfg,
+            calibration_output_start_ms=scenario_calibration_start_ms,
+        )
+    model, metadata = build_formula_v3_walk_forward(
+        changed,
+        config=cfg,
+        calibration_output_start_ms=scenario_calibration_start_ms,
+    )
 
     baseline = baseline_model.set_index("timestamp_ms").reindex(model["timestamp_ms"])
     baseline_evidence = (
@@ -732,43 +752,61 @@ def evaluate_data_quality_scenarios(
 ) -> dict[str, Any]:
     values = prepared["value"].to_numpy(dtype=np.float64)
     timestamps = prepared["baseline_slot_timestamp_ms"].to_numpy(dtype=np.int64)
-
-    flatline = prepared.copy()
-    flatline.loc[flatline.index[-31:], "value"] = float(values[-31])
-    flat_model, _ = build_profile(
-        flatline, formula_config, series_id,
-        profile["level_window_hours"], profile["level_exclusion_hours"],
-        profile["minimum_level_samples"],
-    )
-    flatline_detected = bool(flat_model["data_quality_status"].eq("FLATLINE").any())
-
-    gap = prepared.copy()
-    # Five-hour source gap: the resumed point must not inherit the old
-    # six-hour Sessions Level sample count or stale READY status.
-    gap_start = max(1, len(gap) - 600)
-    gap_intervals = min(150, max(1, len(gap) - gap_start - 1))
+    gap_start = max(1, len(prepared) - 600)
+    gap_intervals = min(150, max(1, len(prepared) - gap_start - 1))
     if gap_intervals < 2:
         raise ValueError("Replay needs enough trailing data to inject a five-hour gap.")
     resume_index = gap_start + gap_intervals
     resume_timestamp = int(timestamps[resume_index])
     gap_duration_ms = resume_timestamp - int(timestamps[gap_start - 1])
     removed_gap_rows = max(0, gap_intervals - 1)
-    gap = gap.drop(gap.index[gap_start:resume_index]).reset_index(drop=True)
-    gap_model, _ = build_profile(
-        gap, formula_config, series_id,
-        profile["level_window_hours"], profile["level_exclusion_hours"],
+
+    flatline = prepared.copy()
+    flatline.loc[flatline.index[-31:], "value"] = float(values[-31])
+    profile_cfg = profile_config(
+        formula_config,
+        series_id,
+        profile["level_window_hours"],
+        profile["level_exclusion_hours"],
         profile["minimum_level_samples"],
+    )
+    fallback_days = max(
+        1.0, float(profile_cfg.get("calibration_fallback_days", 14))
+    )
+    flat_calibration_start = (
+        int(timestamps[-31]) - int(fallback_days * DAY_MS) - GRID_MS
+    )
+    gap_calibration_start = (
+        int(timestamps[gap_start]) - int(fallback_days * DAY_MS) - GRID_MS
+    )
+    if reference_model is None:
+        reference_model, _ = build_formula_v3_walk_forward(
+            prepared,
+            config=profile_cfg,
+            calibration_output_start_ms=min(
+                flat_calibration_start, gap_calibration_start
+            ),
+        )
+    flat_model, _ = build_formula_v3_walk_forward(
+        flatline,
+        config=profile_cfg,
+        calibration_output_start_ms=flat_calibration_start,
+    )
+    flatline_detected = bool(flat_model["data_quality_status"].eq("FLATLINE").any())
+
+    gap = prepared.copy()
+    # Five-hour source gap: the resumed point must not inherit the old
+    # six-hour Sessions Level sample count or stale READY status.
+    gap = gap.drop(gap.index[gap_start:resume_index]).reset_index(drop=True)
+    gap_model, _ = build_formula_v3_walk_forward(
+        gap,
+        config=profile_cfg,
+        calibration_output_start_ms=gap_calibration_start,
     )
     gap_detected = bool(gap_model["data_quality_status"].eq("DATA_GAP").any())
     gap_resume_rows = gap_model.loc[gap_model["timestamp_ms"].eq(resume_timestamp)]
     gap_resume_point = gap_resume_rows.iloc[0] if not gap_resume_rows.empty else None
 
-    if reference_model is None:
-        reference_model, _ = build_profile(
-            prepared, formula_config, series_id,
-            profile["level_window_hours"], profile["level_exclusion_hours"],
-            profile["minimum_level_samples"],
-        )
     reference_resume_rows = reference_model.loc[
         reference_model["timestamp_ms"].eq(resume_timestamp)
     ]
@@ -1318,12 +1356,31 @@ def main() -> None:
         candidates: list[dict[str, Any]] = []
         candidate_frames: dict[float, pd.DataFrame] = {}
 
+        # Selection begins 35 days before the latest sample. Quantile outputs
+        # are needed for the 28-day Selection + 7-day Holdout, plus the
+        # configured fallback-calibration lookback before Selection. The model
+        # still accumulates all 100 days of causal history; only unused older
+        # quantile materialization is deferred.
+        calibration_fallback_days = max(
+            1.0, float(formula_cfg.get("calibration_fallback_days", 14))
+        )
+        calibration_output_start_ms = (
+            selection_start_ms
+            - int(calibration_fallback_days * DAY_MS)
+            - GRID_MS
+        )
         for window_hours in series_candidate_windows:
             exclusion, minimum = candidate_level_profile(
                 window_hours, current_window, current_exclusion, current_minimum
             )
             model, metadata = build_profile(
-                prepared, formula_cfg, series_id, window_hours, exclusion, minimum
+                prepared,
+                formula_cfg,
+                series_id,
+                window_hours,
+                exclusion,
+                minimum,
+                calibration_output_start_ms=calibration_output_start_ms,
             )
             selection = model.loc[
                 (model["timestamp_ms"] >= selection_start_ms)
@@ -1455,13 +1512,24 @@ def main() -> None:
                         prepared, formula_cfg, series_id, p, scenario,
                         baseline_model=candidate_frames[candidate["window_hours"]],
                     )
+                    # Each walk-forward replay allocates sizeable temporary
+                    # NumPy/Pandas arrays. Collect between scenarios to avoid
+                    # cumulative memory pressure on long profile-selection runs.
+                    gc.collect()
                 stress_report[scenario] = scenario_results
+
+            selected_window_hours = float(chosen["window_hours"])
+            for window_hours in list(candidate_frames):
+                if float(window_hours) != selected_window_hours:
+                    del candidate_frames[window_hours]
+            gc.collect()
 
             for scenario in ("spike_up_30", "spike_down_30", "ramp_up_30", "ramp_down_30"):
                 stress_report[scenario] = evaluate_anomaly_scenario(
                     prepared, formula_cfg, series_id, chosen_profile, scenario,
-                    baseline_model=candidate_frames[float(chosen["window_hours"])],
+                    baseline_model=candidate_frames[selected_window_hours],
                 )
+                gc.collect()
             schedule = collector_series.get(series_id, {}).get("schedule") or {}
             expected_lag = float(schedule.get("expected_lag_seconds", 300))
             retry_tolerance = max(0.0, float(schedule.get("retry_lag_tolerance_seconds", 0)))
@@ -1472,8 +1540,9 @@ def main() -> None:
                 chosen_profile,
                 now_ms,
                 expected_lag + retry_tolerance,
-                reference_model=candidate_frames.get(float(chosen["window_hours"])),
+                reference_model=candidate_frames.get(selected_window_hours),
             )
+            gc.collect()
             replay_acceptance = evaluate_replay_guardrails(
                 stress_report, data_quality_report, float(chosen["window_hours"])
             )

@@ -64,7 +64,11 @@ def test_local_volatility_widens_empirical_bands_after_a_causal_warmup():
         "baseline_slot_timestamp_ms": timestamps,
         "value": values,
     })
-    model, _metadata = build_formula_v3_walk_forward(frame, config=_config())
+    model, _metadata = build_formula_v3_walk_forward(
+        frame,
+        config=_config(),
+        calibration_output_start_ms=int(timestamps[-1] - 14 * DAY_MS),
+    )
     ready = model["status"].eq("READY")
     covered = (
         (model["value_raw"] >= model["lower_95"])

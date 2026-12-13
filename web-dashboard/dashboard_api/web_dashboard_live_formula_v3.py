@@ -21,7 +21,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from collector_v4.baseline_source import load_v4_registry, read_graph_points, read_graph_revision_token
+from collector_v4.baseline_source import (
+    load_v4_registry,
+    read_graph_points,
+    read_graph_revision_token,
+    read_graph_storage_summary,
+)
 
 import numpy as np
 import pandas as pd
@@ -41,7 +46,7 @@ _FORMULA_ALGORITHM_REVISION = ALGORITHM_REVISION
 _FORMULA_ARTIFACT_SCHEMA_VERSION = 3
 _CHECKPOINT_SCHEMA_VERSION = 6
 _CHECKPOINT_RETENTION_MS = 100 * _DAY_MS
-_MAX_INCREMENTAL_APPEND_POINTS = 120
+_INCREMENTAL_APPEND_BATCH_SIZE = 120
 _CHECKPOINT_REQUIRED_COLUMNS = frozenset({
     "timestamp_ms", "value_raw", "value_log1p", "residual", "sigma",
     "has_reference", "first_winsorized", "clean_residual",
@@ -196,45 +201,6 @@ def _load_unactivated_baseline_candidates(
     return candidates
 
 
-def _core_baseline_panel_map(
-    project_root: Path,
-    registry: dict[str, dict[str, Any]],
-    requested_series_ids: list[str],
-) -> dict[str, str]:
-    """Resolve Core Baseline folders from the canonical Collector series config.
-
-    Collector V4 has its own graph registry, which intentionally does not repeat
-    every Core field. The canonical per-series baseline_folder mapping remains in
-    config/collector.json; a V4-local value, when present, takes precedence.
-    """
-    configured_folders: dict[str, str] = {}
-    try:
-        collector_config = _read_json(project_root / "config" / "collector.json")
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        collector_config = {}
-    configured_series = collector_config.get("series", [])
-    if isinstance(configured_series, list):
-        for item in configured_series:
-            if not isinstance(item, dict):
-                continue
-            series_id = str(item.get("series_id") or "").strip()
-            folder = str(item.get("baseline_folder") or "").strip()
-            if series_id and folder:
-                configured_folders[series_id] = folder
-
-    panel_map: dict[str, str] = {}
-    for series_id in requested_series_ids:
-        graph = registry.get(series_id)
-        if not isinstance(graph, dict):
-            continue
-        folder = str(
-            graph.get("baseline_folder") or configured_folders.get(series_id) or ""
-        ).strip()
-        if folder:
-            panel_map[series_id] = folder
-    return panel_map
-
-
 def _active_core_baseline_store(
     project_root: Path,
     registry: dict[str, dict[str, Any]],
@@ -250,9 +216,12 @@ def _active_core_baseline_store(
             baseline_root = project_root / baseline_root
         baseline_root = baseline_root.resolve()
 
-        panel_map = _core_baseline_panel_map(
-            project_root, registry, requested_series_ids
-        )
+        panel_map = {
+            series_id: str(registry[series_id].get("baseline_folder") or "").strip()
+            for series_id in requested_series_ids
+            if series_id in registry
+            and str(registry[series_id].get("baseline_folder") or "").strip()
+        }
         if not panel_map:
             return None, (), {
                 "status": "unmapped",
@@ -346,8 +315,16 @@ def _attach_active_core_baseline(
     frame: pd.DataFrame,
     series_id: str,
     store: Any | None,
+    *,
+    use_core_baseline: bool = True,
+    allow_unactivated_candidate: bool = True,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Attach a validated active or preview Baseline in log1p units by Tehran slot."""
+    """Attach an active Core Baseline in log1p units by Tehran slot.
+
+    Unactivated candidates are preview-only. Shad/Rubika Formula V4 must use
+    the same six-week causal reference as its Baseline Studio artifact and
+    must not silently replace it with an unrelated Core preview candidate.
+    """
     prepared = frame.copy()
     row_count = len(prepared)
     prepared["active_baseline_log1p"] = np.full(row_count, np.nan, dtype=np.float64)
@@ -356,10 +333,23 @@ def _attach_active_core_baseline(
     prepared["active_baseline_ready"] = np.zeros(row_count, dtype=bool)
     prepared["active_baseline_source"] = np.full(row_count, "", dtype=object)
 
+    if not use_core_baseline:
+        return prepared, {
+            "status": "not_used",
+            "reason": (
+                "Shad/Rubika Formula V4 uses its own six-week causal seasonal reference, "
+                "matching the Baseline Studio Formula V4 build; Core Baseline pointers "
+                "are intentionally not mixed into these two live series."
+            ),
+            "baseline_id": None,
+            "matched_ready_slots": 0,
+            "model_input_rows": row_count,
+        }
+
     active_pointer = store.active_pointer_for_series(series_id) if store is not None else None
     candidate_pointer = (
         (getattr(store, "_formula_v4_candidate_pointers", {}) or {}).get(series_id)
-        if store is not None else None
+        if store is not None and allow_unactivated_candidate else None
     )
     pointer = active_pointer or candidate_pointer
     manifest = store.manifest_for_series(series_id) if store is not None else None
@@ -371,7 +361,7 @@ def _attach_active_core_baseline(
         return prepared, {
             "status": "not_activated" if store is not None else "unavailable",
             "reason": (
-                "No valid active pointer or validated unactivated Baseline version exists."
+                "No active Core Baseline is selected for this live Formula V4 series."
                 if store is not None else "Core Baseline store could not be loaded."
             ),
             "baseline_id": None,
@@ -733,6 +723,70 @@ def _checkpoint_frame_is_valid(
     return True
 
 
+def _encode_checkpoint_frame(frame: pd.DataFrame) -> bytes:
+    """Encode a model frame without pickle using typed NumPy arrays + zlib."""
+    arrays: dict[str, np.ndarray] = {}
+    columns: list[dict[str, str]] = []
+    for index, name in enumerate(frame.columns):
+        series = frame[name]
+        if pd.api.types.is_bool_dtype(series.dtype):
+            values = series.to_numpy(dtype=np.bool_, na_value=False)
+            arrays[f"c{index}"] = values
+            columns.append({"name": str(name), "kind": "bool"})
+        elif pd.api.types.is_integer_dtype(series.dtype) and not series.isna().any():
+            arrays[f"c{index}"] = series.to_numpy(dtype=np.int64)
+            columns.append({"name": str(name), "kind": "int64"})
+        elif pd.api.types.is_numeric_dtype(series.dtype):
+            arrays[f"c{index}"] = series.to_numpy(
+                dtype=np.float64, na_value=np.nan
+            )
+            columns.append({"name": str(name), "kind": "float64"})
+        else:
+            values = series.to_numpy(dtype=object)
+            missing = np.asarray(pd.isna(values), dtype=np.bool_)
+            strings = [
+                "" if is_missing else str(value)
+                for value, is_missing in zip(values, missing)
+            ]
+            width = max(1, max((len(value) for value in strings), default=1))
+            arrays[f"c{index}"] = np.asarray(strings, dtype=f"<U{width}")
+            arrays[f"m{index}"] = missing
+            columns.append({"name": str(name), "kind": "str"})
+
+    metadata = json.dumps(
+        {"columns": columns}, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+    arrays["meta"] = np.frombuffer(metadata, dtype=np.uint8)
+    buffer = io.BytesIO()
+    # np.savez stores typed .npy arrays without pickle. A single outer zlib
+    # layer keeps the file compact while avoiding JSON object reconstruction.
+    np.savez(buffer, **arrays)
+    return zlib.compress(buffer.getvalue(), level=1)
+
+
+def _decode_checkpoint_frame(payload: bytes) -> pd.DataFrame:
+    """Decode the safe typed-array checkpoint format (pickle is never enabled)."""
+    decoded = zlib.decompress(payload)
+    with np.load(io.BytesIO(decoded), allow_pickle=False) as archive:
+        metadata = json.loads(bytes(archive["meta"]).decode("utf-8"))
+        columns = metadata.get("columns") if isinstance(metadata, dict) else None
+        if not isinstance(columns, list):
+            raise ValueError("Invalid checkpoint column metadata")
+        data: dict[str, np.ndarray] = {}
+        for index, column in enumerate(columns):
+            name = str(column["name"])
+            kind = str(column["kind"])
+            values = archive[f"c{index}"]
+            if kind == "str":
+                values = values.astype(object)
+                missing = archive[f"m{index}"].astype(bool)
+                values[missing] = None
+            elif kind not in {"bool", "int64", "float64"}:
+                raise ValueError(f"Unsupported checkpoint column kind: {kind}")
+            data[name] = values
+        return pd.DataFrame(data)
+
+
 def _read_checkpoint(
     cache_path: Path,
     series_id: str,
@@ -772,21 +826,24 @@ def _read_checkpoint(
             and str(stored_revision) != str(source_revision)
         ):
             return None
-        # Prefer compressed Parquet when an Arrow engine is installed. The
-        # project must also remain restart-safe on minimal Windows deployments
-        # where pyarrow/fastparquet is not present, so schema-v5 checkpoints
-        # support a tagged zlib+JSON representation as a lossless fallback.
-        # The schema version is bumped so older checkpoint payloads are never
-        # mistaken for the new encoding.
+        # Prefer Parquet when an Arrow engine is installed. On minimal Windows
+        # deployments, use a tagged typed-NumPy fallback. It is safe (no pickle),
+        # preserves numeric precision, and avoids slow JSON object reconstruction.
+        compressed_bytes = bytes(compressed)
+        npz_magic = b"TV4NZ1\x00"
         json_magic = b"TV4JZ1\x00"
-        if bytes(compressed).startswith(json_magic):
-            payload = zlib.decompress(bytes(compressed)[len(json_magic):])
+        if compressed_bytes.startswith(npz_magic):
+            frame = _decode_checkpoint_frame(
+                compressed_bytes[len(npz_magic):]
+            )
+        elif compressed_bytes.startswith(json_magic):
+            payload = zlib.decompress(compressed_bytes[len(json_magic):])
             records = json.loads(payload.decode("utf-8"))
             if not isinstance(records, list):
                 return None
             frame = pd.DataFrame.from_records(records)
         else:
-            frame = pd.read_parquet(io.BytesIO(compressed))
+            frame = pd.read_parquet(io.BytesIO(compressed_bytes))
         if delta_rows:
             delta_records = [json.loads(item[0]) for item in delta_rows]
             delta_frame = pd.DataFrame.from_records(delta_records)
@@ -872,12 +929,7 @@ def _write_checkpoint(
             value.to_parquet(buffer, index=False, compression="zstd")
             return buffer.getvalue()
         except (ImportError, ModuleNotFoundError):
-            payload = value.to_json(
-                orient="records",
-                double_precision=15,
-                force_ascii=False,
-            ).encode("utf-8")
-            return b"TV4JZ1\x00" + zlib.compress(payload, level=6)
+            return b"TV4NZ1\x00" + _encode_checkpoint_frame(value)
 
     with _cache_connection(cache_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -1058,6 +1110,207 @@ def _checkpoint_prefix_is_unchanged(
     if new_rows.empty:
         return True, pd.DataFrame(), 0
     return True, new_rows.reset_index(drop=True), len(new_rows)
+
+
+def _load_baseline_artifact_checkpoint(
+    candidate: dict[str, Any] | None,
+    *,
+    series_id: str,
+    formula_config_sha256: str,
+    project_root: Path,
+    current_frame: pd.DataFrame,
+) -> tuple[tuple[pd.DataFrame, dict[str, Any]], pd.DataFrame, int] | None:
+    """Load a verified Baseline Studio artifact as a live checkpoint seed.
+
+    This avoids calculating the same 100-day Formula V4 history twice. The
+    artifact is accepted only when its immutable Collector V4 provenance,
+    algorithm/config signatures, file hash, model schema and overlapping raw
+    observations all match. Any uncertainty returns None and preserves the
+    authoritative full-rebuild path.
+    """
+    if not isinstance(candidate, dict):
+        return None
+
+    root = Path(project_root).resolve()
+    try:
+        artifact_value = str(candidate.get("artifact_path") or "").strip()
+        manifest_value = str(candidate.get("manifest_path") or "").strip()
+        if not artifact_value or not manifest_value:
+            return None
+        artifact_path = Path(artifact_value).expanduser()
+        manifest_path = Path(manifest_value).expanduser()
+        artifact_path = (
+            artifact_path.resolve() if artifact_path.is_absolute()
+            else (root / artifact_path).resolve()
+        )
+        manifest_path = (
+            manifest_path.resolve() if manifest_path.is_absolute()
+            else (root / manifest_path).resolve()
+        )
+        artifact_path.relative_to(root)
+        manifest_path.relative_to(root)
+        if not artifact_path.is_file() or not manifest_path.is_file():
+            return None
+
+        manifest = _read_json(manifest_path)
+        if (
+            str(manifest.get("artifact_type") or "") != "formula_v3_candidate"
+            or str(manifest.get("series_id") or "") != str(series_id)
+            or str(manifest.get("formula_config_sha256") or "") != formula_config_sha256
+            or str(manifest.get("algorithm_revision") or "") != _FORMULA_ALGORITHM_REVISION
+            or int(manifest.get("artifact_schema_version") or -1) != _FORMULA_ARTIFACT_SCHEMA_VERSION
+        ):
+            return None
+
+        provenance = manifest.get("source_provenance")
+        provenance = provenance if isinstance(provenance, dict) else {}
+        source_audit = provenance.get("source_audit")
+        source_audit = source_audit if isinstance(source_audit, dict) else {}
+        source_data_version_id = str(manifest.get("source_data_version_id") or "")
+        if (
+            provenance.get("source_type") != "collector_v4_sqlite_snapshot"
+            or not source_data_version_id
+            or str(source_audit.get("data_version_id") or "") != source_data_version_id
+        ):
+            return None
+
+        coverage = float(manifest.get("source_window_coverage_ratio"))
+        source_start = int(manifest.get("source_window_start_ms"))
+        source_end = int(manifest.get("source_window_end_ms"))
+        if (
+            not math.isfinite(coverage)
+            or coverage < 0.98
+            or source_end <= source_start
+            or source_end - source_start < 98 * _DAY_MS
+        ):
+            return None
+
+        expected_artifact_file = str(manifest.get("artifact_file") or "").replace("\\", "/")
+        actual_relative = artifact_path.relative_to(root).as_posix()
+        if expected_artifact_file != actual_relative:
+            return None
+        expected_hash = str(manifest.get("artifact_sha256") or "").strip().casefold()
+        if not expected_hash:
+            return None
+        digest = hashlib.sha256()
+        with artifact_path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        if digest.hexdigest().casefold() != expected_hash:
+            return None
+
+        artifact_frame = pd.read_csv(artifact_path)
+        if not _CHECKPOINT_REQUIRED_COLUMNS.issubset(artifact_frame.columns):
+            return None
+        if "series_id" not in artifact_frame.columns:
+            return None
+        artifact_series = {
+            str(value).strip()
+            for value in artifact_frame["series_id"].dropna().unique()
+            if str(value).strip()
+        }
+        if artifact_series != {str(series_id)}:
+            return None
+
+        for column in ("timestamp_ms", "value_raw", "value_log1p"):
+            artifact_frame[column] = pd.to_numeric(
+                artifact_frame[column], errors="coerce"
+            )
+        artifact_frame = artifact_frame.dropna(
+            subset=["timestamp_ms", "value_raw", "value_log1p"]
+        ).copy()
+        if artifact_frame.empty:
+            return None
+        artifact_frame["timestamp_ms"] = artifact_frame["timestamp_ms"].astype("int64")
+        artifact_frame = artifact_frame.sort_values(
+            "timestamp_ms"
+        ).reset_index(drop=True)
+        if not _checkpoint_frame_is_valid(
+            artifact_frame,
+            series_id=series_id,
+            last_timestamp_ms=int(artifact_frame["timestamp_ms"].iloc[-1]),
+        ):
+            return None
+
+        compatible, appended_input, appended_count = _checkpoint_prefix_is_unchanged(
+            artifact_frame, current_frame
+        )
+        if not compatible:
+            return None
+
+        model_meta = manifest.get("formula_v3")
+        model_meta = model_meta if isinstance(model_meta, dict) else {}
+        diagnostics = model_meta.get("diagnostics")
+        diagnostics = dict(diagnostics) if isinstance(diagnostics, dict) else {}
+        raw_value_by_slot = {
+            int(timestamp): float(value)
+            for timestamp, value in zip(
+                pd.to_numeric(artifact_frame["timestamp_ms"], errors="coerce"),
+                pd.to_numeric(artifact_frame["value_raw"], errors="coerce"),
+            )
+            if pd.notna(timestamp) and pd.notna(value)
+            and math.isfinite(float(timestamp)) and math.isfinite(float(value))
+        }
+        artifact_frame["benchmark_last_week"] = [
+            raw_value_by_slot.get(int(timestamp) - _WEEK_MS)
+            for timestamp in artifact_frame["timestamp_ms"]
+        ]
+        diagnostics.update({
+            "series_id": series_id,
+            "latest_input_timestamp_ms": int(artifact_frame["timestamp_ms"].iloc[-1]),
+            "formula_config_sha256": formula_config_sha256,
+            "algorithm_revision": _FORMULA_ALGORITHM_REVISION,
+            "algorithm_version": _FORMULA_ALGORITHM_VERSION,
+            "artifact_schema_version": _FORMULA_ARTIFACT_SCHEMA_VERSION,
+            "source_data_version_id": source_data_version_id,
+            "baseline_artifact_seed": True,
+            "baseline_artifact_file": actual_relative,
+            "baseline_artifact_sha256": expected_hash,
+            "baseline_artifact_source_data_version_id": source_data_version_id,
+            "collector_v4_source_audit": source_audit,
+        })
+        return (
+            (artifact_frame, diagnostics),
+            appended_input,
+            int(appended_count),
+        )
+    except (OSError, UnicodeError, ValueError, TypeError, KeyError, pd.errors.ParserError):
+        # Candidate artifacts are an optimization only. Corruption or any
+        # provenance ambiguity must fall back to the Collector V4 full replay.
+        return None
+
+
+def _append_formula_v4_in_batches(
+    checkpoint: pd.DataFrame,
+    appended_input: pd.DataFrame,
+    *,
+    config: dict[str, Any],
+    series_id: str,
+    batch_size: int = _INCREMENTAL_APPEND_BATCH_SIZE,
+) -> pd.DataFrame:
+    """Advance a checkpoint in bounded append batches without a full replay."""
+    if appended_input is None or appended_input.empty:
+        return pd.DataFrame()
+    batch_size = max(1, int(batch_size))
+    working = checkpoint.copy()
+    appended_parts: list[pd.DataFrame] = []
+    ordered = appended_input.sort_values("baseline_slot_timestamp_ms").reset_index(drop=True)
+    for offset in range(0, len(ordered), batch_size):
+        batch = ordered.iloc[offset:offset + batch_size]
+        result = append_formula_v4_points(
+            working,
+            batch,
+            config=config,
+            series_id=series_id,
+        )
+        if result is None or result.empty:
+            continue
+        appended_parts.append(result)
+        working = pd.concat([working, result], ignore_index=True)
+    return (
+        pd.concat(appended_parts, ignore_index=True)
+        if appended_parts else pd.DataFrame()
+    )
 
 
 def _checkpoint_points(
@@ -1560,6 +1813,20 @@ def _read_cached(
         return None
     if not isinstance(cached, list) or not isinstance(diagnostics, dict):
         return None
+    # A live-tail checkpoint may defer old empirical-band materialization
+    # while retaining every causal calibration error. Do not serve it for a
+    # request reaching before its calibrated output boundary.
+    quantile_output_start = _finite(
+        diagnostics.get("calibration_quantiles_computed_from_timestamp_ms")
+    )
+    if quantile_output_start is not None and requested:
+        earliest_requested_slot = min(_slot(timestamp) for timestamp in requested)
+        coverage_lookback_ms = max(
+            0,
+            int(_finite(diagnostics.get("calibration_quantile_coverage_lookback_ms")) or 0),
+        )
+        if earliest_requested_slot - coverage_lookback_ms < int(quantile_output_start):
+            return None
     by_timestamp = {int(point["timestamp_ms"]): point for point in cached}
     slots = [_slot(timestamp) for timestamp in requested]
     if not all(slot in by_timestamp for slot in slots):
@@ -1602,9 +1869,302 @@ def _write_cached(
             (series_id, fingerprint, payload, now, diagnostics_payload),
         )
 
+def _try_fast_append_live_revision(
+    *,
+    item: dict[str, Any],
+    series_id: str,
+    timestamps: list[int],
+    project_root: Path,
+    cache_path: Path,
+    config_signature: str,
+    formula_config_sha256: str,
+    formula_cfg: dict[str, Any],
+    revision_token: str,
+    lower_ms: int,
+    upper_ms: int,
+    core_baseline_store: Any | None,
+    checkpoint_result: tuple[pd.DataFrame, dict[str, Any]] | None,
+) -> dict[str, Any] | None:
+    """Advance a checkpoint from a verified append-only Collector revision.
+
+    The fast path is deliberately strict. It is used only when raw-point
+    revision deltas exactly equal new raw row counts, all new rows are after
+    the checkpoint's next canonical slot, and no conflict/Hot-Cold mismatch is
+    present. Any ambiguity returns None and uses the existing full snapshot
+    validation/replay path.
+    """
+    if checkpoint_result is None:
+        return None
+    checkpoint_frame, previous_diagnostics = checkpoint_result
+    if checkpoint_frame is None or checkpoint_frame.empty:
+        return None
+
+    previous_summary = previous_diagnostics.get("source_storage_summary")
+    if not isinstance(previous_summary, dict):
+        return None
+    try:
+        current_summary = read_graph_storage_summary(item, project_root=project_root)
+    except Exception:
+        return None
+    if not isinstance(current_summary, dict):
+        return None
+
+    try:
+        previous_revisions = previous_summary["db_revisions"]
+        current_revisions = current_summary["db_revisions"]
+        if set(previous_revisions) != set(current_revisions):
+            return None
+        revision_delta = sum(
+            int(current_revisions[key]) - int(previous_revisions[key])
+            for key in current_revisions
+        )
+        point_delta = (
+            int(current_summary["total_raw_points"])
+            - int(previous_summary["total_raw_points"])
+        )
+        previous_first = previous_summary.get("first_timestamp_ms")
+        current_first = current_summary.get("first_timestamp_ms")
+        previous_last = previous_summary.get("last_timestamp_ms")
+        current_last = current_summary.get("last_timestamp_ms")
+        if (
+            point_delta <= 0
+            or revision_delta != point_delta
+            or previous_first != current_first
+            or previous_last is None
+            or current_last is None
+            or int(current_last) <= int(previous_last)
+            or int(current_last) > int(upper_ms) + _GRID_MS
+        ):
+            return None
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+    checkpoint_last = int(pd.to_numeric(
+        checkpoint_frame["timestamp_ms"], errors="coerce"
+    ).iloc[-1])
+    tail_lower_ms = checkpoint_last + (_GRID_MS // 2)
+    tail_upper_ms = max(
+        int(upper_ms),
+        int(current_last),
+    )
+    try:
+        tail_rows, tail_audit = read_graph_points(
+            item,
+            project_root=project_root,
+            lower_ms=tail_lower_ms,
+            upper_ms=tail_upper_ms,
+        )
+    except Exception:
+        return None
+
+    if (
+        int(tail_audit.get("rows_in_union") or 0) != point_delta
+        or int(tail_audit.get("duplicate_hot_cold_rows") or 0) != 0
+        or int(tail_audit.get("cross_store_value_mismatches") or 0) != 0
+        or int(tail_audit.get("conflict_timestamps") or 0) != 0
+        or tail_audit.get("db_revisions") != current_revisions
+        or _revision_token_from_audit(item, tail_audit) != revision_token
+    ):
+        return None
+
+    tail_model_rows = [
+        {
+            "row_id": index,
+            "source_ts": row["timestamp_ms"],
+            "raw_value": row["value"],
+            "grid_status": row.get("source_quality") or "unknown",
+        }
+        for index, row in enumerate(tail_rows)
+    ]
+    tail_frame = _normalise_observations(tail_model_rows)
+    appended_model = pd.DataFrame()
+    active_baseline_meta = previous_diagnostics.get("active_core_baseline") or {}
+    if not tail_frame.empty:
+        tail_frame["series_id"] = series_id
+        tail_frame = tail_frame.sort_values(
+            "baseline_slot_timestamp_ms"
+        ).reset_index(drop=True)
+        is_shad_rubika_formula = series_id in {
+            "SHAD_RUBIKA_TRAFFIC",
+            "SHAD_RUBIKA_SESSIONS",
+        }
+        appended_input, active_baseline_meta = _attach_active_core_baseline(
+            tail_frame,
+            series_id,
+            core_baseline_store,
+            use_core_baseline=not is_shad_rubika_formula,
+        )
+        try:
+            appended_model = _append_formula_v4_in_batches(
+                checkpoint_frame,
+                appended_input,
+                config=formula_cfg,
+                series_id=series_id,
+            )
+        except Exception:
+            return None
+        if len(appended_model) != len(appended_input):
+            return None
+
+    if appended_model.empty:
+        model = checkpoint_frame.copy()
+    else:
+        raw_value_by_slot = {
+            int(timestamp): float(value)
+            for timestamp, value in zip(
+                pd.to_numeric(checkpoint_frame["timestamp_ms"], errors="coerce"),
+                pd.to_numeric(checkpoint_frame["value_raw"], errors="coerce"),
+            )
+            if pd.notna(timestamp) and pd.notna(value)
+        }
+        for timestamp, value in zip(
+            pd.to_numeric(appended_input["baseline_slot_timestamp_ms"], errors="coerce"),
+            pd.to_numeric(appended_input["value"], errors="coerce"),
+        ):
+            if pd.notna(timestamp) and pd.notna(value):
+                raw_value_by_slot[int(timestamp)] = float(value)
+        appended_model["benchmark_last_week"] = [
+            raw_value_by_slot.get(int(timestamp) - _WEEK_MS)
+            for timestamp in appended_model["timestamp_ms"]
+        ]
+        model = pd.concat(
+            [checkpoint_frame, appended_model], ignore_index=True
+        ).sort_values("timestamp_ms").drop_duplicates(
+            "timestamp_ms", keep="last"
+        ).reset_index(drop=True)
+
+    latest_model_timestamp = int(pd.to_numeric(
+        model["timestamp_ms"], errors="coerce"
+    ).iloc[-1])
+    model = model.loc[
+        pd.to_numeric(model["timestamp_ms"], errors="coerce")
+        >= latest_model_timestamp - _CHECKPOINT_RETENTION_MS
+    ].reset_index(drop=True)
+    points = _checkpoint_points(model, timestamps)
+    if points is None:
+        return None
+
+    source_audit = dict(
+        previous_diagnostics.get("collector_v4_source_audit") or {}
+    )
+    source_audit.update({
+        "db_revisions": current_revisions,
+        "data_version_id": None,
+        "raw_storage_summary": current_summary,
+        "incremental_tail_audit": tail_audit,
+        "rows_added_since_checkpoint": point_delta,
+        "source_timestamp_max_ms": current_last,
+    })
+    diagnostics = dict(previous_diagnostics)
+    diagnostics.update({
+        "collector_v4_source_audit": source_audit,
+        "source_storage_summary": current_summary,
+        "source_data_version_id": None,
+        "collector_v4_revision_token": revision_token,
+        "source_revision_fast_append": True,
+        "source_revision_delta": revision_delta,
+        "source_point_count_delta": point_delta,
+        "calculation_mode": "incremental_append_fast_path",
+        "cache_hit": False,
+        "cache_preflight_hit": False,
+        "checkpoint_hit": True,
+        "checkpoint_seed_source": previous_diagnostics.get("checkpoint_seed_source"),
+        "active_core_baseline": active_baseline_meta,
+        "incremental_raw_rows": point_delta,
+        "incremental_recomputed_points": int(len(appended_model)),
+        "checkpoint_reused_points": int(len(checkpoint_frame)),
+        "historical_context_rows": int(len(model)),
+        "collector_v4_rows": int(len(model)),
+        "latest_input_timestamp_ms": latest_model_timestamp,
+        "history_context_start_ms": int(lower_ms),
+        "history_context_end_ms": int(upper_ms),
+        "formula_config_sha256": formula_config_sha256,
+        "algorithm_version": _FORMULA_ALGORITHM_VERSION,
+        "algorithm_revision": _FORMULA_ALGORITHM_REVISION,
+        "artifact_schema_version": _FORMULA_ARTIFACT_SCHEMA_VERSION,
+    })
+    _apply_feed_freshness(
+        points,
+        diagnostics,
+        project_root,
+        series_id,
+        latest_model_timestamp,
+    )
+
+    fingerprint = (
+        f"collector_v4_revision:{revision_token}:"
+        f"model-v4-r{_CACHE_MODEL_REVISION}:{config_signature}"
+    )
+    _write_checkpoint(
+        cache_path,
+        series_id,
+        config_signature,
+        revision_token,
+        model,
+        diagnostics,
+        append_only=True,
+    )
+    _write_cached(
+        cache_path,
+        series_id,
+        fingerprint,
+        _checkpoint_cache_tail(model),
+        diagnostics,
+    )
+
+    ready_count = sum(
+        1 for point in points
+        if isinstance(point, dict) and str(point.get("status") or "").upper() == "READY"
+    )
+    requested_count = len(timestamps)
+    matched_count = len(points)
+    readiness_status = _shadow_readiness_status(
+        ready_count, matched_count, requested_count
+    )
+    return {
+        "status": readiness_status,
+        "reason": (
+            None if readiness_status == "shadow_ready"
+            else f"Live Formula V4 is partially READY: {ready_count:,}/{requested_count:,} requested points are READY."
+            if readiness_status == "shadow_partial_ready"
+            else "Live Formula V4 has no READY samples in the requested timestamps."
+        ),
+        "source": "collector_v4_incremental_checkpoint",
+        "historical_context_source": f"collector_v4_revision:{revision_token}",
+        "historical_context_artifact": None,
+        "historical_context_rows": int(len(model)),
+        "collector_v4_source_audit": source_audit,
+        "collector_v4_rows": int(len(model)),
+        "frozen_reference_points": [],
+        "frozen_reference_meta": {
+            "mode": "frozen_historical_v4_test_only",
+            "status": "unavailable",
+            "reason": "Frozen historical references are not stored in the operational checkpoint.",
+            "not_operational_ready": True,
+        },
+        "formula_v3": {
+            "algorithm": "causal_weekly_reference_adaptive_level_hierarchical_error_calibration_v4",
+            "algorithm_version": 4,
+            "diagnostics": {
+                **diagnostics,
+                "ready_points": ready_count,
+                "matched_points": matched_count,
+                "requested_points": requested_count,
+                "matched_coverage_ratio": round(matched_count / requested_count, 6) if requested_count else 0.0,
+                "ready_coverage_ratio": round(ready_count / requested_count, 6) if requested_count else 0.0,
+                "ready_coverage_of_matched_ratio": round(ready_count / matched_count, 6) if matched_count else 0.0,
+            },
+        },
+        "matched_rows": matched_count,
+        "points": points,
+    }
+
+
 def build_live_formula_v3_shadow(
     requested: dict[str, list[int]],
     project_root: Path,
+    *,
+    candidate_artifacts: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Calculate live Formula v3 points for every requested Series.
 
@@ -1613,6 +2173,8 @@ def build_live_formula_v3_shadow(
     days; the two history horizons are reported independently. No
     interpolation, zero-fill, or future observations are introduced. The
     derived cache remains separate from Collector V4 and survives restarts.
+    A verified Baseline Studio artifact may seed the Checkpoint; the current
+    Collector prefix is compared row-by-row before any incremental continuation.
     """
     baseline_cfg = _read_json(project_root / "config" / "baseline.json")
     registry = load_v4_registry(project_root)
@@ -1659,6 +2221,13 @@ def build_live_formula_v3_shadow(
             # require just under 98 days. Read a 100-day causal context from
             # Collector V4 SQLite; never fall back to the legacy Bus or old CSV.
             lower_ms = upper_ms - _HISTORY_MS
+            is_shad_rubika_formula = series_id in {
+                "SHAD_RUBIKA_TRAFFIC",
+                "SHAD_RUBIKA_SESSIONS",
+            }
+            series_core_baseline_signature = (
+                None if is_shad_rubika_formula else core_baseline_signature
+            )
             frozen_points: list[dict[str, Any]] = []
             frozen_meta: dict[str, Any] = {
                 "mode": "frozen_historical_v4_test_only",
@@ -1669,7 +2238,7 @@ def build_live_formula_v3_shadow(
             try:
                 config_signature_payload = {
                     "formula_config": formula_cfg,
-                    "active_core_baseline_signature": core_baseline_signature,
+                    "active_core_baseline_signature": series_core_baseline_signature,
                 }
                 config_signature = hashlib.sha256(
                     json.dumps(
@@ -1679,14 +2248,7 @@ def build_live_formula_v3_shadow(
                         default=str,
                     ).encode("utf-8")
                 ).hexdigest()
-                revision_preflight_error: str | None = None
-                try:
-                    revision_token = read_graph_revision_token(item, project_root=project_root)
-                except (OSError, sqlite3.Error, RuntimeError) as exc:
-                    # Revision lookup is only a cache preflight. A transient lock or
-                    # ACL denial must not prevent the authoritative snapshot read.
-                    revision_token = None
-                    revision_preflight_error = f"{type(exc).__name__}: {exc}"
+                revision_token = read_graph_revision_token(item, project_root=project_root)
                 revision_fingerprint = None
                 if revision_token is not None:
                     # A valid raw revision token identifies the complete Hot/Cold
@@ -1780,8 +2342,23 @@ def build_live_formula_v3_shadow(
                     )
                     if checkpoint_result is not None:
                         checkpoint_frame, checkpoint_diagnostics = checkpoint_result
-                        checkpoint_points = _checkpoint_points(
-                            checkpoint_frame, timestamps
+                        checkpoint_quantile_start = _finite(
+                            checkpoint_diagnostics.get(
+                                "calibration_quantiles_computed_from_timestamp_ms"
+                            )
+                        )
+                        earliest_requested_slot = min(_slot(timestamp) for timestamp in timestamps)
+                        coverage_lookback_ms = max(
+                            0,
+                            int(_finite(checkpoint_diagnostics.get(
+                                "calibration_quantile_coverage_lookback_ms"
+                            )) or 0),
+                        )
+                        checkpoint_points = (
+                            None
+                            if checkpoint_quantile_start is not None
+                            and earliest_requested_slot - coverage_lookback_ms < int(checkpoint_quantile_start)
+                            else _checkpoint_points(checkpoint_frame, timestamps)
                         )
                         if checkpoint_points is not None:
                             diagnostics = dict(checkpoint_diagnostics)
@@ -1852,11 +2429,70 @@ def build_live_formula_v3_shadow(
                                 "points": checkpoint_points,
                             }
                             continue
+                # If only new raw rows were appended, advance the durable
+                # checkpoint from the small tail instead of rereading and
+                # comparing the complete 100-day history on every Collector cycle.
+                if revision_token is not None:
+                    stale_checkpoint = _read_checkpoint(
+                        cache_path, series_id, config_signature
+                    )
+                    if stale_checkpoint is not None:
+                        stale_frame, stale_diagnostics = stale_checkpoint
+                        stale_quantile_start = _finite(
+                            stale_diagnostics.get(
+                                "calibration_quantiles_computed_from_timestamp_ms"
+                            )
+                        )
+                        earliest_requested_slot = min(
+                            _slot(timestamp) for timestamp in timestamps
+                        )
+                        stale_lookback_ms = max(
+                            0,
+                            int(_finite(stale_diagnostics.get(
+                                "calibration_quantile_coverage_lookback_ms"
+                            )) or 0),
+                        )
+                        quantile_window_covered = (
+                            stale_quantile_start is None
+                            or earliest_requested_slot - stale_lookback_ms
+                            >= int(stale_quantile_start)
+                        )
+                        if quantile_window_covered:
+                            fast_item = _try_fast_append_live_revision(
+                                item=item,
+                                series_id=series_id,
+                                timestamps=timestamps,
+                                project_root=project_root,
+                                cache_path=cache_path,
+                                config_signature=config_signature,
+                                formula_config_sha256=formula_config_sha256,
+                                formula_cfg=formula_cfg,
+                                revision_token=revision_token,
+                                lower_ms=lower_ms,
+                                upper_ms=upper_ms,
+                                core_baseline_store=core_baseline_store,
+                                checkpoint_result=stale_checkpoint,
+                            )
+                            if fast_item is not None:
+                                results[series_id] = fast_item
+                                continue
+
                 source_rows, source_audit = read_graph_points(
                     item, project_root=project_root, lower_ms=lower_ms, upper_ms=upper_ms
                 )
-                if revision_preflight_error:
-                    source_audit["revision_preflight_error"] = revision_preflight_error
+                try:
+                    source_storage_summary = read_graph_storage_summary(
+                        item, project_root=project_root
+                    )
+                except Exception:
+                    source_storage_summary = None
+                if (
+                    not isinstance(source_storage_summary, dict)
+                    or source_storage_summary.get("db_revisions") != source_audit.get("db_revisions")
+                ):
+                    source_storage_summary = None
+                else:
+                    source_audit["raw_storage_summary"] = source_storage_summary
                 snapshot_revision_token = _revision_token_from_audit(item, source_audit)
                 revision_token = snapshot_revision_token
                 revision_fingerprint = None
@@ -1915,6 +2551,7 @@ def build_live_formula_v3_shadow(
                         "collector_v4_rows": len(v4_rows),
                         "history_source": "collector_v4_hot_cold_sqlite",
                         "collector_v4_source_audit": source_audit,
+                        "source_storage_summary": source_storage_summary,
                         "formula_config_sha256": formula_config_sha256,
                         "algorithm_version": _FORMULA_ALGORITHM_VERSION,
                         "algorithm_revision": _FORMULA_ALGORITHM_REVISION,
@@ -1989,6 +2626,43 @@ def build_live_formula_v3_shadow(
                 checkpoint_result = _read_checkpoint(
                     cache_path, series_id, config_signature
                 )
+                artifact_seeded = False
+                artifact_candidate = (
+                    candidate_artifacts.get(series_id)
+                    if isinstance(candidate_artifacts, dict) else None
+                )
+                if checkpoint_result is None and isinstance(artifact_candidate, dict):
+                    artifact_seed = _load_baseline_artifact_checkpoint(
+                        artifact_candidate,
+                        series_id=series_id,
+                        formula_config_sha256=formula_config_sha256,
+                        project_root=project_root,
+                        current_frame=frame,
+                    )
+                    if artifact_seed is not None:
+                        checkpoint_result = artifact_seed[0]
+                        artifact_seeded = True
+                if checkpoint_result is not None:
+                    checkpoint_quantile_start = _finite(
+                        checkpoint_result[1].get(
+                            "calibration_quantiles_computed_from_timestamp_ms"
+                        )
+                    )
+                    earliest_requested_slot = min(_slot(timestamp) for timestamp in timestamps)
+                    coverage_lookback_ms = max(
+                        0,
+                        int(_finite(checkpoint_result[1].get(
+                            "calibration_quantile_coverage_lookback_ms"
+                        )) or 0),
+                    )
+                    if (
+                        checkpoint_quantile_start is not None
+                        and earliest_requested_slot - coverage_lookback_ms < int(checkpoint_quantile_start)
+                    ):
+                        # The checkpoint still contains valid causal state, but
+                        # it does not contain calibrated display bands for this
+                        # wider view. Rebuild once with the earlier output edge.
+                        checkpoint_result = None
                 checkpoint_frame = (
                     checkpoint_result[0] if checkpoint_result is not None else None
                 )
@@ -1999,17 +2673,18 @@ def build_live_formula_v3_shadow(
                     append_compatible, appended_input, appended_count = (
                         _checkpoint_prefix_is_unchanged(checkpoint_frame, frame)
                     )
-                    if appended_count > _MAX_INCREMENTAL_APPEND_POINTS:
-                        append_compatible = False
-
                 if append_compatible:
                     previous_diagnostics = dict(checkpoint_result[1])
                     if appended_count:
                         appended_input, active_baseline_meta = _attach_active_core_baseline(
-                            appended_input, series_id, core_baseline_store
+                            appended_input,
+                            series_id,
+                            core_baseline_store,
+                            use_core_baseline=not is_shad_rubika_formula,
+                            allow_unactivated_candidate=not is_shad_rubika_formula,
                         )
                         appended_input["series_id"] = series_id
-                        appended_model = append_formula_v4_points(
+                        appended_model = _append_formula_v4_in_batches(
                             checkpoint_frame,
                             appended_input,
                             config=formula_cfg,
@@ -2039,11 +2714,17 @@ def build_live_formula_v3_shadow(
                             [checkpoint_frame, appended_model],
                             ignore_index=True,
                         )
-                        calculation_mode = "incremental_append"
+                        calculation_mode = (
+                            "baseline_artifact_seed_append"
+                            if artifact_seeded else "incremental_append"
+                        )
                     else:
                         active_baseline_meta = previous_diagnostics.get("active_core_baseline") or {}
                         model = checkpoint_frame.copy()
-                        calculation_mode = "checkpoint_reuse_after_source_revision"
+                        calculation_mode = (
+                            "baseline_artifact_seed_reuse"
+                            if artifact_seeded else "checkpoint_reuse_after_source_revision"
+                        )
                     model = model.sort_values("timestamp_ms").reset_index(drop=True)
                     latest_model_timestamp = int(model["timestamp_ms"].iloc[-1])
                     model = model.loc[
@@ -2058,6 +2739,11 @@ def build_live_formula_v3_shadow(
                         "calculation_mode": calculation_mode,
                         "incremental_recomputed_points": int(appended_count),
                         "checkpoint_reused_points": int(len(checkpoint_frame)),
+                        "checkpoint_seed_source": (
+                            "baseline_studio_artifact" if artifact_seeded
+                            else previous_diagnostics.get("checkpoint_seed_source")
+                        ),
+                        "baseline_artifact_seeded": bool(artifact_seeded),
                         "latest_input_timestamp_ms": latest_model_timestamp,
                         "history_context_days": int(round(_HISTORY_MS / _DAY_MS)),
                         "history_context_start_ms": lower_ms,
@@ -2069,6 +2755,7 @@ def build_live_formula_v3_shadow(
                         "historical_context_source": artifact_fingerprint,
                         "historical_context_artifact": artifact_path,
                         "collector_v4_source_audit": source_audit,
+                        "source_storage_summary": source_storage_summary,
                         "source_data_version_id": source_audit.get("data_version_id"),
                         "formula_config_sha256": formula_config_sha256,
                         "algorithm_version": _FORMULA_ALGORITHM_VERSION,
@@ -2141,9 +2828,34 @@ def build_live_formula_v3_shadow(
                 # First run, cache/schema migration or any non-append source
                 # mutation: recompute from the authoritative full causal history.
                 frame, active_baseline_meta = _attach_active_core_baseline(
-                    frame, series_id, core_baseline_store
+                    frame,
+                    series_id,
+                    core_baseline_store,
+                    use_core_baseline=not is_shad_rubika_formula,
+                    allow_unactivated_candidate=not is_shad_rubika_formula,
                 )
-                model, metadata = build_formula_v3_walk_forward(frame, config=formula_cfg)
+                # The current live view needs complete empirical bands for its
+                # visible points and the preceding fallback-calibration window.
+                # Older quantile outputs do not advance Base/Level or future
+                # calibration errors, so defer their expensive sorting. Offline
+                # Baseline Studio builds omit this optimization and remain full.
+                latest_requested_ms = max(timestamps)
+                calibration_output_start_ms = None
+                if latest_requested_ms >= int(time.time() * 1000) - 60 * 60 * 1000:
+                    fallback_days = max(
+                        1.0,
+                        float(formula_cfg.get("calibration_fallback_days", 14)),
+                    )
+                    calibration_output_start_ms = (
+                        min(_slot(timestamp) for timestamp in timestamps)
+                        - int(fallback_days * _DAY_MS)
+                        - _GRID_MS
+                    )
+                model, metadata = build_formula_v3_walk_forward(
+                    frame,
+                    config=formula_cfg,
+                    calibration_output_start_ms=calibration_output_start_ms,
+                )
                 diagnostics = dict(metadata.get("diagnostics") or {})
                 diagnostics["active_core_baseline"] = active_baseline_meta
                 diagnostics["active_core_baseline_store"] = core_baseline_store_meta
@@ -2161,11 +2873,9 @@ def build_live_formula_v3_shadow(
                     "calculation_mode": "full_rebuild",
                     "checkpoint_rebuild_reason": (
                         "no_compatible_checkpoint" if checkpoint_result is None
-                        else "append_backlog_exceeds_incremental_limit"
-                        if appended_count > _MAX_INCREMENTAL_APPEND_POINTS
                         else "source_history_changed_or_non_append"
                     ),
-                    "incremental_append_limit_points": _MAX_INCREMENTAL_APPEND_POINTS,
+                    "incremental_append_batch_size": _INCREMENTAL_APPEND_BATCH_SIZE,
                     "history_context_days": int(round(_HISTORY_MS / _DAY_MS)),
                     "history_context_start_ms": lower_ms,
                     "history_context_end_ms": upper_ms,
@@ -2197,8 +2907,18 @@ def build_live_formula_v3_shadow(
                     raw_value_by_slot.get(int(slot_timestamp) - _WEEK_MS)
                     for slot_timestamp in model["timestamp_ms"]
                 ]
+                # The full model frame is required for the durable checkpoint,
+                # but the HTTP response needs only the requested visible slots.
+                # Converting every historical row with iterrows() created tens of
+                # thousands of pandas Series objects on every first build even
+                # when the dashboard requested only 180 points. Select the small
+                # display tail first, then convert only those rows to dictionaries.
+                requested_slots = {_slot(timestamp) for timestamp in timestamps}
+                visible_model = model.loc[
+                    model["timestamp_ms"].isin(requested_slots)
+                ]
                 by_timestamp: dict[int, dict[str, Any]] = {}
-                for _, row in model.iterrows():
+                for row in visible_model.to_dict(orient="records"):
                     slot_timestamp = int(row["timestamp_ms"])
                     point = _safe_point(row)
                     point["benchmark_last_week"] = row.get("benchmark_last_week")
@@ -2276,12 +2996,9 @@ def build_live_formula_v3_shadow(
                     "points": points,
                 }
             except Exception as exc:
-                reason = f"{type(exc).__name__}: {exc}"
-                if revision_preflight_error:
-                    reason += f"; revision cache preflight also failed: {revision_preflight_error}"
                 results[series_id] = {
                     "status": "live_shadow_error",
-                    "reason": reason,
+                    "reason": f"{type(exc).__name__}: {exc}",
                     "frozen_reference_points": frozen_points,
                     "frozen_reference_meta": frozen_meta,
                     "points": [],

@@ -157,11 +157,22 @@ def append_formula_v4_points(
     if missing:
         raise ValueError("Formula V4 checkpoint is missing state fields: " + ", ".join(missing))
 
-    history = checkpoint.sort_values("timestamp_ms").reset_index(drop=True).copy()
+    history = checkpoint
+    history_timestamp_values = pd.to_numeric(
+        history["timestamp_ms"], errors="coerce"
+    ).to_numpy(dtype=np.int64)
+    if (
+        history_timestamp_values.size > 1
+        and np.any(np.diff(history_timestamp_values) <= 0)
+    ):
+        history = history.sort_values("timestamp_ms").reset_index(drop=True)
+        history_timestamp_values = pd.to_numeric(
+            history["timestamp_ms"], errors="coerce"
+        ).to_numpy(dtype=np.int64)
     incoming = new_observations.sort_values(
         "baseline_slot_timestamp_ms"
     ).reset_index(drop=True).copy()
-    last_timestamp = int(history["timestamp_ms"].iloc[-1])
+    last_timestamp = int(history_timestamp_values[-1])
     timestamps = pd.to_numeric(
         incoming["baseline_slot_timestamp_ms"], errors="coerce"
     ).to_numpy(dtype=np.float64)
@@ -176,23 +187,53 @@ def append_formula_v4_points(
     if "value" not in incoming:
         raise ValueError("Incremental Formula V4 rows are missing values.")
 
-    history = history.loc[
-        pd.to_numeric(history["timestamp_ms"], errors="coerce")
-        >= int(timestamps[0]) - 100 * DAY_MS
-    ].reset_index(drop=True)
+    # Only the trailing 100-day state is needed. The durable checkpoint is
+    # already timestamp-sorted; use an indexed slice instead of copying and
+    # sorting every column on every two-minute append.
+    history_start = int(timestamps[0]) - 100 * DAY_MS
+    history_offset = int(np.searchsorted(
+        history_timestamp_values, history_start, side="left"
+    ))
+    if history_offset:
+        history = history.iloc[history_offset:]
+        history_timestamp_values = history_timestamp_values[history_offset:]
 
-    # Keep a compact columnar working state for the append loop. Rebuilding
-    # dictionaries/DataFrames and concatenating one row for every new sample
-    # makes an otherwise bounded incremental calculation O(history × append).
+    # The append evaluator needs only the columns below for rolling windows
+    # and state carry-forward. Copying all display/diagnostic columns into
+    # Python lists made one-point appends unnecessarily expensive.
+    history_columns_required = (
+        "timestamp_ms",
+        "value_raw",
+        "value_log1p",
+        "residual",
+        "sigma",
+        "has_reference",
+        "seasonal_reference_freeze_active",
+        "detrended_residual",
+        "first_winsorized",
+        "clean_residual",
+        "level_candidate",
+        "short_volatility_scale",
+        "calibration_inlier",
+        "forecast_error",
+        "level",
+        "last_level_update_timestamp_ms",
+        "anomaly_streak",
+        "critical_score_streak",
+        "anomaly_direction",
+        "warning_start_ms",
+        "flatline_start_ms",
+        "flatline_transitions",
+        "calibrated",
+        "outside_95",
+        "level_rate_limited",
+    )
     history_columns = {
-        str(column): history[column].tolist()
-        for column in history.columns
+        column: history[column].tolist()
+        for column in history_columns_required
+        if column in history.columns
     }
-    history_timestamps = [
-        int(value) for value in pd.to_numeric(
-            history["timestamp_ms"], errors="coerce"
-        ).to_numpy(dtype=np.int64)
-    ]
+    history_timestamps = history_timestamp_values.tolist()
 
     def history_bounds(timestamp_ms: int, start_offset_ms: int, end_offset_ms: int) -> tuple[int, int]:
         lower = int(timestamp_ms) + int(start_offset_ms)
