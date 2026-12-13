@@ -77,6 +77,8 @@ class FormulaV4LevelMaskTests(unittest.TestCase):
         settled = result.iloc[-(6 * 60 // 2):]
         self.assertTrue(np.isnan(result.iloc[spike_index]["first_winsorized"]))
         self.assertTrue(np.isnan(result.iloc[spike_index]["detrended_residual"]))
+        self.assertEqual(metadata["level_admission_sigma_limit"], 6.0)
+        self.assertAlmostEqual(metadata["level_admission_sigma_floor_log"], 0.07)
         self.assertGreater(float(settled["level"].median()), 0.18)
         self.assertLess(abs(float(result.iloc[-1]["forecast_error"])), 0.02)
         self.assertTrue(settled["status"].eq("READY").all())
