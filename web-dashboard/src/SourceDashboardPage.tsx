@@ -822,7 +822,6 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
   const refreshPendingIncludeShadow = useRef(false);
   const refreshCallback = useRef<((options?: { includeShadow?: boolean }) => Promise<void>) | null>(null);
   const formulaV3ItemsRef = useRef<Record<string, any>>({});
-  const formulaV3LoadedRef = useRef(false);
   const componentMounted = useRef(true);
 
   useEffect(() => {
@@ -903,8 +902,9 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
         baselineItems = baselineResult?.items || {};
 
         // Only Shad/Rubika Traffic and Sessions are registered Formula V3
-        // live candidates. Background polling reuses the last completed
-        // Shadow snapshot; it must not launch another 84-day model evaluation.
+        // live candidates. The evaluator checks the Collector V4 raw revision
+        // first: unchanged data uses the derived cache; new telemetry triggers
+        // a fresh causal evaluation so the live model does not remain frozen.
         if (includeShadow) {
           const shadowSeriesIds = new Set(["SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"]);
           const shadowEntries = Object.entries(seriesTimestamps).filter(([seriesId]) =>
@@ -921,7 +921,6 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
               ]));
             }
             formulaV3ItemsRef.current = formulaV3Items;
-            formulaV3LoadedRef.current = true;
           }
         }
       }
@@ -991,15 +990,13 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
 
   useEffect(() => {
     void refresh({ includeShadow: true });
-    // Poll raw dashboard data and read the already-active Baseline only.
-    // Re-evaluate the expensive Formula V3 Shadow model on initial load,
-    // explicit Refresh, or when the selected time window changes.
+    // Poll raw dashboard data at the normal cadence. For Shad/Rubika, also
+    // refresh Formula V3: its server-side raw-revision preflight serves the
+    // cached result when SQLite is unchanged and recomputes only after new data.
     const timer = dashboardType === "shad-rubika" && rangeEndMs !== null
       ? null
       : window.setInterval(
-          () => void refresh({
-            includeShadow: dashboardType !== "shad-rubika" || !formulaV3LoadedRef.current,
-          }),
+          () => void refresh({ includeShadow: dashboardType === "shad-rubika" }),
           dashboardType === "shad-rubika" ? 120000 : 30000,
         );
     return () => {
