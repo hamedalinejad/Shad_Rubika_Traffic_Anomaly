@@ -152,6 +152,26 @@ class CollectorV4BaselineSourceTests(unittest.TestCase):
             in self.store.pending_chunk_records(limit=10)
         ])
 
+        # A coverage-only gap must not be abandoned permanently after the
+        # original retry budget; later upstream history availability can heal it.
+        exhausted_range = (1_702_000_000_000, 1_702_432_000_000)
+        self.store.record_chunk(
+            *exhausted_range,
+            "partial",
+            attempts=12,
+            error="Coverage incomplete: 1/3600 expected 120-second slots are missing.",
+        )
+        with sqlite3.connect(self.store.hot_path) as conn:
+            conn.execute(
+                "UPDATE collection_chunks SET updated_at_utc=? WHERE start_ms=? AND end_ms=?",
+                ("2000-01-01T00:00:00Z", *exhausted_range),
+            )
+            conn.commit()
+        self.assertIn(exhausted_range, [
+            (start, end) for start, end, _historical
+            in self.store.pending_chunk_records(limit=10)
+        ])
+
     def test_hot_cold_overlap_with_different_values_is_excluded_as_conflict(self):
         now_ms = int(time.time() * 1000)
         ts = (((now_ms - 600_000 - 60_000) // 120_000) * 120_000) + 60_000
