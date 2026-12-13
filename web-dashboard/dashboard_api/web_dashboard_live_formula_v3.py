@@ -816,9 +816,52 @@ def build_live_formula_v3_shadow(
                     continue
                 frame = _normalise_observations(rows)
                 if frame.empty:
+                    diagnostics = {
+                        "cache_hit": False,
+                        "history_context_days": int(round(_HISTORY_MS / _DAY_MS)),
+                        "history_context_start_ms": lower_ms,
+                        "history_context_end_ms": upper_ms,
+                        "historical_context_rows": len(v4_rows),
+                        "collector_v4_rows": len(v4_rows),
+                        "model_input_rows": 0,
+                        "history_source": "collector_v4_hot_cold_sqlite",
+                        "collector_v4_source_audit": source_audit,
+                    }
+                    excluded = source_audit.get("rows_excluded_by_reason") or {}
+                    excluded_summary = ", ".join(
+                        f"{name}={int(count)}"
+                        for name, count in sorted(excluded.items())
+                        if int(count or 0) > 0
+                    )
+                    reason = (
+                        "No model-eligible observations exist in Collector V4 Hot/Cold SQLite "
+                        "for the requested causal window."
+                    )
+                    if excluded_summary:
+                        reason += f" Source-quality exclusions: {excluded_summary}."
+                    elif len(v4_rows):
+                        reason += (
+                            f" Collector V4 returned {len(v4_rows):,} source-eligible rows, "
+                            "but none mapped to a usable Formula V3 slot."
+                        )
+                    else:
+                        reason += (
+                            f" Collector V4 read {int(source_audit.get('rows_in_union') or 0):,} "
+                            "raw rows but returned zero source-eligible observations."
+                        )
                     results[series_id] = {
                         "status": "no_usable_observations",
-                        "reason": "No model-eligible observations exist in Collector V4 Hot/Cold SQLite for the requested causal window.",
+                        "reason": reason,
+                        "source": "collector_v4_sqlite",
+                        "historical_context_source": artifact_fingerprint,
+                        "historical_context_rows": len(v4_rows),
+                        "collector_v4_rows": len(v4_rows),
+                        "collector_v4_source_audit": source_audit,
+                        "formula_v3": {
+                            "algorithm": "causal_weekly_mad_adaptive_level_quantile_v3",
+                            "algorithm_version": 3,
+                            "diagnostics": diagnostics,
+                        },
                         "frozen_reference_points": frozen_points,
                         "frozen_reference_meta": frozen_meta,
                         "points": [],
