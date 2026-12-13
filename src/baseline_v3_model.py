@@ -1498,7 +1498,15 @@ def build_formula_v3_walk_forward(
             "minimum_reference_samples": 30,
         },
         "adaptation_scale_formula": "max(1.4826 * rolling median absolute residual after local 1h median trend removal, configured per-series floor); 6h scale for winsorization, separate 1h scale for causal band-width adaptation",
-        "level_admission_policy": "per-series causal residual admission and configurable 1- or 2-pass Winsorization; optional base-relative and prior-Level sigma gates; current rolling sample count and fresh update required",
+        "level_admission_policy": (
+            "per-series causal residual admission; base-relative and prior-Level sigma gates "
+            "when configured; causal Winsorization; current rolling sample count and fresh update required"
+        ),
+        "level_admission_sigma_limit": level_admission_sigma_limit,
+        "level_admission_sigma_floor_log": (
+            level_admission_sigma_floor_log
+            if level_admission_sigma_limit is not None else None
+        ),
         "level_winsorization_passes": level_winsorization_passes,
         "level_winsor_radius_floor_log": level_winsor_radius_floor_log,
         "level_window": f"[t-{level_window_hours + level_exclusion_hours:g}h, t-{level_exclusion_hours:g}h]",
