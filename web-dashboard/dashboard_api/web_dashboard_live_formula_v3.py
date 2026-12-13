@@ -196,6 +196,45 @@ def _load_unactivated_baseline_candidates(
     return candidates
 
 
+def _core_baseline_panel_map(
+    project_root: Path,
+    registry: dict[str, dict[str, Any]],
+    requested_series_ids: list[str],
+) -> dict[str, str]:
+    """Resolve Core Baseline folders from the canonical Collector series config.
+
+    Collector V4 has its own graph registry, which intentionally does not repeat
+    every Core field. The canonical per-series baseline_folder mapping remains in
+    config/collector.json; a V4-local value, when present, takes precedence.
+    """
+    configured_folders: dict[str, str] = {}
+    try:
+        collector_config = _read_json(project_root / "config" / "collector.json")
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        collector_config = {}
+    configured_series = collector_config.get("series", [])
+    if isinstance(configured_series, list):
+        for item in configured_series:
+            if not isinstance(item, dict):
+                continue
+            series_id = str(item.get("series_id") or "").strip()
+            folder = str(item.get("baseline_folder") or "").strip()
+            if series_id and folder:
+                configured_folders[series_id] = folder
+
+    panel_map: dict[str, str] = {}
+    for series_id in requested_series_ids:
+        graph = registry.get(series_id)
+        if not isinstance(graph, dict):
+            continue
+        folder = str(
+            graph.get("baseline_folder") or configured_folders.get(series_id) or ""
+        ).strip()
+        if folder:
+            panel_map[series_id] = folder
+    return panel_map
+
+
 def _active_core_baseline_store(
     project_root: Path,
     registry: dict[str, dict[str, Any]],
@@ -211,12 +250,9 @@ def _active_core_baseline_store(
             baseline_root = project_root / baseline_root
         baseline_root = baseline_root.resolve()
 
-        panel_map = {
-            series_id: str(registry[series_id].get("baseline_folder") or "").strip()
-            for series_id in requested_series_ids
-            if series_id in registry
-            and str(registry[series_id].get("baseline_folder") or "").strip()
-        }
+        panel_map = _core_baseline_panel_map(
+            project_root, registry, requested_series_ids
+        )
         if not panel_map:
             return None, (), {
                 "status": "unmapped",
@@ -1643,7 +1679,14 @@ def build_live_formula_v3_shadow(
                         default=str,
                     ).encode("utf-8")
                 ).hexdigest()
-                revision_token = read_graph_revision_token(item, project_root=project_root)
+                revision_preflight_error: str | None = None
+                try:
+                    revision_token = read_graph_revision_token(item, project_root=project_root)
+                except (OSError, sqlite3.Error, RuntimeError) as exc:
+                    # Revision lookup is only a cache preflight. A transient lock or
+                    # ACL denial must not prevent the authoritative snapshot read.
+                    revision_token = None
+                    revision_preflight_error = f"{type(exc).__name__}: {exc}"
                 revision_fingerprint = None
                 if revision_token is not None:
                     # A valid raw revision token identifies the complete Hot/Cold
@@ -1812,6 +1855,8 @@ def build_live_formula_v3_shadow(
                 source_rows, source_audit = read_graph_points(
                     item, project_root=project_root, lower_ms=lower_ms, upper_ms=upper_ms
                 )
+                if revision_preflight_error:
+                    source_audit["revision_preflight_error"] = revision_preflight_error
                 snapshot_revision_token = _revision_token_from_audit(item, source_audit)
                 revision_token = snapshot_revision_token
                 revision_fingerprint = None
@@ -2231,9 +2276,12 @@ def build_live_formula_v3_shadow(
                     "points": points,
                 }
             except Exception as exc:
+                reason = f"{type(exc).__name__}: {exc}"
+                if revision_preflight_error:
+                    reason += f"; revision cache preflight also failed: {revision_preflight_error}"
                 results[series_id] = {
                     "status": "live_shadow_error",
-                    "reason": f"{type(exc).__name__}: {exc}",
+                    "reason": reason,
                     "frozen_reference_points": frozen_points,
                     "frozen_reference_meta": frozen_meta,
                     "points": [],
