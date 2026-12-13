@@ -12,6 +12,7 @@ import threading
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 # Make direct execution independent of the caller's current working directory.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -25,6 +26,9 @@ from collector_v4.storage import GraphStore, ROOT
 CONFIG = Path(__file__).with_name("registry.json")
 # A one-hour-or-longer empty historical response is treated as incomplete, not complete history.
 _EMPTY_MULTI_HOUR_RETRY_THRESHOLD_MS = 60 * 60 * 1000
+# A five-day Grafana query can be empty/truncated even when smaller ranges work.
+# Probe empty historical ranges in daily slices before declaring a source gap.
+_EMPTY_HISTORICAL_SPLIT_THRESHOLD_MS = 24 * 60 * 60 * 1000
 
 # Schema initialization is process-scoped; the per-graph collector lock serializes
 # first initialization across workers/processes.
@@ -155,9 +159,21 @@ def _chunk_error(exc: BaseException, *, retryable: bool) -> dict:
     }
 
 
+def _daily_subranges(start_ms: int, end_ms: int) -> list[tuple[int, int]]:
+    """Split a historical range into bounded, non-overlapping 24-hour probes."""
+    start_ms, end_ms = int(start_ms), int(end_ms)
+    if end_ms <= start_ms:
+        return []
+    return [
+        (cursor, min(end_ms, cursor + _EMPTY_HISTORICAL_SPLIT_THRESHOLD_MS))
+        for cursor in range(start_ms, end_ms, _EMPTY_HISTORICAL_SPLIT_THRESHOLD_MS)
+    ]
+
+
 def _fetch_chunk(
     client, graph, start_ms, end_ms, max_points, retries,
     *, request_semaphore=None, recovery_semaphore=None, minimum_split_seconds=60,
+    split_empty_historical=False,
 ):
     """Fetch a range; retain successful split children if a sibling fails.
 
@@ -195,6 +211,33 @@ def _fetch_chunk(
                 points = []
             return points, attempt, attempt + 1, []
         except Exception as exc:
+            if (
+                isinstance(exc, EmptyResultError)
+                and split_empty_historical
+                and int(end_ms) - int(start_ms) > _EMPTY_HISTORICAL_SPLIT_THRESHOLD_MS
+            ):
+                # Do not keep retrying the same empty five-day request. Smaller
+                # Grafana ranges may return existing Zabbix history even when
+                # the parent query is empty. Preserve successful daily siblings;
+                # failed days remain visible in the parent recovery ledger.
+                daily_ranges = _daily_subranges(start_ms, end_ms)
+                daily_results = [
+                    _fetch_chunk(
+                        client, graph, child_start, child_end, max_points, retries,
+                        request_semaphore=request_semaphore,
+                        recovery_semaphore=recovery_semaphore,
+                        minimum_split_seconds=minimum_split_seconds,
+                        split_empty_historical=False,
+                    )
+                    for child_start, child_end in daily_ranges
+                ]
+                return (
+                    [point for result in daily_results for point in result[0]],
+                    attempt + sum(int(result[1]) for result in daily_results),
+                    attempt + 1 + sum(int(result[2]) for result in daily_results),
+                    [error for result in daily_results for error in result[3]],
+                )
+
             if _is_payload_too_large(exc):
                 minimum_ms = max(1, int(float(minimum_split_seconds) * 1000))
                 if int(end_ms) - int(start_ms) > minimum_ms:
@@ -204,12 +247,14 @@ def _fetch_chunk(
                         request_semaphore=request_semaphore,
                         recovery_semaphore=recovery_semaphore,
                         minimum_split_seconds=minimum_split_seconds,
+                        split_empty_historical=split_empty_historical,
                     )
                     right = _fetch_chunk(
                         client, graph, midpoint, end_ms, max_points, retries,
                         request_semaphore=request_semaphore,
                         recovery_semaphore=recovery_semaphore,
                         minimum_split_seconds=minimum_split_seconds,
+                        split_empty_historical=split_empty_historical,
                     )
                     return (
                         left[0] + right[0],
@@ -403,6 +448,7 @@ def _fetch(
             request_semaphore=request_semaphore,
             recovery_semaphore=(recovery_semaphore if (start, end) in recovery_ranges else None),
             minimum_split_seconds=minimum_split_seconds,
+            split_empty_historical=(start, end) in historical_ranges,
         )
         pending[future] = (start, end)
         return True
@@ -429,15 +475,70 @@ def _fetch(
                         errors = []
                     else:
                         points, retries_used, request_count, errors = fetched
+                    timing_stats = _expected_grid_coverage(
+                        start, end, points, now_ms=int(time.time() * 1000),
+                        source_lag_seconds=float(cfg.get("expected_source_lag_seconds", 600)),
+                    )
+
+                    # A successful five-day response can still be truncated or
+                    # incomplete at the datasource/query layer. For unresolved
+                    # historical ranges only, make one bounded daily re-read
+                    # before declaring a coverage gap. This recovers existing
+                    # source data without changing the model's 98% acceptance rule.
+                    historical_minimum = 0.98
+                    try:
+                        historical_minimum = float(
+                            cfg.get("minimum_initial_history_coverage_ratio", 0.98)
+                        )
+                    except (TypeError, ValueError, OverflowError):
+                        pass
+                    can_probe_daily = (
+                        historical_backfill
+                        and not errors
+                        and int(end) - int(start) > _EMPTY_HISTORICAL_SPLIT_THRESHOLD_MS
+                        and timing_stats.get("audit_mature") is True
+                        and float(timing_stats.get("coverage_ratio") or 0.0) < historical_minimum
+                        # If the parent already split (empty response or payload
+                        # limit), its children have already been probed.
+                        and int(request_count) == int(retries_used) + 1
+                    )
+                    if can_probe_daily:
+                        daily_points: list[tuple[int, Any]] = []
+                        daily_errors: list[dict[str, Any]] = []
+                        daily_retries = 0
+                        daily_requests = 0
+                        for child_start, child_end in _daily_subranges(start, end):
+                            child_result = _fetch_chunk(
+                                client, graph, child_start, child_end, max_points,
+                                retries=max(0, min(1, retries)),
+                                request_semaphore=request_semaphore,
+                                recovery_semaphore=(
+                                    recovery_semaphore
+                                    if (start, end) in recovery_ranges else None
+                                ),
+                                minimum_split_seconds=minimum_split_seconds,
+                                split_empty_historical=False,
+                            )
+                            daily_points.extend(child_result[0])
+                            daily_retries += int(child_result[1])
+                            daily_requests += int(child_result[2])
+                            daily_errors.extend(child_result[3])
+                        if daily_points:
+                            points = list(points) + daily_points
+                            timing_stats = _expected_grid_coverage(
+                                start, end, points, now_ms=int(time.time() * 1000),
+                                source_lag_seconds=float(cfg.get("expected_source_lag_seconds", 600)),
+                            )
+                        if daily_errors:
+                            errors.extend(daily_errors)
+                        retries_used += daily_retries
+                        request_count += daily_requests
+
                     stats = store.insert_points(
                         points, query_hash,
                         historical_backfill=historical_backfill,
                         max_source_lag_seconds=float(cfg.get("max_source_lag_seconds", 1800)),
                         future_tolerance_seconds=float(cfg.get("future_timestamp_tolerance_seconds", 120)),
-                    )
-                    timing_stats = _expected_grid_coverage(
-                        start, end, points, now_ms=int(time.time() * 1000),
-                        source_lag_seconds=float(cfg.get("expected_source_lag_seconds", 600)),
                     )
                     stats.update(timing_stats)
                     stats["request_attempts"] = int(request_count)
@@ -457,12 +558,6 @@ def _fetch(
                         # become an endless retry that can never reach 100%.
                         # Incremental chunks remain strict because their short
                         # tail is expected to be fully observed once mature.
-                        try:
-                            historical_minimum = float(
-                                cfg.get("minimum_initial_history_coverage_ratio", 0.98)
-                            )
-                        except (TypeError, ValueError, OverflowError):
-                            historical_minimum = 0.98
                         chunk_coverage = stats.get("coverage_ratio")
                         try:
                             chunk_coverage = float(chunk_coverage)
@@ -727,6 +822,17 @@ def _collect_graph_with_store(
                     print(
                         f"{graph['graph_id']}: reconstructed {repaired_rows} missing initial-backfill ledger range(s)"
                     )
+
+        if mode in {"initial", "recovery"}:
+            with store.data_snapshot_lock(wait_seconds=30):
+                released = store.activate_adaptive_historical_recovery(version=1)
+            if released:
+                print(
+                    f"{graph['graph_id']}: adaptive historical recovery activated; "
+                    f"{released} exhausted partial/failed chunk(s) released once "
+                    "for bounded daily source probes",
+                    flush=True,
+                )
 
         recovery_limit = max(1, min(100, int(cfg.get("max_recovery_chunks_per_cycle", 2))))
         # While an Initial Backfill is being established/repaired, recover its

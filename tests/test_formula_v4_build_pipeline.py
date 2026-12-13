@@ -35,10 +35,55 @@ class FormulaV4BuildPipelineTests(unittest.TestCase):
         self.assertEqual(baseline["window"]["default_days"], 100)
         self.assertEqual(creator["baseline_window_days"], 100)
         self.assertEqual(formula["history_context_days"], 100)
-        self.assertEqual(policy["minimum_history_days"], 98)
+        self.assertEqual(policy["minimum_history_days"], 91)
         self.assertEqual(policy["minimum_evaluation_days"], 28)
         self.assertEqual(policy["holdout_days"], 7)
-        self.assertEqual(baseline_worker._formula_v4_minimum_history_days(), 98)
+        self.assertEqual(baseline_worker._formula_v4_minimum_history_days(), 91)
+
+    def test_replay_accepts_91_day_requested_window_with_configured_endpoint_lag(self):
+        from scripts.replay_formula_v4 import _has_minimum_history_span
+
+        day_ms = 86_400_000
+        max_lag_ms = 30 * 60_000
+        first_ms = max_lag_ms
+        last_ms = 91 * day_ms - max_lag_ms - 120_000
+
+        self.assertTrue(
+            _has_minimum_history_span(first_ms, last_ms, 91, max_lag_ms)
+        )
+        self.assertFalse(
+            _has_minimum_history_span(first_ms, 90 * day_ms - max_lag_ms - 120_000, 91, max_lag_ms)
+        )
+
+    def test_derived_minimum_tracks_larger_selection_and_holdout_windows(self):
+        from collector_v4.baseline_source import formula_v4_minimum_history_days
+
+        formula = {
+            "history_weeks": 6,
+            "calibration_fallback_days": 14,
+            "level_profile_policy": {
+                "minimum_evaluation_days": 29,
+                "holdout_days": 7,
+                "minimum_history_days": 92,
+            },
+        }
+        self.assertEqual(formula_v4_minimum_history_days(formula), 92)
+
+        formula["level_profile_policy"]["minimum_history_days"] = 91
+        with self.assertRaisesRegex(ValueError, "92-day minimum"):
+            formula_v4_minimum_history_days(formula)
+
+    def test_formula_v4_minimum_history_policy_rejects_less_than_91_days(self):
+        invalid_config = {
+            "algorithm": {
+                "formula_v3": {
+                    "level_profile_policy": {"minimum_history_days": 90}
+                }
+            }
+        }
+        with patch.object(baseline_worker, "_read_json", return_value=invalid_config):
+            with self.assertRaisesRegex(ValueError, "below the 91-day minimum"):
+                baseline_worker._formula_v4_minimum_history_days()
 
     def test_visual_checkpoint_preparation_does_not_require_alert_or_calibration_ready(self):
         """Finite seasonal curves must be usable even if alert calibration is not READY."""

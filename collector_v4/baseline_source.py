@@ -29,6 +29,49 @@ FUTURE_TOLERANCE_MS = 120_000
 EXCLUDED_QUALITY = {"stale", "future_timestamp", "conflict", "interpolated", "invalid"}
 
 
+def formula_v4_minimum_history_days(formula_config: dict[str, Any]) -> int:
+    """Derive and validate the minimum source history from the active Replay policy.
+
+    Current minimum: 6 weekly-reference warm-up weeks + 14-day fallback
+    calibration + 28-day selection + 7-day holdout = 91 days. If any of those
+    policy windows are increased later, the required minimum rises with them.
+    The configured minimum may be more conservative, but never lower.
+    """
+    if not isinstance(formula_config, dict):
+        raise ValueError("Formula V4 configuration must be an object.")
+    policy = formula_config.get("level_profile_policy")
+    policy = policy if isinstance(policy, dict) else {}
+    try:
+        history_weeks = int(formula_config.get("history_weeks", 6))
+        fallback_days = float(formula_config.get("calibration_fallback_days", 14))
+        selection_days = int(policy.get("minimum_evaluation_days", 28))
+        holdout_days = int(policy.get("holdout_days", 7))
+        configured_value = policy.get("minimum_history_days", 91)
+        if isinstance(configured_value, bool):
+            raise ValueError("minimum_history_days must be an integer.")
+        configured_days = int(configured_value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"Formula V4 history policy is invalid: {exc}") from exc
+
+    if history_weeks != 6:
+        raise ValueError("Formula V4 currently requires exactly six seasonal-reference weeks.")
+    if not math.isfinite(fallback_days) or fallback_days <= 0:
+        raise ValueError("Formula V4 fallback calibration days must be finite and positive.")
+    if selection_days < 28 or holdout_days < 7:
+        raise ValueError("Formula V4 requires at least 28 selection days and 7 holdout days.")
+
+    derived_minimum = math.ceil(
+        history_weeks * 7 + fallback_days + selection_days + holdout_days
+    )
+    if configured_days < derived_minimum:
+        raise ValueError(
+            f"Formula V4 minimum_history_days={configured_days} cannot be below the "
+            f"{derived_minimum}-day minimum derived from the active reference, "
+            "fallback-calibration, selection and holdout windows."
+        )
+    return configured_days
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
@@ -746,6 +789,61 @@ def _read_window_slot_coverage(
                     first_slot_index, last_slot_index,
                 ),
             ).fetchone()
+
+            # Distinguish genuinely absent source timestamps from rows present
+            # in SQLite but excluded by quality/conflict policy. Hot/Cold overlap
+            # is deduplicated by timestamp before these diagnostics are counted.
+            quality_rows = conn.execute(
+                """
+                WITH all_rows AS (
+                    SELECT timestamp_ms,COALESCE(grid_status,'unknown') AS grid_status
+                    FROM raw_points WHERE timestamp_ms>=? AND timestamp_ms<=?
+                    UNION ALL
+                    SELECT timestamp_ms,COALESCE(grid_status,'unknown') AS grid_status
+                    FROM cold_db.raw_points WHERE timestamp_ms>=? AND timestamp_ms<=?
+                ),
+                all_conflicts AS (
+                    SELECT timestamp_ms FROM conflicts
+                    WHERE timestamp_ms>=? AND timestamp_ms<=?
+                    UNION
+                    SELECT timestamp_ms FROM cold_db.conflicts
+                    WHERE timestamp_ms>=? AND timestamp_ms<=?
+                ),
+                per_timestamp AS (
+                    SELECT r.timestamp_ms,
+                           CASE
+                             WHEN MAX(CASE WHEN c.timestamp_ms IS NOT NULL THEN 1 ELSE 0 END)=1
+                             THEN 'conflict'
+                             WHEN MAX(CASE WHEN r.grid_status NOT IN
+                               ('stale','future_timestamp','conflict','interpolated','invalid')
+                               THEN 1 ELSE 0 END)=1
+                             THEN 'eligible'
+                             ELSE MIN(r.grid_status)
+                           END AS quality
+                    FROM all_rows r
+                    LEFT JOIN all_conflicts c ON c.timestamp_ms=r.timestamp_ms
+                    GROUP BY r.timestamp_ms
+                )
+                SELECT quality,COUNT(*) FROM per_timestamp GROUP BY quality
+                """,
+                (lower_ms, upper_ms, lower_ms, upper_ms,
+                 lower_ms, upper_ms, lower_ms, upper_ms),
+            ).fetchall()
+            quality_counts = {
+                str(quality): int(count) for quality, count in quality_rows
+            }
+            conflict_count = int(conn.execute(
+                """
+                SELECT COUNT(DISTINCT timestamp_ms) FROM (
+                    SELECT timestamp_ms FROM conflicts
+                    WHERE timestamp_ms>=? AND timestamp_ms<=?
+                    UNION
+                    SELECT timestamp_ms FROM cold_db.conflicts
+                    WHERE timestamp_ms>=? AND timestamp_ms<=?
+                )
+                """,
+                (lower_ms, upper_ms, lower_ms, upper_ms),
+            ).fetchone()[0] or 0)
         finally:
             conn.rollback()
             conn.close()
@@ -760,6 +858,12 @@ def _read_window_slot_coverage(
         "coverage_ratio": round(min(1.0, observed / expected), 6),
         "first_timestamp_ms": int(row[1]) if row[1] is not None else None,
         "last_timestamp_ms": int(row[2]) if row[2] is not None else None,
+        "raw_timestamp_count": int(sum(quality_counts.values())),
+        "eligible_timestamp_count": int(quality_counts.get("eligible", 0)),
+        "excluded_quality_counts": {
+            key: value for key, value in quality_counts.items() if key != "eligible"
+        },
+        "conflict_timestamp_count": conflict_count,
     }
 
 
@@ -1012,6 +1116,10 @@ def read_initial_backfill_health(
                     "required_window_missing_slots": window_audit["missing_slots"],
                     "required_window_first_timestamp_ms": window_audit["first_timestamp_ms"],
                     "required_window_last_timestamp_ms": window_audit["last_timestamp_ms"],
+                    "required_window_raw_timestamp_count": window_audit["raw_timestamp_count"],
+                    "required_window_eligible_timestamp_count": window_audit["eligible_timestamp_count"],
+                    "required_window_excluded_quality_counts": window_audit["excluded_quality_counts"],
+                    "required_window_conflict_timestamp_count": window_audit["conflict_timestamp_count"],
                     "required_window_minimum_coverage_ratio": minimum_coverage_ratio,
                     "required_window_span_ready": span_ready,
                 })
@@ -1031,6 +1139,8 @@ def read_initial_backfill_health(
                     row = chunk_rows.get((range_start, range_end))
                     chunk_status = str(row["status"] if row else "missing").casefold()
                     required_counts[chunk_status] += 1
+                    chunk_retry_at: datetime | None = None
+                    chunk_retry_due: bool | None = None
                     if chunk_status == "blocked":
                         required_blocked += 1
                     elif chunk_status in {"failed", "partial", "in_progress", "missing"}:
@@ -1039,6 +1149,7 @@ def read_initial_backfill_health(
                             # Collector V4 reconstructs absent initial ledger rows
                             # from the durable Initial Backfill bounds on its next cycle.
                             required_due += 1
+                            chunk_retry_due = True
                         else:
                             delay = store._retry_delay_seconds(
                                 int(row["attempts"] or 0),
@@ -1046,21 +1157,27 @@ def read_initial_backfill_health(
                                 int(row["missing_points"] or 0),
                             )
                             updated_at = str(row["updated_at_utc"] or "")
-                            if store._retry_due(updated_at, delay, now):
+                            chunk_retry_due = store._retry_due(updated_at, delay, now)
+                            updated_dt = _parse_utc_datetime(updated_at)
+                            if updated_dt is not None:
+                                chunk_retry_at = updated_dt + timedelta(seconds=delay)
+                            if chunk_retry_due:
                                 required_due += 1
                             else:
                                 required_backoff += 1
-                                updated_dt = _parse_utc_datetime(updated_at)
-                                if updated_dt is not None:
-                                    next_retry_times.append(
-                                        updated_dt + timedelta(seconds=delay)
-                                    )
+                                if chunk_retry_at is not None:
+                                    next_retry_times.append(chunk_retry_at)
                     if chunk_status != "success" and len(required_unresolved) < 12:
                         required_unresolved.append({
                             "from_ms": range_start,
                             "to_ms": range_end,
                             "status": chunk_status,
                             "attempts": int(row["attempts"] or 0) if row else 0,
+                            "retry_due": chunk_retry_due,
+                            "retry_at_utc": (
+                                chunk_retry_at.isoformat(timespec="seconds").replace("+00:00", "Z")
+                                if chunk_retry_at else None
+                            ),
                             "last_error": str(row["last_error"] or "")[:400] if row else "No ledger row",
                             "updated_at_utc": row["updated_at_utc"] if row else None,
                         })
@@ -1132,6 +1249,82 @@ def read_initial_backfill_health(
     return health
 
 
+def read_paired_model_window_health(
+    graphs: dict[str, dict[str, Any]],
+    *,
+    project_root: Path = ROOT,
+    target_days: int = 100,
+    minimum_days: int = 91,
+    minimum_coverage_ratio: float = 0.98,
+    upper_ms: int | None = None,
+) -> tuple[dict[str, dict[str, Any]], int, int, int]:
+    """Prefer the configured context, but accept a fully verified 91-day pair.
+
+    Both operational graphs always use the same exact window. The configured
+    context remains preferred; the minimum fallback is derived from the active
+    Formula V4 reference, fallback-calibration, selection and holdout windows
+    (91 days with the current policy). Coverage and source-span checks are unchanged.
+    """
+    target = int(target_days)
+    minimum = int(minimum_days)
+    if minimum < 91 or target < minimum:
+        raise ValueError("Formula V4 paired history window must satisfy 91 <= minimum <= target days.")
+    if not graphs:
+        raise ValueError("At least one registered graph is required for paired history readiness.")
+
+    window_upper = int(
+        upper_ms if upper_ms is not None
+        else datetime.now(timezone.utc).timestamp() * 1000
+    )
+    preferred_readiness: dict[str, dict[str, Any]] = {}
+
+    for days in dict.fromkeys((target, minimum)):
+        window_lower = window_upper - days * DAY_MS
+        readiness: dict[str, dict[str, Any]] = {}
+        for series_id, graph in sorted(graphs.items()):
+            health = read_initial_backfill_health(
+                graph,
+                project_root=project_root,
+                required_from_ms=window_lower,
+                required_to_ms=window_upper,
+                minimum_coverage_ratio=minimum_coverage_ratio,
+            )
+            health["preferred_window_days"] = target
+            health["effective_window_days"] = days
+            health["minimum_history_days"] = minimum
+            health["window_fallback_used"] = days < target
+            if preferred_readiness and series_id in preferred_readiness:
+                preferred = preferred_readiness[series_id]
+                health["preferred_window_coverage_ratio"] = preferred.get(
+                    "required_window_coverage_ratio"
+                )
+                health["preferred_window_missing_slots"] = preferred.get(
+                    "required_window_missing_slots"
+                )
+            readiness[series_id] = health
+
+        if all(item.get("ready") is True for item in readiness.values()):
+            return readiness, window_lower, window_upper, days
+        if days == target:
+            preferred_readiness = readiness
+        else:
+            # When neither window is ready, report the minimum viable window.
+            # This distinguishes a true 91-day data shortage from older gaps
+            # that can safely remain outside the selected model context.
+            for series_id, health in readiness.items():
+                preferred = preferred_readiness.get(series_id) or {}
+                health["preferred_window_coverage_ratio"] = preferred.get(
+                    "required_window_coverage_ratio"
+                )
+                health["preferred_window_missing_slots"] = preferred.get(
+                    "required_window_missing_slots"
+                )
+            return readiness, window_lower, window_upper, days
+
+    # target == minimum: the single attempted window was not ready.
+    return preferred_readiness, window_upper - minimum * DAY_MS, window_upper, minimum
+
+
 def _initial_backfill_not_ready_message(series_id: str, health: dict[str, Any]) -> str:
     counts = health.get("initial_chunk_status_counts") or {}
     required_counts = health.get("required_window_chunk_status_counts") or {}
@@ -1143,6 +1336,10 @@ def _initial_backfill_not_ready_message(series_id: str, health: dict[str, Any]) 
         details.append(f"ledger_error={health['ledger_error']}")
     details.extend([
         f"readiness_basis={health.get('readiness_basis', 'exact_initial_backfill_ledger')}",
+        f"effective_window_days={health.get('effective_window_days')}",
+        f"preferred_window_days={health.get('preferred_window_days')}",
+        f"window_fallback_used={health.get('window_fallback_used')}",
+        f"preferred_window_coverage={health.get('preferred_window_coverage_ratio')}",
         f"metadata_available={health.get('metadata_available')}",
         f"status={health.get('initial_collection_status')}",
         f"last_collection_status={health.get('last_collection_status')}",
@@ -1160,6 +1357,14 @@ def _initial_backfill_not_ready_message(series_id: str, health: dict[str, Any]) 
             f"{health.get('required_window_expected_slots')}; "
             f"missing_slots={health.get('required_window_missing_slots')}; "
             f"span_ready={health.get('required_window_span_ready')})"
+        )
+        details.append(
+            f"raw_timestamps={health.get('required_window_raw_timestamp_count')}; "
+            f"eligible_timestamps={health.get('required_window_eligible_timestamp_count')}; "
+            f"excluded_quality={health.get('required_window_excluded_quality_counts')}; "
+            f"conflict_timestamps={health.get('required_window_conflict_timestamp_count')}; "
+            f"first_eligible_ms={health.get('required_window_first_timestamp_ms')}; "
+            f"last_eligible_ms={health.get('required_window_last_timestamp_ms')}"
         )
         details.extend([
             f"required_chunk_statuses={required_counts}",
@@ -1214,12 +1419,12 @@ def create_graph_snapshot(
     formula_config = (
         (baseline_config.get("algorithm") or {}).get("formula_v3") or {}
     )
-    profile_policy = formula_config.get("level_profile_policy") or {}
-    minimum_history_days = int(profile_policy.get("minimum_history_days") or 98)
+    minimum_history_days = formula_v4_minimum_history_days(formula_config)
     minimum_coverage = float(formula_config.get("minimum_source_coverage_ratio") or 0.98)
-    if minimum_history_days < 98 or int(upper_ms) - int(lower_ms) < minimum_history_days * DAY_MS:
+    if int(upper_ms) - int(lower_ms) < minimum_history_days * DAY_MS:
         raise RuntimeError(
-            f"Collector V4 Snapshot window must contain at least {minimum_history_days} days."
+            f"Collector V4 Snapshot window must contain at least {minimum_history_days} days "
+            "(derived from the active Formula V4 history policy)."
         )
     if not math.isfinite(minimum_coverage) or not 0.0 < minimum_coverage <= 1.0:
         raise RuntimeError("Formula V4 minimum_source_coverage_ratio is invalid.")

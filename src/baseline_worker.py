@@ -116,17 +116,12 @@ def _read_json(path: Path) -> dict[str, Any] | None:
 
 
 def _formula_v4_minimum_history_days() -> int:
-    """Read the single configured minimum span used by the paired profile replay."""
+    """Return the shared minimum derived from reference, calibration and replay windows."""
+    from collector_v4.baseline_source import formula_v4_minimum_history_days
+
     baseline = _read_json(ROOT / "config" / "baseline.json") or {}
     formula = ((baseline.get("algorithm") or {}).get("formula_v3") or {})
-    policy = formula.get("level_profile_policy") if isinstance(formula, dict) else {}
-    value = (policy or {}).get("minimum_history_days", 98)
-    if isinstance(value, bool):
-        raise ValueError("Formula V4 minimum_history_days must be an integer.")
-    days = int(value)
-    if days < 98:
-        raise ValueError("Formula V4 minimum_history_days cannot be below 98.")
-    return days
+    return formula_v4_minimum_history_days(formula)
 
 
 def _panel_for_folder(folder: str) -> dict[str, str]:
@@ -1488,7 +1483,8 @@ def _wait_for_collector_v4_readiness(
     progress_path: Path,
     stop_file: Path,
     poll_interval_seconds: int = 30,
-) -> tuple[dict[str, dict[str, Any]], int, int]:
+    selected_baseline_window_days: int | None = None,
+) -> tuple[dict[str, dict[str, Any]], int, int, int]:
     """Wait cheaply for the paired rolling source window, then return its exact bounds.
 
     The wait is cancellable, re-reads both graph health records on every pass,
@@ -1496,7 +1492,7 @@ def _wait_for_collector_v4_readiness(
     connections or locks while sleeping and never starts Replay on incomplete data.
     """
     from collector_v4.baseline_source import (
-        read_initial_backfill_health,
+        read_paired_model_window_health,
         _initial_backfill_not_ready_message,
     )
 
@@ -1513,37 +1509,45 @@ def _wait_for_collector_v4_readiness(
         # Recompute the rolling window on every check. A fixed window captured
         # before a multi-day wait would eventually become stale and misstate coverage.
         window_upper_ms = int(time.time() * 1000)
-        window_lower_ms = window_upper_ms - int(history_context_days) * 86_400_000
-        readiness: dict[str, dict[str, Any]] = {}
-
+        minimum_history_days = _formula_v4_minimum_history_days()
+        available_graphs = {
+            str(panel.get("series_id") or ""): registry[str(panel.get("series_id") or "")]
+            for panel in expected_panels
+            if str(panel.get("series_id") or "") in registry
+        }
+        try:
+            readiness, window_lower_ms, window_upper_ms, effective_window_days = (
+                read_paired_model_window_health(
+                    available_graphs,
+                    project_root=project_root,
+                    target_days=int(history_context_days),
+                    minimum_days=minimum_history_days,
+                    minimum_coverage_ratio=minimum_source_coverage,
+                    upper_ms=window_upper_ms,
+                )
+            )
+        except Exception as exc:
+            readiness = {}
+            window_lower_ms = window_upper_ms - minimum_history_days * 86_400_000
+            effective_window_days = minimum_history_days
+            for panel in expected_panels:
+                series_id = str(panel.get("series_id") or "")
+                readiness[series_id] = {
+                    "ready": False,
+                    "metadata_available": False,
+                    "recovery_state": "health_check_error",
+                    "window_coverage_error": f"{type(exc).__name__}: {exc}",
+                    "next_action": "The paired source readiness check failed temporarily; it will be retried.",
+                }
         for panel in expected_panels:
             series_id = str(panel.get("series_id") or "")
-            graph = registry.get(series_id)
-            if graph is None:
-                health = {
+            if series_id not in readiness:
+                readiness[series_id] = {
                     "ready": False,
                     "metadata_available": False,
                     "recovery_state": "series_unregistered",
                     "next_action": "Register the selected Collector V4 graph before building its Baseline.",
                 }
-            else:
-                try:
-                    health = read_initial_backfill_health(
-                        graph,
-                        project_root=project_root,
-                        required_from_ms=window_lower_ms,
-                        required_to_ms=window_upper_ms,
-                        minimum_coverage_ratio=minimum_source_coverage,
-                    )
-                except Exception as exc:
-                    health = {
-                        "ready": False,
-                        "metadata_available": False,
-                        "recovery_state": "health_check_error",
-                        "window_coverage_error": f"{type(exc).__name__}: {exc}",
-                        "next_action": "The source readiness check failed temporarily; it will be retried.",
-                    }
-            readiness[series_id] = health
 
         check_count += 1
         not_ready = [
@@ -1555,7 +1559,14 @@ def _wait_for_collector_v4_readiness(
         manifest["readiness_check_count"] = check_count
         manifest["last_readiness_check_at_utc"] = _utc_now()
         manifest["readiness_window"] = {
-            "days": int(history_context_days),
+            "days": int(effective_window_days),
+            "target_days": int(history_context_days),
+            "minimum_days": int(minimum_history_days),
+            "fallback_used": bool(effective_window_days < history_context_days),
+            "selected_baseline_window_days": (
+                int(selected_baseline_window_days)
+                if selected_baseline_window_days is not None else None
+            ),
             "from_ms": int(window_lower_ms),
             "to_ms": int(window_upper_ms),
             "minimum_source_coverage_ratio": float(minimum_source_coverage),
@@ -1568,9 +1579,13 @@ def _wait_for_collector_v4_readiness(
             manifest.pop("next_action", None)
             manifest.pop("next_readiness_check_at_utc", None)
             manifest["current_stage"] = "snapshotting_collector_v4"
-            return readiness, window_lower_ms, window_upper_ms
+            return readiness, window_lower_ms, window_upper_ms, effective_window_days
 
         manifest["waiting_reason"] = " | ".join(not_ready)
+        manifest["readiness_window"]["minimum_policy"] = (
+            "42-day seasonal reference warm-up + 14-day fallback calibration "
+            "+ 28-day selection + 7-day holdout = 91 days"
+        )
         manifest["next_action"] = " | ".join(
             f"{series_id}: {health.get('next_action') or 'Waiting for source history.'}"
             for series_id, health in readiness.items()
@@ -1764,6 +1779,8 @@ def run_worker(args: argparse.Namespace) -> int:
 
             profile_replay_applied = False
             collector_v4_snapshots: dict[str, dict[str, Any]] = {}
+            effective_baseline_window_days = int(args.window_days)
+            effective_history_days = None
             if collector_v4_mode:
                 minimum_history_days = _formula_v4_minimum_history_days()
                 if args.window_days < minimum_history_days:
@@ -1822,8 +1839,6 @@ def run_worker(args: argparse.Namespace) -> int:
             if collector_v4_mode:
                 from collector_v4.baseline_source import (
                     create_graph_snapshot,
-                    read_initial_backfill_health,
-                    _initial_backfill_not_ready_message,
                     load_v4_registry,
                 )
 
@@ -1850,7 +1865,7 @@ def run_worker(args: argparse.Namespace) -> int:
                 # calculation. It automatically resumes the same run when the
                 # Collector fills the required history.
                 v4_registry = load_v4_registry(ROOT)
-                readiness, snapshot_lower_ms, snapshot_upper_ms = (
+                readiness, snapshot_lower_ms, snapshot_upper_ms, effective_history_days = (
                     _wait_for_collector_v4_readiness(
                         expected_panels=expected,
                         registry=v4_registry,
@@ -1862,14 +1877,27 @@ def run_worker(args: argparse.Namespace) -> int:
                         progress_path=progress_path,
                         stop_file=stop_file,
                         poll_interval_seconds=30,
+                        selected_baseline_window_days=int(args.window_days),
                     )
                 )
                 manifest["collector_v4_initial_backfill_readiness"] = readiness
+                effective_baseline_window_days = min(
+                    int(args.window_days), int(effective_history_days)
+                )
                 manifest["readiness_window"] = {
-                    "days": history_context_days,
+                    "days": int(effective_history_days),
+                    "target_days": int(history_context_days),
+                    "minimum_days": int(minimum_history_days),
+                    "fallback_used": bool(effective_history_days < history_context_days),
+                    "selected_baseline_window_days": int(args.window_days),
+                    "effective_baseline_window_days": int(effective_baseline_window_days),
                     "from_ms": snapshot_lower_ms,
                     "to_ms": snapshot_upper_ms,
                     "minimum_source_coverage_ratio": minimum_source_coverage,
+                    "minimum_policy": (
+                        "42-day seasonal reference warm-up + 14-day fallback calibration "
+                        "+ 28-day selection + 7-day holdout = 91 days"
+                    ),
                 }
                 manifest["current_stage"] = "snapshotting_collector_v4"
                 _emit(
@@ -1947,7 +1975,7 @@ def run_worker(args: argparse.Namespace) -> int:
                     ):
                         raise RuntimeError(
                             f"{series_id}: source history does not span the requested "
-                            f"{history_context_days}-day Baseline window "
+                            f"{int((snapshot_upper_ms - snapshot_lower_ms) / 86_400_000)}-day Baseline window "
                             f"(first={first_source_ms}, last={last_source_ms})."
                         )
 
@@ -2010,7 +2038,7 @@ def run_worker(args: argparse.Namespace) -> int:
                 try:
                     _run_manual(
                         folder=folder,
-                        window_days=args.window_days,
+                        window_days=effective_baseline_window_days,
                         manifest=manifest,
                         manifest_path=manifest_path,
                         progress_path=progress_path,

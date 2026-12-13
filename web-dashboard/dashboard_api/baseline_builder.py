@@ -56,7 +56,8 @@ if str(PROJECT_ROOT) not in sys.path:
 from process_utils import is_process_alive
 from dashboard_api.web_dashboard_live_formula_v3 import build_live_formula_v3_shadow
 from collector_v4.baseline_source import (
-    load_v4_registry, read_graph_revision_token, read_initial_backfill_health,
+    load_v4_registry, read_graph_revision_token,
+    read_paired_model_window_health, formula_v4_minimum_history_days,
     _initial_backfill_not_ready_message,
 )
 
@@ -550,9 +551,7 @@ def _info_payload() -> dict[str, Any]:
             "maximum_window_days": MAX_WINDOW_DAYS,
             "max_fill_missing_points": int(creator.get("max_fill_missing_points") or 2),
             "reference_workers": int(formula_cfg.get("reference_workers") or 5),
-            "formula_v4_replay_minimum_history_days": int(
-                (formula_cfg.get("level_profile_policy") or {}).get("minimum_history_days") or 98
-            ),
+            "formula_v4_replay_minimum_history_days": formula_v4_minimum_history_days(formula_cfg),
             "formula_v4_history_context_days": int(formula_cfg.get("history_context_days") or 100),
             "formula_v3": formula_cfg,
             "timezone": str(_read_json(PROJECT_ROOT / "history_collector" / "config.json").get("timezone") or "Asia/Tehran"),
@@ -815,7 +814,7 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
         raise BaselineStudioError("Unsupported Baseline source_type.")
     if collector_v4_mode:
         minimum_replay_days = int(
-            info["settings"].get("formula_v4_replay_minimum_history_days") or 98
+            info["settings"].get("formula_v4_replay_minimum_history_days") or 91
         )
         if window_days < minimum_replay_days:
             raise BaselineStudioError(
@@ -1899,39 +1898,47 @@ def _shadow_initial_backfill_gate(series_ids: list[str]) -> dict[str, Any] | Non
     formula_config = (
         (baseline_config.get("algorithm") or {}).get("formula_v3") or {}
     )
-    history_days = max(98, int(formula_config.get("history_context_days") or 100))
+    minimum_days = formula_v4_minimum_history_days(formula_config)
+    target_days = max(minimum_days, int(formula_config.get("history_context_days") or 100))
     minimum_coverage = float(formula_config.get("minimum_source_coverage_ratio") or 0.98)
     if not 0.0 < minimum_coverage <= 1.0:
         raise BaselineStudioError("Formula V4 minimum_source_coverage_ratio is invalid.")
-    window_upper_ms = int(time.time() * 1000)
-    window_lower_ms = window_upper_ms - history_days * 86_400_000
 
-    for series_id in sorted(requested_ids):
-        graph = registry.get(series_id)
-        if graph is None:
-            blocked[series_id] = {
-                "ready": False,
-                "metadata_available": False,
-                "initial_collection_status": "series_unregistered",
-            }
-            continue
+    available_graphs = {
+        series_id: registry[series_id]
+        for series_id in sorted(requested_ids)
+        if series_id in registry
+    }
+    for series_id in sorted(requested_ids - set(available_graphs)):
+        blocked[series_id] = {
+            "ready": False,
+            "metadata_available": False,
+            "initial_collection_status": "series_unregistered",
+        }
+    if available_graphs:
         try:
-            health = read_initial_backfill_health(
-                graph,
-                project_root=PROJECT_ROOT,
-                required_from_ms=window_lower_ms,
-                required_to_ms=window_upper_ms,
-                minimum_coverage_ratio=minimum_coverage,
+            readiness, window_lower_ms, window_upper_ms, effective_days = (
+                read_paired_model_window_health(
+                    available_graphs,
+                    project_root=PROJECT_ROOT,
+                    target_days=target_days,
+                    minimum_days=minimum_days,
+                    minimum_coverage_ratio=minimum_coverage,
+                )
             )
+            for series_id, health in readiness.items():
+                health["paired_window_effective_days"] = effective_days
+                health["paired_window_target_days"] = target_days
+                if not health.get("ready"):
+                    blocked[series_id] = health
         except Exception as exc:
-            health = {
-                "ready": False,
-                "metadata_available": False,
-                "initial_collection_status": "health_check_error",
-                "metadata_error": f"{type(exc).__name__}: {exc}",
-            }
-        if not health.get("ready"):
-            blocked[series_id] = health
+            for series_id in available_graphs:
+                blocked[series_id] = {
+                    "ready": False,
+                    "metadata_available": False,
+                    "initial_collection_status": "health_check_error",
+                    "metadata_error": f"{type(exc).__name__}: {exc}",
+                }
 
     if not blocked:
         return None
@@ -1960,6 +1967,10 @@ def _shadow_initial_backfill_gate(series_ids: list[str]) -> dict[str, Any] | Non
                 "current_window_coverage": health.get("required_window_coverage_ratio"),
                 "current_window_missing_slots": health.get("required_window_missing_slots"),
                 "minimum_window_coverage": health.get("required_window_minimum_coverage_ratio"),
+                "effective_window_days": health.get("effective_window_days"),
+                "preferred_window_days": health.get("preferred_window_days"),
+                "window_fallback_used": health.get("window_fallback_used"),
+                "preferred_window_coverage": health.get("preferred_window_coverage_ratio"),
             }
         items[series_id] = {
             "status": "shadow_warmup",

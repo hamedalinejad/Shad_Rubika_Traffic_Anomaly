@@ -10,7 +10,7 @@ import tempfile
 import time
 from decimal import Decimal, InvalidOperation
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from history_collector.storage import write_json_atomic
 
@@ -155,13 +155,30 @@ class GraphStore:
             yield
 
     @staticmethod
+    @contextmanager
     def _connect(path: Path):
+        """Open one SQLite connection and always close it after commit/rollback.
+
+        ``sqlite3.Connection`` implements a transaction context manager, but its
+        ``__exit__`` does not close the file handle. The previous helper returned
+        a bare connection and every ``with self._connect(...)`` therefore left
+        handles to garbage collection. Collector cycles and repeated readiness
+        checks could accumulate connections unnecessarily.
+        """
         path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(path, timeout=30)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=FULL")
-        conn.execute("PRAGMA busy_timeout=30000")
-        return conn
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=FULL")
+            conn.execute("PRAGMA busy_timeout=30000")
+            try:
+                yield conn
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        finally:
+            conn.close()
 
     def _init(self, path: Path) -> None:
         with self._connect(path) as conn:
@@ -1410,6 +1427,81 @@ class GraphStore:
             "successful_chunks_deleted": max(0, int(chunks)),
             "conflict_observations_compacted": max(0, int(compacted_conflicts)),
         }
+
+    def activate_adaptive_historical_recovery(self, *, version: int = 1) -> int:
+        """One-time release of historical retry backoff when adaptive range recovery ships.
+
+        Existing V8/V9 chunks may be sleeping for a long backoff after repeated
+        empty five-day requests. The new collector can probe those ranges safely
+        in daily slices, so release each existing partial/failed historical chunk
+        once without resetting its cumulative attempt counter or touching raw data.
+        Original timestamps and retry delays are preserved in metadata for audit.
+        """
+        version = max(1, int(version))
+        metadata = json.loads(self.metadata_path.read_text(encoding="utf-8-sig"))
+        if not isinstance(metadata, dict):
+            raise ValueError("Collector V4 metadata must be a JSON object.")
+        try:
+            current_version = int(metadata.get("adaptive_historical_recovery_version") or 0)
+        except (TypeError, ValueError, OverflowError):
+            current_version = 0
+        if current_version >= version:
+            return 0
+
+        now = datetime.now(timezone.utc)
+        now_text = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        audit_rows: list[dict[str, object]] = []
+        updated_count = 0
+        with self._connect(self.hot_path) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                """SELECT start_ms,end_ms,status,attempts,expected_points,
+                          missing_points,updated_at_utc
+                   FROM collection_chunks
+                   WHERE historical_backfill=1
+                     AND status IN ('failed','partial','in_progress')
+                     AND attempts>=12
+                   ORDER BY start_ms"""
+            ).fetchall()
+            for row in rows:
+                delay = self._retry_delay_seconds(
+                    row["attempts"], row["expected_points"], row["missing_points"]
+                )
+                original_updated = str(row["updated_at_utc"] or "")
+                try:
+                    parsed = datetime.fromisoformat(original_updated.replace("Z", "+00:00"))
+                    if parsed.tzinfo is None:
+                        parsed = parsed.replace(tzinfo=timezone.utc)
+                    due_at = parsed.astimezone(timezone.utc) + timedelta(seconds=delay)
+                except (TypeError, ValueError, OverflowError):
+                    due_at = now - timedelta(seconds=1)
+                if due_at > now:
+                    # Move only the scheduler timestamp; keep the original attempt
+                    # count, coverage counters, raw rows and last_error unchanged.
+                    forced_due_at = now - timedelta(seconds=max(1.0, delay + 1.0))
+                    conn.execute(
+                        """UPDATE collection_chunks SET updated_at_utc=?
+                           WHERE start_ms=? AND end_ms=? AND historical_backfill=1
+                             AND status IN ('failed','partial','in_progress')""",
+                        (
+                            forced_due_at.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                            int(row["start_ms"]), int(row["end_ms"]),
+                        ),
+                    )
+                    updated_count += 1
+                    audit_rows.append({
+                        "start_ms": int(row["start_ms"]),
+                        "end_ms": int(row["end_ms"]),
+                        "status": str(row["status"]),
+                        "attempts": int(row["attempts"]),
+                        "original_updated_at_utc": original_updated,
+                        "previous_retry_delay_seconds": int(delay),
+                    })
+        metadata["adaptive_historical_recovery_version"] = version
+        metadata["adaptive_historical_recovery_activated_at_utc"] = now_text
+        metadata["adaptive_historical_recovery_requeued_chunks"] = audit_rows
+        self._write_metadata(metadata)
+        return updated_count
 
     def retry_exhausted_chunks(self) -> int:
         """Explicitly re-queue blocked chunks and failures at the automatic retry ceiling."""

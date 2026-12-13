@@ -42,13 +42,13 @@ class BaselineWorkerReadinessTests(unittest.TestCase):
             manifest = {}
             with patch(
                 "collector_v4.baseline_source.read_initial_backfill_health",
-                side_effect=[not_ready, ready],
+                side_effect=[not_ready, not_ready, not_ready, ready],
             ) as health_check, patch.object(
                 baseline_worker, "_emit"
             ) as emit, patch.object(
                 baseline_worker.time, "sleep"
             ) as sleep:
-                result, lower_ms, upper_ms = baseline_worker._wait_for_collector_v4_readiness(
+                result, lower_ms, upper_ms, effective_days = baseline_worker._wait_for_collector_v4_readiness(
                     expected_panels=[panel],
                     registry={"SHAD_RUBIKA_TRAFFIC": graph},
                     project_root=temp_path,
@@ -62,11 +62,12 @@ class BaselineWorkerReadinessTests(unittest.TestCase):
                 )
 
             self.assertTrue(result["SHAD_RUBIKA_TRAFFIC"]["ready"])
-            self.assertEqual(health_check.call_count, 2)
+            self.assertEqual(health_check.call_count, 4)
             self.assertEqual(emit.call_count, 1)
             self.assertEqual(emit.call_args.kwargs["stage"], "waiting_for_initial_backfill")
             self.assertEqual(sleep.call_count, 15)
-            self.assertLessEqual(upper_ms - lower_ms, 100 * 86_400_000)
+            self.assertEqual(effective_days, 91)
+            self.assertEqual(upper_ms - lower_ms, 91 * 86_400_000)
             self.assertEqual(manifest["readiness_check_count"], 2)
             self.assertIn("readiness_wait_completed_at_utc", manifest)
             self.assertNotIn("waiting_reason", manifest)

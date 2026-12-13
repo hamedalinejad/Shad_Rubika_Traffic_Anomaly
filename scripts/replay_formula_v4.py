@@ -26,7 +26,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "web-dashboard"))
 
-from collector_v4.baseline_source import load_v4_registry, read_graph_points
+from collector_v4.baseline_source import (
+    load_v4_registry, read_graph_points, formula_v4_minimum_history_days,
+)
 from dashboard_api.web_dashboard_live_formula_v3 import (
     _active_core_baseline_store,
     _apply_feed_freshness,
@@ -38,7 +40,6 @@ from src.baseline_v3_model import ALGORITHM_REVISION, build_formula_v3_walk_forw
 GRID_MS = 120_000
 DAY_MS = 86_400_000
 HISTORY_DAYS = 100
-MINIMUM_HISTORY_DAYS = 98
 CANDIDATE_WINDOWS_HOURS = (0.5, 1.0, 2.0, 4.0, 6.0)
 SELECTION_DAYS = 28
 HOLDOUT_DAYS = 7
@@ -48,6 +49,26 @@ PROFILE_APPLY_REQUIRED_SERIES = (
     "SHAD_RUBIKA_SESSIONS",
     "SHAD_RUBIKA_TRAFFIC",
 )
+
+
+def _has_minimum_history_span(
+    first_timestamp_ms: int,
+    last_timestamp_ms: int,
+    minimum_days: int,
+    max_source_lag_ms: int = 30 * 60_000,
+) -> bool:
+    """Match Collector readiness's bounded endpoint-lag tolerance.
+
+    A verified 91-day requested window can have an observed Min/Max span up to
+    the configured source lag shorter at each edge. Count the inclusive final
+    two-minute source interval as well; do not reject a valid 91-day snapshot
+    for harmless endpoint lag.
+    """
+    if minimum_days < 1 or last_timestamp_ms < first_timestamp_ms:
+        return False
+    observed_span_ms = int(last_timestamp_ms) - int(first_timestamp_ms)
+    tolerance_ms = 2 * max(0, int(max_source_lag_ms)) + GRID_MS
+    return observed_span_ms + tolerance_ms >= int(minimum_days) * DAY_MS
 
 
 def finite(value: Any) -> float | None:
@@ -1242,16 +1263,27 @@ def main() -> None:
         "minimum_days_between_profile_changes", MIN_DAYS_BETWEEN_CHANGES
     ))
     history_days = int(formula_cfg.get("history_context_days", HISTORY_DAYS))
-    minimum_history_days = int(level_policy.get("minimum_history_days", MINIMUM_HISTORY_DAYS))
+    minimum_history_days = formula_v4_minimum_history_days(formula_cfg)
     if (
         not candidate_windows or selection_days < 28 or holdout_days < 7
-        or minimum_history_days < 98 or history_days < minimum_history_days
+        or history_days < minimum_history_days
     ):
         raise SystemExit(
             "Formula V4 replay policy requires >=28 selection days, >=7 holdout days, "
-            "and >=98 days of history context."
+            "and >=91 days of history context (42-day reference warm-up + 14-day fallback calibration "
+            "+ 28-day selection + 7-day holdout)."
         )
     registry = load_v4_registry(ROOT)
+    try:
+        registry_config = json.loads(
+            (ROOT / "collector_v4" / "registry.json").read_text(encoding="utf-8-sig")
+        )
+        max_source_lag_ms = max(
+            30 * 60_000,
+            int(registry_config.get("max_source_lag_seconds", 1800)) * 1000,
+        )
+    except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError):
+        max_source_lag_ms = 30 * 60_000
     requested = args.series_id or sorted(registry.keys())
     unknown = sorted(set(requested) - set(registry))
     if unknown:
@@ -1338,11 +1370,14 @@ def main() -> None:
             prepared, series_id, core_baseline_store
         )
         latest_ms = int(prepared["baseline_slot_timestamp_ms"].iloc[-1])
-        if latest_ms - int(prepared["baseline_slot_timestamp_ms"].iloc[0]) < minimum_history_days * DAY_MS:
+        first_ms = int(prepared["baseline_slot_timestamp_ms"].iloc[0])
+        if not _has_minimum_history_span(
+            first_ms, latest_ms, minimum_history_days, max_source_lag_ms
+        ):
             report["series"][series_id] = {
                 "status": "INSUFFICIENT_HISTORY_CONTEXT",
                 "history_rows": len(prepared),
-                "history_span_days": round((latest_ms - int(prepared["baseline_slot_timestamp_ms"].iloc[0])) / DAY_MS, 2),
+                "history_span_days": round((latest_ms - first_ms) / DAY_MS, 2),
                 "required_context_days": minimum_history_days,
                 "collector_audit": source_audit,
             }
@@ -1358,9 +1393,9 @@ def main() -> None:
 
         # Selection begins 35 days before the latest sample. Quantile outputs
         # are needed for the 28-day Selection + 7-day Holdout, plus the
-        # configured fallback-calibration lookback before Selection. The model
-        # still accumulates all 100 days of causal history; only unused older
-        # quantile materialization is deferred.
+        # configured 14-day fallback-calibration lookback before Selection.
+        # Those calibration errors need the preceding 42-day seasonal-reference
+        # warm-up, giving a 91-day minimum. The preferred context remains 100 days.
         calibration_fallback_days = max(
             1.0, float(formula_cfg.get("calibration_fallback_days", 14))
         )
@@ -1656,7 +1691,7 @@ def main() -> None:
     write_json_atomic(json_path, report)
 
     print("READ-ONLY TELEMETRY SOURCE: Collector V4 Hot/Cold SQLite")
-    print(f"History context: {history_days} days · Minimum span: {minimum_history_days} days · Selection: {selection_days} days · Holdout: {holdout_days} days")
+    print(f"History context target: {history_days} days · Minimum actual span: {minimum_history_days} days · Selection: {selection_days} days · Holdout: {holdout_days} days")
     print(f"Series replayed: {len(report['series'])}")
     print(f"CSV: {csv_path}")
     print(f"JSON: {json_path}")

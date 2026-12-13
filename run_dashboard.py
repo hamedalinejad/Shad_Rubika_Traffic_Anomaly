@@ -53,143 +53,57 @@ def _find_free_port(host: str, start: int, tries: int = 30) -> int | None:
 
 
 def _collector_v4_startup_readiness() -> tuple[bool, list[str]]:
-    """Require complete, usable Initial Backfill for both Formula V4 graphs."""
-    registry_path = ROOT / "collector_v4" / "registry.json"
+    """Check the paired preferred context and policy-derived minimum used by Baseline Studio."""
     baseline_path = ROOT / "config" / "baseline.json"
     try:
-        registry = json.loads(registry_path.read_text(encoding="utf-8-sig"))
         baseline = json.loads(baseline_path.read_text(encoding="utf-8-sig"))
-        if not isinstance(registry, dict) or not isinstance(baseline, dict):
-            raise ValueError("Collector V4 Registry and Baseline policy must be JSON objects.")
-    except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
-        return False, [f"Cannot read Collector V4 startup policy: {exc}"]
+        if not isinstance(baseline, dict):
+            raise ValueError("Baseline policy must be a JSON object.")
+        formula = ((baseline.get("algorithm") or {}).get("formula_v3") or {})
+        from collector_v4.baseline_source import (
+            load_v4_registry,
+            read_paired_model_window_health,
+            formula_v4_minimum_history_days,
+            _initial_backfill_not_ready_message,
+        )
 
-    formula = (
-        (baseline.get("algorithm") or {}).get("formula_v3") or {}
-    )
-    profile_policy = formula.get("level_profile_policy") or {}
-    minimum_days = int(profile_policy.get("minimum_history_days") or 98)
-    minimum_coverage = float(formula.get("minimum_source_coverage_ratio") or 0.98)
-    if minimum_days < 98 or not 0.0 < minimum_coverage <= 1.0:
-        return False, ["Formula V4 minimum history or coverage policy is invalid."]
+        minimum_days = formula_v4_minimum_history_days(formula)
+        target_days = max(minimum_days, int(formula.get("history_context_days") or 100))
+        minimum_coverage = float(formula.get("minimum_source_coverage_ratio") or 0.98)
+        if target_days < minimum_days:
+            return False, ["Formula V4 history target is below the derived minimum."]
+        if not 0.0 < minimum_coverage <= 1.0:
+            return False, ["Formula V4 minimum source coverage policy is invalid."]
 
-    graphs = {
-        str(item.get("series_id") or ""): item
-        for item in registry.get("graphs", [])
-        if isinstance(item, dict) and item.get("enabled", True)
-    }
-    required = ("SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS")
-    missing = [series_id for series_id in required if series_id not in graphs]
-    if missing:
-        return False, ["Collector V4 Registry is missing required graph(s): " + ", ".join(missing)]
+        registry = load_v4_registry(ROOT)
+        required = ("SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS")
+        graphs = {series_id: registry[series_id] for series_id in required if series_id in registry}
+        missing = [series_id for series_id in required if series_id not in graphs]
+        if missing:
+            return False, ["Collector V4 Registry is missing required graph(s): " + ", ".join(missing)]
 
-    from collector_v4.baseline_source import read_graph_points
-
-    now_ms = int(time.time() * 1000)
-    max_lag_ms = max(
-        30 * 60_000,
-        int(registry.get("max_source_lag_seconds") or 1800) * 1000,
-    )
-    reasons: list[str] = []
-    for series_id in required:
-        graph = graphs[series_id]
-        graph_id = str(graph.get("graph_id") or "")
-        metadata_path = ROOT / "data" / "graphs" / graph_id / "metadata.json"
-        hot_path = ROOT / "data" / "graphs" / graph_id / "hot" / f"{graph_id}_hot.sqlite"
-        cold_path = ROOT / "data" / "graphs" / graph_id / "cold" / f"{graph_id}_cold.sqlite"
-        if not metadata_path.is_file() or not hot_path.is_file() or not cold_path.is_file():
-            reasons.append(f"{series_id}: Collector V4 Hot/Cold stores or metadata are not initialized.")
-            continue
-        try:
-            metadata = json.loads(metadata_path.read_text(encoding="utf-8-sig"))
-            if not isinstance(metadata, dict):
-                raise ValueError("Collector V4 metadata must be a JSON object.")
-            raw_initial = metadata.get("initial_collection")
-            initial = raw_initial if isinstance(raw_initial, dict) else {}
-            status = str(initial.get("status") or "not_started").casefold()
-            start_ms = int(initial.get("requested_from_ms") or 0)
-            end_ms = int(initial.get("requested_to_ms") or 0)
-            chunk_days = max(1, int(initial.get("chunk_days") or registry.get("chunk_days") or 5))
-            if status not in {"success", "success_with_quality_warnings"}:
-                blocked_chunks = exhausted_chunks = 0
-                try:
-                    with sqlite3.connect(hot_path, timeout=2) as conn:
-                        blocked_chunks, exhausted_chunks = conn.execute(
-                            """SELECT
-                                 SUM(CASE WHEN status='blocked' THEN 1 ELSE 0 END),
-                                 SUM(CASE WHEN status IN ('failed','partial','in_progress')
-                                               AND attempts >= 12 THEN 1 ELSE 0 END)
-                               FROM collection_chunks
-                               WHERE historical_backfill=1"""
-                        ).fetchone() or (0, 0)
-                except sqlite3.Error:
-                    pass
-                blocked_chunks = int(blocked_chunks or 0)
-                exhausted_chunks = int(exhausted_chunks or 0)
-                if blocked_chunks or exhausted_chunks:
-                    reasons.append(
-                        f"{series_id}: Initial Backfill is {status}; "
-                        f"{blocked_chunks} blocked and {exhausted_chunks} retry-exhausted historical chunk(s). "
-                        f"After correcting the source/configuration, run: "
-                        f"python run_collector_v4.py --retry-exhausted --graph {graph_id}"
-                    )
-                else:
-                    reasons.append(
-                        f"{series_id}: Initial Backfill status is {status}; waiting for Collector V4 recovery."
-                    )
-                continue
-            if end_ms <= start_ms or end_ms - start_ms < minimum_days * 86_400_000:
-                reasons.append(
-                    f"{series_id}: Initial Backfill range is shorter than the {minimum_days}-day requirement."
-                )
-                continue
-
-            # Read the same eligible Hot+Cold source view that Baseline Studio
-            # will consume. This verifies Min/Max and coverage on model-usable
-            # rows, not merely SQLite row counts or the oldest stored record.
-            rows, audit = read_graph_points(
-                graph,
-                project_root=ROOT,
-                lower_ms=start_ms,
-                upper_ms=end_ms,
-                now_ms=now_ms,
+        readiness, _lower_ms, _upper_ms, effective_days = read_paired_model_window_health(
+            graphs,
+            project_root=ROOT,
+            target_days=target_days,
+            minimum_days=minimum_days,
+            minimum_coverage_ratio=minimum_coverage,
+        )
+        reasons = [
+            _initial_backfill_not_ready_message(series_id, health)
+            for series_id, health in readiness.items()
+            if health.get("ready") is not True
+        ]
+        if not reasons:
+            print(
+                f"BACKGROUND READINESS: paired Formula V4 source window ready "
+                f"({effective_days} days; target {target_days}; minimum {minimum_days}; "
+                f"coverage >= {minimum_coverage:.2%}).",
+                flush=True,
             )
-            health = audit.get("collection_health") if isinstance(audit.get("collection_health"), dict) else {}
-            coverage = audit.get("requested_window_slot_coverage_ratio")
-            coverage = float(coverage) if isinstance(coverage, (int, float)) else 0.0
-            first_ms = audit.get("source_timestamp_min_ms")
-            last_ms = audit.get("source_timestamp_max_ms")
-            ledger_ready = bool(
-                health.get("metadata_available") is True
-                and health.get("collection_ledger_available") is True
-                and health.get("initial_chunk_ledger_complete") is True
-                and int(health.get("unresolved_initial_chunk_count") or 0) == 0
-                and status in {"success", "success_with_quality_warnings"}
-            )
-            span_ready = bool(
-                first_ms is not None and last_ms is not None
-                and int(first_ms) <= start_ms + max_lag_ms
-                and int(last_ms) >= end_ms - max_lag_ms
-            )
-            if not ledger_ready:
-                reasons.append(
-                    f"{series_id}: Initial Backfill chunk ledger is missing, incomplete or unresolved."
-                )
-            if not span_ready:
-                reasons.append(
-                    f"{series_id}: eligible source Min/Max do not span the requested Initial Backfill range."
-                )
-            if coverage < minimum_coverage:
-                reasons.append(
-                    f"{series_id}: usable source coverage is {coverage:.2%}; "
-                    f"{minimum_coverage:.2%} is required."
-                )
-            if not rows:
-                reasons.append(f"{series_id}: no model-eligible Collector V4 source rows are available.")
-        except (OSError, UnicodeError, json.JSONDecodeError, sqlite3.Error, RuntimeError, TypeError, ValueError, AttributeError) as exc:
-            reasons.append(f"{series_id}: startup readiness could not be verified: {exc}")
-
-    return not reasons, reasons
+        return not reasons, reasons
+    except Exception as exc:
+        return False, [f"Collector V4 startup readiness could not be verified: {type(exc).__name__}: {exc}"]
 
 
 def _start_background_formula_v4_preparation() -> None:

@@ -38,6 +38,12 @@ class FormulaV4CollectorTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_sqlite_connections_are_closed_after_context_exit(self):
+        with self.store._connect(self.store.hot_path) as conn:
+            conn.execute("SELECT 1").fetchone()
+        with self.assertRaises(sqlite3.ProgrammingError):
+            conn.execute("SELECT 1")
+
     def test_expected_grid_audit_reports_exact_missing_ranges_and_off_grid_samples(self):
         result = collector._expected_grid_coverage(
             60_000, 660_000,
@@ -119,6 +125,54 @@ class FormulaV4CollectorTests(unittest.TestCase):
             "expected_points": 5, "missing_points": 0, "off_grid_points": 0,
         })
         self.assertEqual(self.store.pending_chunks(limit=10), [])
+
+    def test_adaptive_recovery_releases_existing_backoff_once_without_resetting_attempts(self):
+        start, end = 60_000, 660_000
+        self.store.record_chunk(
+            start, end, "partial", historical_backfill=True, attempts=20,
+            stats={"expected_points": 100, "missing_points": 100},
+            error="Stored history integrity check found missing slots.",
+        )
+        blocked_start, blocked_end = 700_000, 800_000
+        self.store.record_chunk(
+            blocked_start, blocked_end, "blocked", historical_backfill=True,
+            attempts=40, error="HTTP 401: invalid credentials",
+        )
+        old_time = (
+            datetime.now(timezone.utc) - timedelta(minutes=1)
+        ).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        with sqlite3.connect(self.store.hot_path) as conn:
+            conn.execute(
+                "UPDATE collection_chunks SET updated_at_utc=? WHERE start_ms=? AND end_ms=?",
+                (old_time, start, end),
+            )
+            conn.commit()
+
+        released = self.store.activate_adaptive_historical_recovery(version=1)
+        self.assertEqual(released, 1)
+        self.assertEqual(
+            self.store.pending_chunks(limit=10, historical_backfill=True),
+            [(start, end)],
+        )
+        with sqlite3.connect(self.store.hot_path) as conn:
+            attempts, status = conn.execute(
+                "SELECT attempts,status FROM collection_chunks WHERE start_ms=? AND end_ms=?",
+                (start, end),
+            ).fetchone()
+            blocked_status = conn.execute(
+                "SELECT status FROM collection_chunks WHERE start_ms=? AND end_ms=?",
+                (blocked_start, blocked_end),
+            ).fetchone()[0]
+        self.assertEqual((attempts, status), (20, "partial"))
+        self.assertEqual(blocked_status, "blocked")
+        self.assertEqual(self.store.activate_adaptive_historical_recovery(version=1), 0)
+
+        metadata = json.loads(self.store.metadata_path.read_text(encoding="utf-8"))
+        self.assertEqual(metadata["adaptive_historical_recovery_version"], 1)
+        self.assertEqual(
+            metadata["adaptive_historical_recovery_requeued_chunks"][0]["original_updated_at_utc"],
+            old_time,
+        )
 
     def test_retry_backoff_keeps_exhausted_partial_chunks_automatic(self):
         start, end = 60_000, 660_000
@@ -248,6 +302,57 @@ class FormulaV4CollectorTests(unittest.TestCase):
         self.assertEqual(points, [(0, 7)])
         self.assertEqual(retries, 0)
         self.assertEqual(requests, 3)  # parent + both children
+        self.assertEqual(len(errors), 1)
+        self.assertTrue(errors[0]["retryable"])
+
+    def test_empty_historical_five_day_range_splits_into_daily_source_probes(self):
+        day_ms = 86_400_000
+
+        class RangeClient:
+            def query(self, body):
+                return {"range": body["range"]}
+
+        def extract(payload, *_args, **_kwargs):
+            start, end = payload["range"]
+            if end - start > day_ms:
+                raise collector.EmptyResultError("empty parent range")
+            return [(start, 100.0)]
+
+        with patch.object(
+            collector, "_body",
+            side_effect=lambda _graph, start, end, _maximum: {"range": (start, end)},
+        ), patch.object(collector, "extract_points", side_effect=extract):
+            points, retries, requests, errors = collector._fetch_chunk(
+                RangeClient(), GRAPH, 60_000, 60_000 + 5 * day_ms,
+                10_000, retries=0, split_empty_historical=True,
+            )
+
+        self.assertEqual(len(points), 5)
+        self.assertEqual(requests, 6)  # one empty parent + five daily slices
+        self.assertEqual(retries, 0)
+        self.assertEqual(errors, [])
+
+    def test_empty_historical_range_is_not_split_for_non_historical_fetch(self):
+        day_ms = 86_400_000
+
+        class EmptyClient:
+            calls = 0
+
+            def query(self, _body):
+                self.calls += 1
+                return {"results": {"A": {"frames": []}}}
+
+        client = EmptyClient()
+        with patch.object(collector, "_body", return_value={}), \
+             patch.object(collector, "extract_points", side_effect=collector.EmptyResultError):
+            points, retries, requests, errors = collector._fetch_chunk(
+                client, GRAPH, 60_000, 60_000 + 5 * day_ms,
+                10_000, retries=0, split_empty_historical=False,
+            )
+
+        self.assertEqual(points, [])
+        self.assertEqual(client.calls, 1)
+        self.assertEqual(requests, 1)
         self.assertEqual(len(errors), 1)
         self.assertTrue(errors[0]["retryable"])
 
@@ -787,6 +892,54 @@ class FormulaV4CollectorTests(unittest.TestCase):
         self.assertEqual(summary["failed_chunks"], 0)
         self.assertEqual(summary["received"], 0)
         self.assertEqual(self.store.pending_chunks(limit=10), [])
+
+    def test_partial_historical_chunk_requeries_daily_slices_to_fill_existing_source_gaps(self):
+        day_ms = 86_400_000
+        interval_ms = 120_000
+        start_ms = 60_000
+        end_ms = start_ms + 5 * day_ms
+        expected_slots = list(range(start_ms, end_ms, interval_ms))
+        missing_slots = set(expected_slots[1000:1120])
+        parent_points = [(slot, float(index)) for index, slot in enumerate(expected_slots)
+                         if slot not in missing_slots]
+        gap_points = [(slot, 99_999.0) for slot in sorted(missing_slots)]
+        calls = []
+
+        def fake_fetch(_client, _graph, child_start, child_end, _maximum, *_args, **_kwargs):
+            calls.append((child_start, child_end))
+            if (child_start, child_end) == (start_ms, end_ms):
+                return parent_points, 0, 1, []
+            return [
+                point for point in gap_points
+                if child_start <= point[0] < child_end
+            ], 0, 1, []
+
+        cfg = {
+            "chunk_days": 5,
+            "initial_fetch_workers": 1,
+            "chunk_retries": 0,
+            "fallback_cadence_seconds": 120,
+            "minimum_initial_history_coverage_ratio": 0.98,
+        }
+        with patch.object(collector, "_fetch_chunk", side_effect=fake_fetch):
+            summary = collector._fetch(
+                object(), GRAPH, [(start_ms, end_ms)], cfg, self.store, "query-hash",
+                historical_ranges={(start_ms, end_ms)},
+            )
+
+        self.assertEqual(len(calls), 6)  # original five-day request + five daily probes
+        self.assertEqual(summary["failed_chunks"], 0)
+        self.assertEqual(summary["missing_points"], 0)
+        self.assertEqual(summary["received"], 3600)
+        with sqlite3.connect(self.store.hot_path) as conn:
+            status, expected, missing = conn.execute(
+                """SELECT status,expected_points,missing_points FROM collection_chunks
+                   WHERE start_ms=? AND end_ms=?""",
+                (start_ms, end_ms),
+            ).fetchone()
+        self.assertEqual(status, "success")
+        self.assertEqual(expected, 3600)
+        self.assertEqual(missing, 0)
 
     def test_historical_chunk_within_98_percent_policy_is_accepted_not_retried(self):
         start_ms, end_ms = 60_000, 12_060_000  # 100 canonical 120-second slots

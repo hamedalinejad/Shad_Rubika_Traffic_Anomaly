@@ -16,6 +16,7 @@ from collector_v4.baseline_source import (
     read_graph_revision_token,
     read_graph_storage_summary,
     read_initial_backfill_health,
+    read_paired_model_window_health,
     _initial_backfill_chunk_ranges,
 )
 
@@ -101,6 +102,61 @@ class CollectorV4BaselineSourceTests(unittest.TestCase):
         self.assertTrue(health["ready"])
         self.assertTrue(health["initial_chunk_ledger_complete"])
         self.assertEqual(health["unresolved_initial_chunk_count"], 0)
+
+    def test_window_readiness_reports_raw_rows_excluded_by_quality_and_conflicts(self):
+        now_ms = int(time.time() * 1000)
+        lower_ms = now_ms - 2 * 86_400_000
+        upper_ms = now_ms
+        first_slot = lower_ms + ((60_000 - lower_ms) % 120_000)
+        timestamps = [first_slot, first_slot + 120_000, first_slot + 240_000]
+        self.store.insert_points(
+            [(timestamp, 100.0 + index) for index, timestamp in enumerate(timestamps)],
+            "quality-audit-test",
+            historical_backfill=True,
+        )
+        with sqlite3.connect(self.store.hot_path) as conn:
+            conn.execute(
+                "UPDATE raw_points SET grid_status='invalid' WHERE timestamp_ms=?",
+                (timestamps[1],),
+            )
+            conn.execute(
+                """INSERT INTO conflicts(
+                    timestamp_ms,old_value,new_value,observed_at_utc,old_value_raw,new_value_raw
+                ) VALUES(?,?,?,?,?,?)""",
+                (timestamps[2], 102.0, 103.0, "2026-12-13T00:00:00Z", "102", "103"),
+            )
+            conn.commit()
+
+        self.store.metadata_path.write_text(
+            json.dumps({
+                "initial_collection": {
+                    "status": "partial_history",
+                    "requested_from_ms": lower_ms,
+                    "requested_to_ms": upper_ms,
+                    "chunk_days": 5,
+                },
+                "last_collection_status": "partial_history",
+            }),
+            encoding="utf-8",
+        )
+        for start, end in _initial_backfill_chunk_ranges(lower_ms, upper_ms, 5):
+            self.store.record_chunk(
+                start, end, "partial", historical_backfill=True, attempts=1,
+            )
+
+        health = read_initial_backfill_health(
+            GRAPH,
+            project_root=self.project_root,
+            required_from_ms=lower_ms,
+            required_to_ms=upper_ms,
+            minimum_coverage_ratio=0.98,
+        )
+
+        self.assertEqual(health["required_window_raw_timestamp_count"], 3)
+        self.assertEqual(health["required_window_eligible_timestamp_count"], 1)
+        self.assertEqual(health["required_window_excluded_quality_counts"]["invalid"], 1)
+        self.assertEqual(health["required_window_excluded_quality_counts"]["conflict"], 1)
+        self.assertEqual(health["required_window_conflict_timestamp_count"], 1)
 
     def test_current_model_window_can_be_ready_when_old_initial_chunks_are_unresolved(self):
         now_ms = int(time.time() * 1000)
@@ -382,11 +438,90 @@ class CollectorV4BaselineSourceTests(unittest.TestCase):
                 self.assertTrue(fallback.is_file())
         self.assertFalse(primary.exists())
 
+    def test_paired_model_window_prefers_100_days_but_falls_back_to_91_for_both_graphs(self):
+        graphs = {
+            "SHAD_RUBIKA_SESSIONS": {**GRAPH, "series_id": "SHAD_RUBIKA_SESSIONS"},
+            "SHAD_RUBIKA_TRAFFIC": {**GRAPH, "series_id": "SHAD_RUBIKA_TRAFFIC"},
+        }
+        calls = []
+
+        def fake_health(graph, *, project_root, required_from_ms, required_to_ms, minimum_coverage_ratio):
+            days = round((required_to_ms - required_from_ms) / 86_400_000)
+            calls.append((graph["series_id"], days))
+            ready = days == 91
+            return {
+                "ready": ready,
+                "metadata_available": True,
+                "collection_ledger_available": True,
+                "required_window_coverage_ratio": 0.995 if ready else 0.91,
+                "required_window_missing_slots": 300 if ready else 6480,
+                "required_window_span_ready": ready,
+            }
+
+        upper_ms = 2_000_000_000_000
+        with patch("collector_v4.baseline_source.read_initial_backfill_health", side_effect=fake_health):
+            readiness, lower_ms, returned_upper_ms, effective_days = read_paired_model_window_health(
+                graphs,
+                project_root=self.project_root,
+                target_days=100,
+                minimum_days=91,
+                minimum_coverage_ratio=0.98,
+                upper_ms=upper_ms,
+            )
+
+        self.assertEqual(effective_days, 91)
+        self.assertEqual(returned_upper_ms, upper_ms)
+        self.assertEqual(lower_ms, upper_ms - 91 * 86_400_000)
+        self.assertTrue(all(item["ready"] for item in readiness.values()))
+        self.assertTrue(all(item["window_fallback_used"] for item in readiness.values()))
+        self.assertEqual(
+            calls,
+            [
+                ("SHAD_RUBIKA_SESSIONS", 100),
+                ("SHAD_RUBIKA_TRAFFIC", 100),
+                ("SHAD_RUBIKA_SESSIONS", 91),
+                ("SHAD_RUBIKA_TRAFFIC", 91),
+            ],
+        )
+
+    def test_paired_model_window_never_accepts_91_days_when_one_graph_fails_coverage(self):
+        graphs = {
+            "SHAD_RUBIKA_SESSIONS": {**GRAPH, "series_id": "SHAD_RUBIKA_SESSIONS"},
+            "SHAD_RUBIKA_TRAFFIC": {**GRAPH, "series_id": "SHAD_RUBIKA_TRAFFIC"},
+        }
+
+        def fake_health(graph, *, project_root, required_from_ms, required_to_ms, minimum_coverage_ratio):
+            days = round((required_to_ms - required_from_ms) / 86_400_000)
+            ready = days == 91 and graph["series_id"] == "SHAD_RUBIKA_SESSIONS"
+            return {
+                "ready": ready,
+                "metadata_available": True,
+                "collection_ledger_available": True,
+                "required_window_coverage_ratio": 0.995 if ready else 0.91,
+                "required_window_missing_slots": 300 if ready else 6480,
+                "required_window_span_ready": ready,
+            }
+
+        with patch("collector_v4.baseline_source.read_initial_backfill_health", side_effect=fake_health):
+            readiness, _lower_ms, _upper_ms, effective_days = read_paired_model_window_health(
+                graphs,
+                project_root=self.project_root,
+                target_days=100,
+                minimum_days=91,
+                minimum_coverage_ratio=0.98,
+                upper_ms=2_000_000_000_000,
+            )
+
+        self.assertEqual(effective_days, 91)
+        self.assertFalse(all(item["ready"] for item in readiness.values()))
+        self.assertTrue(readiness["SHAD_RUBIKA_SESSIONS"]["ready"])
+        self.assertFalse(readiness["SHAD_RUBIKA_TRAFFIC"]["ready"])
+
     def test_snapshot_builder_raises_history_policy_error_not_name_error(self):
         config_dir = self.project_root / "config"
         config_dir.mkdir(parents=True, exist_ok=True)
         (config_dir / "baseline.json").write_text(
-            '{"algorithm":{"formula_v3":{"level_profile_policy":{"minimum_history_days":98},'
+            '{"algorithm":{"formula_v3":{"level_profile_policy":{"minimum_history_days":91},'
             '"minimum_source_coverage_ratio":0.98}}}',
             encoding="utf-8",
         )
@@ -397,7 +532,7 @@ class CollectorV4BaselineSourceTests(unittest.TestCase):
             "collector_v4.baseline_source.load_v4_registry",
             return_value={"TEST": GRAPH},
         ):
-            with self.assertRaisesRegex(RuntimeError, "at least 98 days"):
+            with self.assertRaisesRegex(RuntimeError, "at least 91 days"):
                 create_graph_snapshot(
                     "TEST", self.project_root / "snapshots",
                     project_root=self.project_root,

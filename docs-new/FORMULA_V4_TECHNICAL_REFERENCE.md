@@ -181,7 +181,7 @@ python scripts/replay_formula_v4.py
 
 The default is read-only. It:
 - reads registered Series from Collector V4;
-- reads the configured 100-day causal context and requires at least 98 days of actual timestamp span per Series;
+- prefers the configured 100-day causal context and accepts a minimum 91-day actual timestamp span per Series;
 - compares 30-minute, 1-hour, 2-hour, 4-hour, and 6-hour Level windows (plus the carried-forward control);
 - uses 28 days for selection and keeps the latest seven days as holdout;
 - requires both Shad/Rubika Series in the same profile-apply run; a one-Series apply is rejected;
@@ -215,8 +215,8 @@ The apply path backs up `config/baseline.json` and atomically updates only the s
 
 For the Collector V4 Shad/Rubika source, Baseline Studio is a coordinated two-Series workflow:
 
-1. It requires both Traffic and Sessions and at least 98 days of requested history; the default is 100 days.
-2. Before Replay, the Worker captures a bounded 100-day immutable Hot/Cold snapshot for each graph and records each `data_version_id`, manifest hash and Parquet hash in the run.
+1. It requires both Traffic and Sessions and at least 91 days of verified history; the preferred context is 100 days. The paired source window falls back to 91 days only when both graphs independently pass the 98% slot-coverage and endpoint-span checks.
+2. Before Replay, the Worker prefers a 100-day immutable Hot/Cold snapshot for each graph; if that paired window is not ready, it captures a shared 91-day snapshot only when both graphs pass the same coverage and endpoint checks. Each `data_version_id`, manifest hash and Parquet hash is recorded in the run.
 3. The paired 28-day selection / 7-day holdout Replay reads those exact snapshot files after SHA-256 verification; it does not reread the live SQLite stores during this run.
 4. If both Series pass, the selected profiles are persisted before the final per-Series Formula V4 artifacts are built from the same verified Parquet snapshots, so Replay and Baseline share identical historical inputs.
 5. The Worker then evaluates the latest 180 canonical observations per graph through the same Live Formula V4 engine against current Collector data. It verifies that both the derived display cache and restart-safe checkpoint were persisted.
@@ -230,7 +230,7 @@ The previous Sessions drift script is retained as a small compatibility entry po
 
 - The API path remains `dashboard_api.web_dashboard_live_formula_v3` to preserve existing callers.
 - Live Formula algorithm revision is 4.3.7, cache model revision is 27, and checkpoint schema is 6. Old model/cache payloads are not reused.
-- The live causal context is 100 days; Baseline Studio requires at least 98 days and at least 98% model-eligible source coverage before publishing a snapshot.
+- The live causal context targets 100 days; Baseline Studio accepts at least 91 verified days and at least 98% model-eligible source coverage before publishing a snapshot. The 91-day minimum is 42 days of seasonal-reference warm-up + 14 days of fallback calibration + 28 days of selection + 7 days of holdout. The 56-day primary calibration tier remains preferred and may use its available causal history when the 100-day target is not fully available.
 - Collector initial-history success is revalidated against first/last timestamps, per-chunk usable coverage, and the exact historical chunk ledger. A stale `success` metadata marker cannot by itself authorize incremental mode.
 - Moving raw rows between Hot and Cold is a physical storage operation and does not increment the logical source revision.
 - Checkpoint history is stored as compressed Parquet Base plus SQLite Delta rows; ordinary appends write only new rows, with compaction after 500 accumulated delta rows.

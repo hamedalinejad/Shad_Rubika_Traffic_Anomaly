@@ -371,7 +371,7 @@ export function BaselineStudioPage() {
     const window = Number(windowDays);
     const configuredMinWindow = info?.settings.minimum_window_days || 7;
     const minWindow = baselineSource === "collector_v4"
-      ? Math.max(configuredMinWindow, info?.settings.formula_v4_replay_minimum_history_days || 98)
+      ? Math.max(configuredMinWindow, info?.settings.formula_v4_replay_minimum_history_days || 91)
       : configuredMinWindow;
     const maxWindow = info?.settings.maximum_window_days || 3650;
     if (!Number.isInteger(window) || window < minWindow || window > maxWindow) {
@@ -403,7 +403,9 @@ export function BaselineStudioPage() {
       setPreviewError("");
       setNotice(
         baselineSource === "collector_v4"
-          ? "Formula V4 paired build + automatic Replay started · 100-day context · 28-day selection · 7-day Holdout"
+          ? "Formula V4 paired build + automatic Replay started · 100-day target / " +
+            (info?.settings.formula_v4_replay_minimum_history_days || 91) +
+            "-day minimum · 28-day selection · 7-day Holdout"
           : "Formula preview build started · " + selectedHistoryPanels.length + " panel(s) · " +
             (result.max_parallel_panels || 1) + " panel workers × " +
             (result.reference_workers || info?.settings.reference_workers || 5) + " formula workers · " +
@@ -538,8 +540,8 @@ export function BaselineStudioPage() {
           </div>
           <div>
             <span>Calibration / profile acceptance</span>
-            <strong>56-day seasonal + 14-day fallback</strong>
-            <small>28-day profile selection + 7-day Holdout; at least 98 days of actual history are required before Live preparation.</small>
+            <strong>56-day primary + 14-day fallback</strong>
+            <small>28-day profile selection + 7-day Holdout; {info?.settings.formula_v4_replay_minimum_history_days || 91} days is the minimum verified history, while 100 days remains preferred.</small>
           </div>
         </div>
 
@@ -621,7 +623,7 @@ export function BaselineStudioPage() {
             <input
               type="number"
               min={baselineSource === "collector_v4"
-                ? Math.max(info?.settings.minimum_window_days || 7, info?.settings.formula_v4_replay_minimum_history_days || 98)
+                ? Math.max(info?.settings.minimum_window_days || 7, info?.settings.formula_v4_replay_minimum_history_days || 91)
                 : (info?.settings.minimum_window_days || 7)}
               max={info?.settings.maximum_window_days || 3650}
               step={1}
@@ -631,7 +633,7 @@ export function BaselineStudioPage() {
             />
             <small>
               {baselineSource === "collector_v4"
-                ? "At least " + (info?.settings.formula_v4_replay_minimum_history_days || 98) + " days are required. Default: 100 days. The build runs paired profile Replay and prepares Live Cache/Checkpoints; it never changes Core Active."
+                ? "Minimum: " + (info?.settings.formula_v4_replay_minimum_history_days || 91) + " verified days. Preferred target: 100 days. If 100 days is not ready, both graphs use the same verified minimum window. Source-slot coverage must still be at least 98%; the output window is capped to the verified source span."
                 : "Historical lookback applied independently to every selected panel. Baseline never contacts Grafana."}
             </small>
           </label>
@@ -685,7 +687,13 @@ export function BaselineStudioPage() {
               <div><span>Mode</span><strong>{shownManifest.mode || "—"}</strong></div>
               <div><span>Stage</span><strong>{shownManifest.stage || shownManifest.current_stage || "—"}</strong></div>
               <div><span>Current panel</span><strong>{shownManifest.current_panel || "—"}</strong></div>
-              <div><span>Window</span><strong>{shownManifest.window_days || shownManifest.baseline_window?.days || "—"} days</strong></div>
+              <div><span>Requested window</span><strong>{shownManifest.readiness_window?.selected_baseline_window_days || shownManifest.window_days || shownManifest.baseline_window?.days || "—"} days</strong></div>
+              {shownManifest.readiness_window?.effective_baseline_window_days && (
+                <div><span>Effective Baseline window</span><strong>{shownManifest.readiness_window.effective_baseline_window_days} days</strong></div>
+              )}
+              {shownManifest.readiness_window?.days && (
+                <div><span>Formula source context</span><strong>{shownManifest.readiness_window.days} days{shownManifest.readiness_window.fallback_used ? " · minimum fallback" : " · preferred"}</strong></div>
+              )}
               <div><span>Parallel workers</span><strong>{shownManifest.reference_workers ?? 5}</strong></div>
               <div><span>Started</span><strong>{formatTime(shownManifest.started_at_utc)}</strong></div>
               <div><span>Finished</span><strong>{formatTime(shownManifest.finished_at_utc)}</strong></div>
@@ -696,7 +704,8 @@ export function BaselineStudioPage() {
                 <strong>Collector V4 source readiness · automatic recheck every 30 seconds</strong>
                 <span>
                   This Baseline run remains active and will continue automatically when both
-                  current 100-day source windows satisfy the configured coverage and time-span checks.
+                  current {shownManifest.readiness_window?.days || 100}-day source windows satisfy
+                  the configured coverage and time-span checks.
                 </span>
                 {shownManifest.waiting_reason && <small>{shownManifest.waiting_reason}</small>}
                 {Object.entries(shownManifest.collector_v4_initial_backfill_readiness || {}).map(
@@ -752,7 +761,7 @@ export function BaselineStudioPage() {
                     : "Profile selection was not accepted. The previous profile configuration was preserved; visual Baseline preparation continues without changing it."}
                 </span>
                 <small>
-                  28-day selection · 7-day Holdout · {shownManifest.formula_v4_profile_replay.minimum_history_days || 98}-day minimum history
+                  28-day selection · 7-day Holdout · {shownManifest.formula_v4_profile_replay.minimum_history_days || 91}-day minimum history
                   {" · "}Report: {shownManifest.formula_v4_profile_replay.report_file || "unavailable"}
                 </small>
                 {Object.entries(shownManifest.formula_v4_profile_replay.series || {}).map(([seriesId, result]: [string, any]) => (

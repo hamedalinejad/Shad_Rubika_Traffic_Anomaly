@@ -1181,7 +1181,7 @@ def _load_baseline_artifact_checkpoint(
             not math.isfinite(coverage)
             or coverage < 0.98
             or source_end <= source_start
-            or source_end - source_start < 98 * _DAY_MS
+            or source_end - source_start < 91 * _DAY_MS
         ):
             return None
 
@@ -2217,9 +2217,11 @@ def build_live_formula_v3_shadow(
             # Include only the canonical slot containing the latest requested
             # source point, not the next slot; no future slot can leak in.
             upper_ms = max(_slot(timestamp) for timestamp in timestamps) + _GRID_MS // 2
-            # Six weeks of references + 56 days of seasonal calibration + Level lookback
-            # require just under 98 days. Read a 100-day causal context from
-            # Collector V4 SQLite; never fall back to the legacy Bus or old CSV.
+            # Prefer the configured 100-day causal context. A 91-day minimum
+            # remains valid because the 42-day seasonal-reference warm-up plus
+            # 14-day fallback calibration, 28-day selection and 7-day holdout
+            # are sufficient; the 56-day primary calibration tier is preferred
+            # but can operate on its available causal history.
             lower_ms = upper_ms - _HISTORY_MS
             is_shad_rubika_formula = series_id in {
                 "SHAD_RUBIKA_TRAFFIC",

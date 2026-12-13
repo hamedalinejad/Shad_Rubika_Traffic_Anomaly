@@ -58,12 +58,22 @@ def read_only_connection(path: Path) -> sqlite3.Connection:
 def local_range_audit(store: GraphStore, start_ms: int, end_ms: int) -> dict[str, Any]:
     timestamps: set[int] = set()
     raw_rows = 0
+    quality_counts: dict[str, int] = {}
+    conflict_timestamps: set[int] = set()
     for path in (store.hot_path, store.cold_path):
         if not path.is_file():
             continue
         conn = read_only_connection(path)
         try:
             rows = conn.execute(
+                """SELECT timestamp_ms,COALESCE(grid_status,'unknown')
+                   FROM raw_points WHERE timestamp_ms>=? AND timestamp_ms<?""",
+                (int(start_ms), int(end_ms)),
+            ).fetchall()
+            raw_rows += len(rows)
+            for timestamp_ms, quality in rows:
+                quality_counts[str(quality)] = quality_counts.get(str(quality), 0) + 1
+            eligible_rows = conn.execute(
                 """SELECT timestamp_ms FROM raw_points
                    WHERE timestamp_ms>=? AND timestamp_ms<?
                      AND grid_status NOT IN ('stale','future_timestamp','conflict','interpolated','invalid')
@@ -72,8 +82,13 @@ def local_range_audit(store: GraphStore, start_ms: int, end_ms: int) -> dict[str
                      )""",
                 (int(start_ms), int(end_ms)),
             ).fetchall()
-            raw_rows += len(rows)
-            timestamps.update(int(row[0]) for row in rows)
+            timestamps.update(int(row[0]) for row in eligible_rows)
+            conflict_timestamps.update(
+                int(row[0]) for row in conn.execute(
+                    "SELECT DISTINCT timestamp_ms FROM conflicts WHERE timestamp_ms>=? AND timestamp_ms<?",
+                    (int(start_ms), int(end_ms)),
+                )
+            )
         finally:
             conn.close()
 
@@ -92,6 +107,8 @@ def local_range_audit(store: GraphStore, start_ms: int, end_ms: int) -> dict[str
     return {
         "raw_rows": raw_rows,
         "eligible_timestamps": len(timestamps),
+        "quality_counts": quality_counts,
+        "conflict_timestamps": len(conflict_timestamps),
         "expected_slots": expected,
         "observed_slots": len(observed),
         "missing_slots": max(0, expected - len(observed)),
@@ -242,7 +259,8 @@ def main() -> int:
                 f"    LOCAL: rows={local['raw_rows']} eligible={local['eligible_timestamps']} "
                 f"grid={local['observed_slots']}/{local['expected_slots']} "
                 f"coverage={local['coverage']:.2%} first={utc_text(local['first'])} "
-                f"last={utc_text(local['last'])}"
+                f"last={utc_text(local['last'])} quality={local['quality_counts']} "
+                f"conflicts={local['conflict_timestamps']}"
             )
             if row and row[7]:
                 print(f"    LAST_ERROR: {str(row[7])[:800]}")

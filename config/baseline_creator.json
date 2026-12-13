@@ -2,6 +2,6 @@
   "baseline_window_days": 100,
   "max_fill_missing_points": 2,
   "max_parallel_panels": 4,
-  "description": "Baseline Studio defaults to a 100-day window. Collector V4 Shad/Rubika builds run Traffic and Sessions together, require at least 98 days of actual history, perform the 28-day selection plus 7-day holdout Replay, then prepare the Formula V4 Live cache and checkpoints. Core Active Baseline is never changed.",
+  "description": "Baseline Studio prefers a 100-day window. Collector V4 Shad/Rubika builds run Traffic and Sessions together; the minimum verified history is 91 days (42-day seasonal-reference warm-up + 14-day fallback calibration + 28-day selection + 7-day holdout). If 100 days is unavailable, both graphs use the same verified 91-day window. Model-eligible two-minute source coverage must remain at least 98%. The build then prepares the Formula V4 Live cache and checkpoints. Core Active Baseline is never changed.",
   "min_samples_ready_source": "Legacy compatibility setting only. Formula V4 READY requires valid causal reference, fresh Level support, finite empirical bands and sufficient effective calibration evidence; 14-day coverage is a confidence diagnostic, not the direct READY gate."
 }
