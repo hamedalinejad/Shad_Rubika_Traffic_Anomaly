@@ -47,9 +47,18 @@ class CollectorV4BaselineSourceTests(unittest.TestCase):
 
     def test_read_only_retries_a_transient_permission_denial(self):
         real_connect = sqlite3.connect
+        calls = 0
+
+        def connect_with_one_transient_denial(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise PermissionError(13, "Permission denied")
+            return real_connect(*args, **kwargs)
+
         with patch(
             "collector_v4.baseline_source.sqlite3.connect",
-            side_effect=[PermissionError(13, "Permission denied"), real_connect],
+            side_effect=connect_with_one_transient_denial,
         ):
             connection = _read_only(self.store.hot_path)
         try:
@@ -57,6 +66,7 @@ class CollectorV4BaselineSourceTests(unittest.TestCase):
                 connection.execute("SELECT COUNT(*) FROM raw_points").fetchone()[0],
                 0,
             )
+            self.assertEqual(calls, 2)
         finally:
             connection.close()
 
