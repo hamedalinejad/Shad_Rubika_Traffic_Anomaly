@@ -23,9 +23,9 @@ _DAY_MS = 86_400_000
 
 def _higher_quantile(values: np.ndarray, quantile: float) -> float:
     finite = np.asarray(values, dtype=np.float64)
-    finite = finite[np.isfinite(finite)]
+    finite = finite[~np.isnan(finite)]
     if not finite.size:
-        raise ValueError("No finite fit scores are available.")
+        raise ValueError("No usable fit scores are available.")
     finite.sort()
     index = min(finite.size - 1, max(0, int(math.ceil(quantile * (finite.size - 1)))))
     return float(finite[index])
@@ -108,7 +108,7 @@ def _prepare(frame: pd.DataFrame, days: float) -> pd.DataFrame:
         & np.isfinite(selected["z"])
         & np.isfinite(selected["m80"])
         & np.isfinite(selected["outer_band_multiplier"])
-        & (selected["m80"] > 0)
+        & (selected["m80"] >= 0)
         & selected["outer_band_multiplier"].between(1.0, 3.0)
     )
     selected = selected[valid].copy()
@@ -117,10 +117,16 @@ def _prepare(frame: pd.DataFrame, days: float) -> pd.DataFrame:
     selected["timestamp_ms"] = selected["timestamp_ms"].astype("int64")
     # m80 in the current model is already effective (base q80 × k); recover
     # the unscaled base q80 score so one stable coefficient can be fit per Series.
-    selected["base_score"] = (
-        selected["z"].abs() * selected["outer_band_multiplier"] / selected["m80"]
-    )
-    selected = selected[np.isfinite(selected["base_score"])].copy()
+    # A zero-width band with non-zero Z is an infinite-score exit, not a row to drop.
+    numerator = selected["z"].abs().to_numpy(dtype=np.float64) * selected[
+        "outer_band_multiplier"
+    ].to_numpy(dtype=np.float64)
+    denominator = selected["m80"].to_numpy(dtype=np.float64)
+    base_score = np.zeros(len(selected), dtype=np.float64)
+    np.divide(numerator, denominator, out=base_score, where=denominator > 0)
+    base_score[(denominator == 0) & (numerator > 0)] = np.inf
+    selected["base_score"] = base_score
+    selected = selected[~np.isnan(selected["base_score"])].copy()
     selected = selected.sort_values(["series_id", "timestamp_ms"])
     selected = selected.drop_duplicates(["series_id", "timestamp_ms"], keep="last")
 
@@ -155,6 +161,7 @@ def _analyse_series(
         return None
 
     factors = frame["outer_band_multiplier"].to_numpy(dtype=np.float64)
+    zero_width_rows = int((frame["m80"] <= 0).sum())
     current_multiplier = float(np.max(factors))
     if not math.isfinite(current_multiplier) or not 1.0 <= current_multiplier <= max_multiplier:
         raise ValueError(f"{series_id}: current coefficient is outside 1.0..{max_multiplier:g}.")
@@ -204,6 +211,7 @@ def _analyse_series(
     print(f"  READY rows in selected window       : {len(frame):,}")
     print(f"  Chronological fit / holdout         : {len(fit):,} / {len(holdout):,}")
     print(f"  Existing coefficient (max observed) : {current_multiplier:.3f}x")
+    print(f"  Zero-width m80 rows                  : {zero_width_rows:,} (non-zero Z is treated as an exit)")
     print(f"  Fit exits at existing coefficient   : {fit_current.mean() * 100:.2f}%")
     print(f"  Fit exits at proposed coefficient   : {fit_proposed.mean() * 100:.2f}%")
     print(f"  Holdout exits at existing coefficient: {holdout_current.mean() * 100:.2f}%")
@@ -230,6 +238,7 @@ def _analyse_series(
     return {
         "series_id": series_id,
         "current_multiplier": current_multiplier,
+        "zero_width_m80_rows": zero_width_rows,
         "recommended_multiplier": recommended,
         "fit_samples": len(fit),
         "holdout_samples": len(holdout),
