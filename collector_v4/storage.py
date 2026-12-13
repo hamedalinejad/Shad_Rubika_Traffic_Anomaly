@@ -634,28 +634,36 @@ class GraphStore:
         was previously fetched again every two-minute collector cycle. When
         Grafana keeps returning the same already-stored rows, that loop repeats
         redundant records without repairing the gap. Keep transport failures
-        immediately retryable, but progressively defer coverage-only retries:
-        15 minutes, 1 hour, then 6 hours.
+        capped at 12 attempts; defer coverage-only retries for 15 minutes,
+        1 hour, then every 6 hours so a temporary upstream gap cannot become
+        permanently unrecoverable after the initial retry budget.
         """
         limit = max(1, min(100, int(limit)))
         with self._connect(self.hot_path) as conn:
             rows = conn.execute(
                 """SELECT start_ms,end_ms,historical_backfill FROM collection_chunks
                    WHERE status IN ('failed','in_progress','partial')
-                     AND attempts < 12
                      AND (
-                         COALESCE(last_error,'') NOT LIKE 'Coverage incomplete:%'
-                         OR (
-                             attempts <= 1
-                             AND julianday(updated_at_utc) <= julianday('now','-15 minutes')
+                         (
+                             COALESCE(last_error,'') NOT LIKE 'Coverage incomplete:%'
+                             AND attempts < 12
                          )
                          OR (
-                             attempts BETWEEN 2 AND 3
-                             AND julianday(updated_at_utc) <= julianday('now','-1 hour')
-                         )
-                         OR (
-                             attempts BETWEEN 4 AND 11
-                             AND julianday(updated_at_utc) <= julianday('now','-6 hours')
+                             COALESCE(last_error,'') LIKE 'Coverage incomplete:%'
+                             AND (
+                                 (
+                                     attempts <= 1
+                                     AND julianday(updated_at_utc) <= julianday('now','-15 minutes')
+                                 )
+                                 OR (
+                                     attempts BETWEEN 2 AND 3
+                                     AND julianday(updated_at_utc) <= julianday('now','-1 hour')
+                                 )
+                                 OR (
+                                     attempts >= 4
+                                     AND julianday(updated_at_utc) <= julianday('now','-6 hours')
+                                 )
+                             )
                          )
                      )
                    ORDER BY updated_at_utc ASC, start_ms ASC LIMIT ?""",
