@@ -245,7 +245,7 @@ def build_formula_v3_walk_forward(
     # [t-window-exclusion, t-exclusion].
     prior_level_seed = np.where(
         valid_residual & qualified_reference,
-        np.clip(residual, -3.0 * sigma, 3.0 * sigma),
+        residual,
         np.nan,
     )
     prior_level_seed_winsorized = (
@@ -491,7 +491,7 @@ def build_formula_v3_walk_forward(
     metadata = {
         "algorithm": "causal_weekly_mad_adaptive_level_quantile_v3",
         "algorithm_version": 3,
-        "algorithm_revision": "3.3.0",
+        "algorithm_revision": "3.4.0",
         "level_mask_version": 3,
         "artifact_schema_version": 2,
         "expected_output_scale": "raw",
@@ -505,7 +505,7 @@ def build_formula_v3_walk_forward(
         "readiness_policy_version": 2,
         "sigma_formula": "max(1.4826 * MAD(R_t), 0.07)",
         "level_window": f"[t-{level_window_hours + level_exclusion_hours:g}h, t-{level_exclusion_hours:g}h]",
-        "level_mask": "qualified residuals are winsorized at +/-3*sigma before prior Level; residuals centered on the causal prior Level are winsorized at +/-3*sigma before Level median; no Base-only 3-sigma admission gate; prior Level uses [i-window-exclusion, i-exclusion]",
+        "level_mask": "prior Level is the unclipped causal median of qualified residuals (no absolute cap on level shifts); residuals centered on the causal prior Level are winsorized at +/-3*sigma before Level median; no Base-only 3-sigma admission gate; prior Level uses [i-window-exclusion, i-exclusion]",
         "level_hold_policy": "hold_last_qualified_level_when_reference_or_causal_prior_is_unavailable",
         "calibration_window": f"[t-{calibration_days:g}d, t)",
         "calibration_quantiles": {"m50": 0.50, "m80": 0.80},
