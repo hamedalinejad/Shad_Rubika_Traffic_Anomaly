@@ -15,7 +15,7 @@ import pandas as pd
 GRID_INTERVAL_MS = 120_000
 DAY_MS = 86_400_000
 WEEK_MS = 7 * DAY_MS
-ALGORITHM_REVISION = "4.3.7"
+ALGORITHM_REVISION = "4.3.8"
 
 
 def _median(values: list[float] | np.ndarray) -> float:
@@ -516,9 +516,10 @@ def build_formula_v3_walk_forward(
         & (np.abs(residual) >= seasonal_reference_min_log_deviation)
     )
 
-    # V4's default path uses causal Winsorization without a hard ReferenceSigma
-    # rejection. A series may opt into V3.1-compatible admission gates against
-    # both Seasonal Base and the causal prior Level, independently of pass count.
+    # Per-series admission gates are applied before Level, trend and volatility
+    # learning. Traffic uses a tolerant 6-sigma gate and Sessions a stricter
+    # 2-sigma gate; accepted points still pass causal Winsorization. The separate
+    # Seasonal Reference break remains active even while Level adapts.
     prior_level = _rolling_median(
         residual_source, f"{level_window_hours:g}h"
     )
