@@ -9,7 +9,9 @@ from unittest.mock import patch
 from pathlib import Path
 
 from collector_v4.storage import GraphStore
-from collector_v4.baseline_source import create_graph_snapshot, read_graph_points, read_graph_revision_token
+from collector_v4.baseline_source import (
+    _read_only, create_graph_snapshot, read_graph_points, read_graph_revision_token,
+)
 
 GRAPH = {
     "graph_id": "test_graph",
@@ -30,6 +32,21 @@ class CollectorV4BaselineSourceTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_read_only_retries_a_transient_permission_denial(self):
+        real_connect = sqlite3.connect
+        with patch(
+            "collector_v4.baseline_source.sqlite3.connect",
+            side_effect=[PermissionError(13, "Permission denied"), real_connect],
+        ):
+            connection = _read_only(self.store.hot_path)
+        try:
+            self.assertEqual(
+                connection.execute("SELECT COUNT(*) FROM raw_points").fetchone()[0],
+                0,
+            )
+        finally:
+            connection.close()
 
     def test_odd_minute_delayed_samples_and_historical_backfill_are_eligible(self):
         now_ms = int(time.time() * 1000)
