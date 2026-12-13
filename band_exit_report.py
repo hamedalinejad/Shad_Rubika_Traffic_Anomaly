@@ -12,7 +12,6 @@ import csv
 import math
 import sys
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -91,7 +90,12 @@ def _streak_stats(points: list[dict[str, Any]], threshold: float) -> tuple[int, 
     return runs_ge_3, longest, longest * 2
 
 
-def analyse_points(points: list[dict[str, Any]], target_pct: float) -> dict[str, Any]:
+def analyse_points(
+    points: list[dict[str, Any]],
+    target_pct: float,
+    *,
+    candidate_factor: float | None = None,
+) -> dict[str, Any]:
     """Analyse already-normalized points; exported for a focused regression test."""
     if not points:
         raise ValueError("No eligible READY rows with a valid 95% band score were found.")
@@ -101,7 +105,10 @@ def analyse_points(points: list[dict[str, Any]], target_pct: float) -> dict[str,
     ordered = sorted(points, key=lambda item: item["timestamp_ms"])
     ratios = [point["score_ratio"] for point in ordered]
     current_exits = sum(ratio > 1.0 for ratio in ratios)
-    candidate_factor = max(1.0, _nearest_rank(ratios, 1.0 - target_pct / 100.0))
+    if candidate_factor is None:
+        candidate_factor = max(1.0, _nearest_rank(ratios, 1.0 - target_pct / 100.0))
+    elif not math.isfinite(candidate_factor) or candidate_factor < 1.0:
+        raise ValueError("Candidate display-envelope multiplier must be finite and at least one.")
     candidate_exits = sum(ratio > candidate_factor for ratio in ratios)
 
     large_deviations = [
@@ -223,11 +230,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("csv_path", type=Path, help="Formula V4 walk-forward CSV artifact")
     parser.add_argument("--days", type=int, default=14, help="Trailing days relative to the newest CSV timestamp (default: 14)")
     parser.add_argument("--target", type=float, default=1.0, help="Candidate outer-envelope exit target in percent (default: 1)")
+    parser.add_argument("--holdout-days", type=int, default=3, help="Most recent days reserved for out-of-sample validation (default: 3)")
     parser.add_argument("--series-id", default=None, help="Override series_id when the CSV does not contain it")
     parser.add_argument("--min-samples", type=int, default=None, help="Minimum READY rows for a tail-factor estimate (default: max(200, 1000/target%%))")
     args = parser.parse_args(argv)
 
     try:
+        if not 0 < args.target < 50:
+            raise ValueError("--target must be greater than 0 and below 50.")
+        if args.holdout_days < 1 or args.holdout_days >= args.days:
+            raise ValueError("--holdout-days must be at least 1 and smaller than --days.")
+        if args.min_samples is not None and args.min_samples < 1:
+            raise ValueError("--min-samples must be positive.")
         grouped, skipped_status, skipped_invalid = load_points(
             args.csv_path, args.days, args.series_id
         )
@@ -237,33 +251,49 @@ def main(argv: list[str] | None = None) -> int:
         if not grouped:
             raise ValueError("No eligible READY rows were found in the CSV.")
 
+        minimum = args.min_samples or max(200, math.ceil(1000.0 / args.target))
+        calibration_days = args.days - args.holdout_days
+        print(f"Calibration: oldest {calibration_days} days; holdout: newest {args.holdout_days} days")
         for series_id, points in sorted(grouped.items()):
             print()
             print(f"[{series_id}]")
-            try:
-                result = analyse_points(points, args.target)
-            except ValueError as exc:
-                print(f"  REPORT: {exc}")
+            latest_timestamp = max(point["timestamp_ms"] for point in points)
+            holdout_cutoff = latest_timestamp - args.holdout_days * DAY_MS
+            calibration_points = [point for point in points if point["timestamp_ms"] < holdout_cutoff]
+            holdout_points = [point for point in points if point["timestamp_ms"] >= holdout_cutoff]
+            if not calibration_points or not holdout_points:
+                print("  REPORT: not enough rows to create separate calibration and holdout windows.")
                 continue
-            minimum = args.min_samples or max(200, math.ceil(1000.0 / args.target))
-            print(f"  READY samples: {result['sample_count']:,} (minimum for tail estimate: {minimum:,})")
-            print(f"  Current 95% exits: {result['current_exits']:,} / {result['sample_count']:,} ({result['current_exit_pct']:.2f}%)")
-            print(f"  Current runs >=3 points: {result['current_runs_ge_3']:,}; longest: {result['current_longest_run']} points ({result['current_longest_minutes']} min)")
-            if result["sample_count"] < minimum:
-                print("  Candidate multiplier: NOT ESTIMATED (insufficient tail sample; do not extrapolate)")
+            calibration = analyse_points(calibration_points, args.target)
+            factor_is_valid = calibration["sample_count"] >= minimum
+            applied_factor = calibration["candidate_factor"] if factor_is_valid else 1.0
+            holdout = analyse_points(
+                holdout_points, args.target, candidate_factor=applied_factor
+            )
+            print(f"  Calibration READY samples: {calibration['sample_count']:,} (minimum: {minimum:,})")
+            print(f"  Calibration current 95% exits: {calibration['current_exit_pct']:.2f}%")
+            if factor_is_valid:
+                print(f"  Candidate display-envelope multiplier: x{applied_factor:.4f} (fit target: {args.target:.2f}%)")
+                print(f"  Calibration exits after candidate: {calibration['candidate_exit_pct']:.2f}%")
             else:
-                print(f"  Candidate display-envelope multiplier for {args.target:.2f}% target: x{result['candidate_factor']:.4f}")
-                print(f"  Candidate exits: {result['candidate_exits']:,} / {result['sample_count']:,} ({result['candidate_exit_pct']:.2f}%)")
-                print(f"  Candidate runs >=3 points: {result['candidate_runs_ge_3']:,}; longest: {result['candidate_longest_run']} points ({result['candidate_longest_minutes']} min)")
-                print(f"  Actual-vs-Expected deviations >=20%: {result['large_deviation_count']:,}; covered by candidate envelope: {result['large_deviation_covered']:,} ({result['large_deviation_covered_pct'] if result['large_deviation_covered_pct'] is not None else 0.0:.2f}%)")
-            print("  Tehran-hour exit breakdown (current -> candidate):")
-            for hour in result["hourly"]:
+                print("  Candidate multiplier: NOT ESTIMATED (insufficient calibration tail sample)")
+            print(f"  Holdout READY samples: {holdout['sample_count']:,}")
+            print(f"  Holdout current 95% exits: {holdout['current_exits']:,} / {holdout['sample_count']:,} ({holdout['current_exit_pct']:.2f}%)")
+            print(f"  Holdout current runs >=3 points: {holdout['current_runs_ge_3']:,}; longest: {holdout['current_longest_run']} points ({holdout['current_longest_minutes']} min)")
+            if factor_is_valid:
+                print(f"  Holdout exits with calibrated display envelope: {holdout['candidate_exits']:,} / {holdout['sample_count']:,} ({holdout['candidate_exit_pct']:.2f}%)")
+                print(f"  Holdout runs >=3 after display expansion: {holdout['candidate_runs_ge_3']:,}; longest: {holdout['candidate_longest_run']} points ({holdout['candidate_longest_minutes']} min)")
+                covered_pct = holdout["large_deviation_covered_pct"]
+                print(f"  Holdout actual-vs-Expected deviations >=20%: {holdout['large_deviation_count']:,}; covered by candidate envelope: {holdout['large_deviation_covered']:,} ({covered_pct if covered_pct is not None else 0.0:.2f}%)")
+            print("  Tehran-hour exit breakdown (current -> calibrated candidate):")
+            for hour in holdout["hourly"]:
                 print(
                     f"    {hour['hour']:02d}:00  n={hour['count']:>5,}  "
                     f"{hour['current_exit_pct']:>6.2f}% -> {hour['candidate_exit_pct']:>6.2f}%"
                 )
         print()
-        print("IMPORTANT: multiplier is a display-envelope candidate only. This report does not change S95, alert thresholds, model config, or CSV files.")
+        print("IMPORTANT: the multiplier is calibrated on earlier data and evaluated on a separate holdout. It is a display-envelope candidate only; S95, alert thresholds, model config and CSV files are not changed.")
+        print("Note: adjacent two-minute points are autocorrelated; inspect the reported exit streaks and holdout results, not only the marginal exit percentage.")
         return 0
     except (OSError, UnicodeError, csv.Error, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
