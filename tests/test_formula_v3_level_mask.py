@@ -32,6 +32,15 @@ def formula_config():
         "level_window_hours": 2,
         "level_exclusion_hours": 0.25,
         "minimum_level_samples": 30,
+        "level_profiles": {
+            "SHAD_RUBIKA_TRAFFIC": {
+                "level_window_hours": 1,
+                "level_exclusion_hours": 0.25,
+                "minimum_level_samples": 20,
+                "level_admission_sigma_limit": 6.0,
+                "level_admission_sigma_floor_log": 0.07,
+            }
+        },
         "adaptation_scale_floor": 0.01,
         "winsor_clip_scale": 4.0,
         "max_level_abs_log": 0.80,
@@ -55,6 +64,10 @@ class FormulaV4LevelMaskTests(unittest.TestCase):
         values = np.full(count, 1_000.0, dtype=np.float64)
         shift_index = count - (4 * DAY_MS // GRID_MS)
         values[shift_index:] = 1_300.0
+        # One extreme point must not contaminate Traffic Level or volatility
+        # history, while the persistent 30% operating shift remains admissible.
+        spike_index = shift_index + 120
+        values[spike_index] = 5_000.0
 
         result, metadata = build_formula_v3_walk_forward(
             build_frame(values, "SHAD_RUBIKA_TRAFFIC"),
@@ -62,6 +75,8 @@ class FormulaV4LevelMaskTests(unittest.TestCase):
         )
 
         settled = result.iloc[-(6 * 60 // 2):]
+        self.assertTrue(np.isnan(result.iloc[spike_index]["first_winsorized"]))
+        self.assertTrue(np.isnan(result.iloc[spike_index]["detrended_residual"]))
         self.assertGreater(float(settled["level"].median()), 0.18)
         self.assertLess(abs(float(result.iloc[-1]["forecast_error"])), 0.02)
         self.assertTrue(settled["status"].eq("READY").all())
