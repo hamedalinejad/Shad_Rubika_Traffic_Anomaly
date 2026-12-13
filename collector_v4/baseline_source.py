@@ -168,7 +168,7 @@ def read_graph_revision_token(
     ).hexdigest()
 
 
-def read_graph_points(
+def _read_graph_points_once(
     graph: dict[str, Any],
     *,
     project_root: Path = ROOT,
@@ -599,6 +599,32 @@ def read_graph_points(
         json.dumps(version_identity, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
     ).hexdigest()[:20]
     return accepted, identity
+
+
+def read_graph_points(
+    graph: dict[str, Any],
+    *,
+    project_root: Path = ROOT,
+    lower_ms: int | None = None,
+    upper_ms: int | None = None,
+    now_ms: int | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Retry a whole read snapshot on short-lived Windows file ACL/rename races."""
+    retry_delays = (0.2, 0.6)
+    for attempt in range(len(retry_delays) + 1):
+        try:
+            return _read_graph_points_once(
+                graph,
+                project_root=project_root,
+                lower_ms=lower_ms,
+                upper_ms=upper_ms,
+                now_ms=now_ms,
+            )
+        except PermissionError:
+            if attempt >= len(retry_delays):
+                raise
+            time.sleep(retry_delays[attempt])
+    raise RuntimeError("Collector V4 snapshot read exhausted its permission retries.")
 
 
 def create_graph_snapshot(
