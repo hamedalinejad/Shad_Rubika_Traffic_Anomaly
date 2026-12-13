@@ -38,9 +38,9 @@ def build_formula_v3_walk_forward(
         raise ValueError(f"Formula v3 input is missing columns: {missing}")
 
     cfg = dict(config) if isinstance(config, dict) else {}
-    # Formula V3.1 supports narrowly scoped per-series Level profiles. The
-    # seasonal Base, robust Sigma, 3-sigma admission mask and calibration
-    # policy remain common and cannot be changed through this override.
+    # Per-series overrides are limited to Level timing and a widening-only
+    # outer-band multiplier. Seasonal Base, Sigma, reference qualification,
+    # Level winsorization and calibration admission remain common.
     series_id = None
     if "series_id" in frame.columns:
         series_ids = {
@@ -60,15 +60,16 @@ def build_formula_v3_walk_forward(
         selected_override = {}
     if not isinstance(selected_override, dict):
         raise ValueError(f"Formula v3 override for {series_id!r} must be an object.")
-    allowed_level_overrides = {
+    allowed_series_overrides = {
         "level_window_hours",
         "level_exclusion_hours",
         "minimum_level_samples",
+        "outer_band_multiplier",
     }
-    unknown_overrides = sorted(set(selected_override) - allowed_level_overrides)
+    unknown_overrides = sorted(set(selected_override) - allowed_series_overrides)
     if unknown_overrides:
         raise ValueError(
-            "Formula v3 per-series overrides may change only Level parameters; "
+            "Formula v3 per-series overrides may change only Level and outer-band parameters; "
             f"unsupported keys: {unknown_overrides}"
         )
     cfg.update(selected_override)
@@ -83,6 +84,15 @@ def build_formula_v3_walk_forward(
     minimum_reference_samples = int(cfg.get("minimum_reference_samples", 18))
     minimum_reference_weeks = int(cfg.get("minimum_reference_weeks", 4))
     minimum_level_samples = int(cfg.get("minimum_level_samples", 180))
+    raw_outer_band_multiplier = cfg.get("outer_band_multiplier", 1.0)
+    if isinstance(raw_outer_band_multiplier, bool):
+        raise ValueError("Formula v3 outer_band_multiplier must be a number between 1.0 and 3.0.")
+    try:
+        outer_band_multiplier = float(raw_outer_band_multiplier)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Formula v3 outer_band_multiplier must be a number between 1.0 and 3.0.") from exc
+    if not np.isfinite(outer_band_multiplier) or not 1.0 <= outer_band_multiplier <= 3.0:
+        raise ValueError("Formula v3 outer_band_multiplier must be between 1.0 and 3.0.")
     if weeks != 6 or radius != 3:
         raise ValueError("Formula v3 requires six history weeks and a +/-3-slot reference window.")
     if not np.isfinite(sigma_floor) or sigma_floor <= 0:
@@ -361,6 +371,9 @@ def build_formula_v3_walk_forward(
     m80 = pd.Series(
         np.where(qualified_calibration, m80, np.nan), index=utc_index
     ).ffill().to_numpy(dtype=np.float64)
+    # Keep the past-only q80 estimate causal; widen only the outer interval.
+    # Expected, Sigma, raw Z, m50 and all readiness gates remain unchanged.
+    m80 = m80 * outer_band_multiplier
     calibration_count = (
         pd.Series(
             np.where(qualified_calibration, calibration_count, np.nan),
@@ -419,6 +432,7 @@ def build_formula_v3_walk_forward(
         "abs_z": abs_z,
         "m50": m50,
         "m80": m80,
+        "outer_band_multiplier": np.full(n, outer_band_multiplier, dtype=np.float64),
         "calibration_sample_count": calibration_count,
         "lower_50": lower50,
         "upper_50": upper50,
@@ -460,6 +474,8 @@ def build_formula_v3_walk_forward(
         "level_sample_count_median": float(np.median(level_count[level_count > 0])) if np.any(level_count > 0) else 0.0,
         "calibration_sample_count_median": float(np.median(calibration_count[calibration_count > 0])) if np.any(calibration_count > 0) else 0.0,
         "minimum_calibration_samples": minimum_calibration_samples,
+        "outer_band_multiplier": outer_band_multiplier,
+        "outer_band_base_quantile": 0.80,
         "latest_input_timestamp_ms": int(timestamps[-1]),
         "future_samples_used": 0,
         "reference_max_samples": weeks * (2 * radius + 1),
@@ -475,7 +491,7 @@ def build_formula_v3_walk_forward(
     metadata = {
         "algorithm": "causal_weekly_mad_adaptive_level_quantile_v3",
         "algorithm_version": 3,
-        "algorithm_revision": "3.2.0",
+        "algorithm_revision": "3.3.0",
         "level_mask_version": 3,
         "artifact_schema_version": 2,
         "expected_output_scale": "raw",
@@ -493,6 +509,8 @@ def build_formula_v3_walk_forward(
         "level_hold_policy": "hold_last_qualified_level_when_reference_or_causal_prior_is_unavailable",
         "calibration_window": f"[t-{calibration_days:g}d, t)",
         "calibration_quantiles": {"m50": 0.50, "m80": 0.80},
+        "outer_band_multiplier": outer_band_multiplier,
+        "outer_band_policy": "per-series widening-only multiplier on the strictly past-only q80 scale; Expected, Sigma, raw Z and m50 are unchanged",
         "calibration_sample_policy": "only finite abs(Z) < 3 trains quantiles; hold last qualified quantiles and readiness when inlier coverage falls below minimum",
         "minimum_calibration_coverage_ratio": calibration_coverage,
         "reference_workers": reference_workers,

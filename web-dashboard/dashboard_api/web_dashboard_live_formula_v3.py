@@ -33,7 +33,7 @@ _DAY_MS = 86_400_000
 _WEEK_MS = 7 * _DAY_MS
 _HISTORY_MS = 84 * _DAY_MS
 _CACHE_TAIL_ROWS = 6_000
-_CACHE_MODEL_REVISION = 13
+_CACHE_MODEL_REVISION = 14
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LOCK = threading.RLock()
 _ARTIFACT_CACHE: dict[str, tuple[int, int, str, list[dict[str, Any]]]] = {}
@@ -79,7 +79,7 @@ def _safe_point(row: Any) -> dict[str, Any]:
         "timestamp_ms", "expected", "lower_50", "upper_50", "lower_80",
         "upper_80", "z", "abs_z", "base", "level", "sigma", "residual",
         "clean_residual", "expected_log1p", "value_log1p", "m50", "m80",
-        "reference_count", "reference_week_count", "level_sample_count",
+        "outer_band_multiplier", "reference_count", "reference_week_count", "level_sample_count",
         "calibration_sample_count", "benchmark_last_week", "status",
     ):
         value = row.get(key)
@@ -331,6 +331,9 @@ def _latest_ready_artifact_anchor(rows: list[dict[str, Any]]) -> dict[str, Any] 
         level = _finite(row.get("level"))
         m50 = _finite(row.get("m50"))
         m80 = _finite(row.get("m80"))
+        outer_band_multiplier = _finite(row.get("outer_band_multiplier"))
+        if outer_band_multiplier is None:
+            outer_band_multiplier = 1.0
         if timestamp <= 0 or level is None or m50 is None or m80 is None:
             continue
         if m50 < 0 or m80 < m50:
@@ -341,6 +344,7 @@ def _latest_ready_artifact_anchor(rows: list[dict[str, Any]]) -> dict[str, Any] 
                 "level": level,
                 "m50": m50,
                 "m80": m80,
+                "outer_band_multiplier": outer_band_multiplier,
                 "level_sample_count": _finite(row.get("level_sample_count")),
                 "calibration_sample_count": _finite(row.get("calibration_sample_count")),
             }
@@ -410,6 +414,7 @@ def _build_frozen_reference_points(
     anchor_level = float(anchor["level"])
     m50 = float(anchor["m50"])
     m80 = float(anchor["m80"])
+    outer_band_multiplier = float(anchor.get("outer_band_multiplier") or 1.0)
     points: list[dict[str, Any]] = []
     reference_counts: list[int] = []
 
@@ -489,6 +494,7 @@ def _build_frozen_reference_points(
             "calibration_sample_count": anchor.get("calibration_sample_count"),
             "m50": m50,
             "m80": m80,
+            "outer_band_multiplier": outer_band_multiplier,
             "anchor_timestamp_ms": int(anchor["timestamp_ms"]),
             "benchmark_last_week": history_by_slot.get(slot - _WEEK_MS),
             "status": status,
@@ -512,6 +518,7 @@ def _build_frozen_reference_points(
         "anchor_level_log1p": anchor_level,
         "anchor_m50": m50,
         "anchor_m80": m80,
+        "anchor_outer_band_multiplier": outer_band_multiplier,
         "anchor_level_sample_count": anchor.get("level_sample_count"),
         "anchor_calibration_sample_count": anchor.get("calibration_sample_count"),
         "reference_max_samples": 42,

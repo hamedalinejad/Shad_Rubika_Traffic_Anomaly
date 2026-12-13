@@ -424,6 +424,7 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
             "value_log1p": 4.15,
             "m50": 0.55,
             "m80": 1.12,
+            "outer_band_multiplier": 1.73,
             "reference_count": 42,
             "reference_week_count": 6,
             "level_sample_count": 700,
@@ -434,6 +435,7 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
         point = _safe_point(source)
         self.assertEqual(point["m50"], 0.55)
         self.assertEqual(point["m80"], 1.12)
+        self.assertEqual(point["outer_band_multiplier"], 1.73)
         self.assertEqual(point["reference_week_count"], 6)
         self.assertEqual(point["calibration_sample_count"], 10_000)
         self.assertEqual(point["benchmark_last_week"], 118.0)

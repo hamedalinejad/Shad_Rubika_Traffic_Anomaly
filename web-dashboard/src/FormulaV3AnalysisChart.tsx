@@ -39,6 +39,7 @@ type ModelPoint = {
   value_log1p?: number | null;
   m50?: number | null;
   m80?: number | null;
+  outer_band_multiplier?: number | null;
   actual?: number | null;
   reference_count?: number | null;
   reference_week_count?: number | null;
@@ -468,6 +469,12 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   })), [drawable, liveByTime]);
   const latest = drawable.length ? drawable[drawable.length - 1] : points[points.length - 1];
   const latestTimestamp = latest?.timestamp_ms ?? 0;
+  const pointBandMultiplier = latest?.outer_band_multiplier;
+  const diagnosticBandMultiplier = diagnostics.outer_band_multiplier;
+  const outerBandMultiplier = finite(pointBandMultiplier)
+    ? pointBandMultiplier
+    : finite(diagnosticBandMultiplier) ? diagnosticBandMultiplier : 1;
+  const outerBandLabel = `Outer empirical band · q80 × ${outerBandMultiplier.toFixed(2)}`;
   const chartInput = useMemo(() => ({
     bands: chartRows.map(({ point, time }) => ({
       time,
@@ -523,7 +530,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const [selectedPoint, setSelectedPoint] = useState<ModelPoint | null>(latest ?? null);
   const [showObserved, setShowObserved] = useState(true);
   const [showExpected, setShowExpected] = useState(true);
-  const [show50, setShow50] = useState(true);
+  const [show50, setShow50] = useState(false);
   const [show80, setShow80] = useState(true);
   const [showZ, setShowZ] = useState(true);
   const [logScale, setLogScale] = useState(false);
@@ -862,6 +869,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   useEffect(() => {
     expectedSeriesRef.current?.applyOptions({ visible: showExpected });
     observedSeriesRef.current?.applyOptions({ visible: showObserved });
+    zM50UpperRef.current?.applyOptions({ visible: show50 });
+    zM50LowerRef.current?.applyOptions({ visible: show50 });
+    zM80UpperRef.current?.applyOptions({ visible: show80 });
+    zM80LowerRef.current?.applyOptions({ visible: show80 });
     bandPrimitiveRef.current?.setVisibility(show50, show80);
   }, [showObserved, showExpected, show50, show80]);
 
@@ -964,17 +975,17 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const latestDirection = selectedActual === null || !selected
     ? "NO LIVE MATCH"
     : finite(selected.upper_80) && selectedActual > selected.upper_80
-      ? "ABOVE 80% BAND"
+      ? "ABOVE OUTER BAND"
       : finite(selected.lower_80) && selectedActual < selected.lower_80
-        ? "BELOW 80% BAND"
-        : "WITHIN 80% BAND";
+        ? "BELOW OUTER BAND"
+        : "WITHIN OUTER BAND";
   const selectedZBandStatus = selected && finite(selected.z) && finite(selected.m50) && finite(selected.m80)
     ? Math.abs(selected.z) <= selected.m50
       ? "WITHIN 50% CALIBRATED BAND"
       : Math.abs(selected.z) <= selected.m80
-        ? "WITHIN 80% · OUTSIDE 50%"
+        ? "WITHIN OUTER BAND · OUTSIDE 50%"
         : Math.abs(selected.z) <= 3
-          ? "OUTSIDE 80% · INSIDE ±3σ GUARDRAIL"
+          ? "OUTSIDE OUTER BAND · INSIDE ±3σ GUARDRAIL"
           : "OUTSIDE ±3σ GUARDRAIL"
     : "CALIBRATION UNAVAILABLE";
 
@@ -1128,7 +1139,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <button type="button" aria-pressed={showObserved} onClick={() => setShowObserved((value) => !value)}><i className="observed" />Observed</button>
         <button type="button" aria-pressed={showExpected} onClick={() => setShowExpected((value) => !value)}><i className="expected" />Expected</button>
         <button type="button" aria-pressed={show50} onClick={() => setShow50((value) => !value)}><i className="band50" />50% calibrated band</button>
-        <button type="button" aria-pressed={show80} onClick={() => setShow80((value) => !value)}><i className="band80" />80% calibrated band</button>
+        <button type="button" aria-pressed={show80} onClick={() => setShow80((value) => !value)}><i className="band80" />{outerBandLabel}</button>
         <button type="button" aria-pressed={showZ} onClick={() => setShowZ((value) => !value)}><i className="zscore" />Z-Score</button>
       </div>
 
@@ -1161,11 +1172,11 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <>
           <div className="formula-v3-z-heading">
             <strong>WALK-FORWARD Z-SCORE</strong>
-            <span>Dynamic ±m50 / ±m80 limits match the calibrated bands above; ±3σ is a separate guardrail</span>
+            <span>Dynamic ±m50 / ±effective m80 limits match the bands above; ±3σ remains a separate guardrail</span>
           </div>
           <div className="formula-v3-z-legend" aria-label="Z-score reference limits">
             <span><i className="z-m50" /> ±m50 · calibrated 50%</span>
-            <span><i className="z-m80" /> ±m80 · calibrated 80%</span>
+            <span><i className="z-m80" /> ±effective m80 · outer band</span>
             <span><i className="z-guardrail" /> ±3σ · guardrail only</span>
             <span><i className="z-center" /> 0 · expected level</span>
           </div>
@@ -1181,14 +1192,14 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <div><span>OBSERVED</span><strong>{formatMetric(selectedActual, series.unit)}</strong></div>
         <div><span>EXPECTED</span><strong>{formatMetric(selected?.expected, series.unit)}</strong></div>
         <div><span>50% BAND</span><strong>{formatMetric(selected?.lower_50, series.unit)} — {formatMetric(selected?.upper_50, series.unit)}</strong></div>
-        <div><span>80% BAND</span><strong>{formatMetric(selected?.lower_80, series.unit)} — {formatMetric(selected?.upper_80, series.unit)}</strong></div>
+        <div><span>OUTER BAND</span><strong>{formatMetric(selected?.lower_80, series.unit)} — {formatMetric(selected?.upper_80, series.unit)}</strong></div>
         <div><span>Z-SCORE</span><strong>{formatNumber(selected?.z)}σ</strong></div>
         <div><span>Z VS CALIBRATED LIMITS</span><strong>{selectedZBandStatus}</strong></div>
         <div><span>BASE · LOG1P</span><strong>{formatNumber(selected?.base)}</strong></div>
         <div><span>LEVEL · LOG1P</span><strong>{formatNumber(selected?.level)}</strong></div>
         <div><span>RESIDUAL · LOG1P</span><strong>{formatNumber(selected?.residual)}</strong></div>
         <div><span>SIGMA · LOG1P</span><strong>{formatNumber(selected?.sigma)}</strong></div>
-        <div><span>m50 / m80</span><strong>{formatNumber(selected?.m50)} / {formatNumber(selected?.m80)}</strong></div>
+        <div><span>m50 / effective m80</span><strong>{formatNumber(selected?.m50)} / {formatNumber(selected?.m80)}</strong></div>
         <div><span>REFERENCES / WEEKS</span><strong>{selected?.reference_count ?? "—"}/42 · {selected?.reference_week_count ?? "—"}/6</strong></div>
         <div><span>LEVEL SAMPLES</span><strong>{selected?.level_sample_count ?? "—"}</strong></div>
         <div><span>CALIBRATION N</span><strong>{selected?.calibration_sample_count ?? "—"}</strong></div>
@@ -1209,12 +1220,12 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
               <div><span>VS LAST WEEK · ERROR CHANGE</span><strong>{formatPercent(benchmarkImprovement)}</strong><small>{benchmarkSamples.toLocaleString("en-US")} paired samples · Formula WAPE {formatPercent(formulaBenchmarkWape)} vs prior-week WAPE {formatPercent(benchmarkWape)}</small></div>
               <div><span>BIAS · EXPECTED − ACTUAL</span><strong>{formatPercent(bias)}</strong></div>
               <div><span>INSIDE 50% BAND</span><strong>{formatPercent(coverage50)}</strong><small>{samples50.toLocaleString("en-US")} valid intervals · target 50%</small></div>
-              <div><span>INSIDE 80% BAND</span><strong>{formatPercent(coverage80)}</strong><small>{samples80.toLocaleString("en-US")} valid intervals · target 80%</small></div>
+              <div><span>INSIDE OUTER BAND</span><strong>{formatPercent(coverage80)}</strong><small>{samples80.toLocaleString("en-US")} valid intervals · observed coverage, not a fixed nominal target</small></div>
               <div><span>Z RECOMPUTE CONSISTENCY</span><strong>{zRecomputeLabel}</strong><small>{zRecomputeMismatches.toLocaleString("en-US")} mismatch(es) · from Actual, Expected log1p and Sigma</small></div>
-              <div><span>RAW ↔ Z 80% BAND PARITY</span><strong>{zBand80ParityLabel}</strong><small>{zBand80ParityMismatches.toLocaleString("en-US")} mismatch(es) · raw interval versus |Z| ≤ m80</small></div>
+              <div><span>RAW ↔ Z OUTER-BAND PARITY</span><strong>{zBand80ParityLabel}</strong><small>{zBand80ParityMismatches.toLocaleString("en-US")} mismatch(es) · raw interval versus |Z| ≤ effective m80</small></div>
               <div><span>MEDIAN Z</span><strong>{formatNumber(zMedian)}σ</strong></div>
               <div><span>P95 ABSOLUTE Z</span><strong>{formatNumber(absZ95)}σ</strong></div>
-              <div><span>OUTSIDE 80% · ABOVE / BELOW</span><strong>{outsideAbove} / {outsideBelow}</strong></div>
+              <div><span>OUTSIDE OUTER BAND · ABOVE / BELOW</span><strong>{outsideAbove} / {outsideBelow}</strong></div>
             </div>
           </section>
 
@@ -1225,12 +1236,12 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
             </div>
             <div className="formula-v3-calibration-grid">
               <div><span>MEDIAN m50</span><strong>{formatNumber(median(m50Values))}</strong><small>Prior 14-day |Z| quantile</small></div>
-              <div><span>MEDIAN m80</span><strong>{formatNumber(median(m80Values))}</strong><small>Prior 14-day |Z| quantile</small></div>
+              <div><span>MEDIAN EFFECTIVE m80</span><strong>{formatNumber(median(m80Values))}</strong><small>Prior 14-day q80 × {outerBandMultiplier.toFixed(2)}</small></div>
               <div><span>MEDIAN SIGMA</span><strong>{formatNumber(median(sigmaValues))}</strong><small>Log1p scale</small></div>
               <div><span>MEDIAN |Z|</span><strong>{formatNumber(median(absZValues))}</strong><small>Absolute model deviation</small></div>
             </div>
             <div className="formula-v3-slice-table">
-              <div className="formula-v3-slice-row is-header"><span>TIME SLICE</span><span>READY</span><span>50% COVERAGE</span><span>80% COVERAGE</span><span>BIAS</span><span>MEDIAN Z</span></div>
+              <div className="formula-v3-slice-row is-header"><span>TIME SLICE</span><span>READY</span><span>50% COVERAGE</span><span>OUTER COVERAGE</span><span>BIAS</span><span>MEDIAN Z</span></div>
               {segments.map((segment) => (
                 <div className="formula-v3-slice-row" key={segment.label}>
                   <span>{segment.label}<small>{formatTime(segment.from)} — {formatTime(segment.to)}</small></span>
@@ -1242,7 +1253,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
                 </div>
               ))}
             </div>
-            <small className="formula-v3-calibration-note">m50 and m80 are the point-in-time rolling quantiles computed from strictly prior calibration samples. Their display is diagnostic only: source observations, Sigma, expected values, and calibrated limits remain unchanged.</small>
+            <small className="formula-v3-calibration-note">m50 and the base q80 are computed only from strictly prior calibration samples. The outer interval applies the configured per-series multiplier to q80; source observations, Expected, Sigma, raw Z, the 50% band and readiness gates are unchanged.</small>
           </section>
         </>
       )}
@@ -1261,6 +1272,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         {typeof diagnostics.reference_count_median === "number" && <span>Reference median: <b>{Number(diagnostics.reference_count_median).toFixed(1)}/42</b></span>}
         {typeof diagnostics.level_sample_count_median === "number" && <span>Level median: <b>{Number(diagnostics.level_sample_count_median).toFixed(1)}</b></span>}
         {typeof diagnostics.calibration_sample_count_median === "number" && <span>Calibration median: <b>{Number(diagnostics.calibration_sample_count_median).toFixed(1)}</b></span>}
+        <span>Outer-band coefficient: <b>{outerBandMultiplier.toFixed(2)}×</b></span>
         {typeof diagnostics.reference_compute_seconds === "number" && <span>Reference compute: <b>{Number(diagnostics.reference_compute_seconds).toFixed(2)}s</b></span>}
         {useHistoricalArtifact && series.formula_v3_historical_run_id && <span>Saved run: <b>{series.formula_v3_historical_run_id}</b></span>}
       </div>
@@ -1270,10 +1282,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <span>1 · Weekly Base = median of up to 42 exact historical references (six prior weeks × seven nearby 2-minute slots).</span>
         <span>2 · Sigma = max(1.4826 × MAD of those references, 0.07), in log1p space.</span>
         <span>3 · Adaptive Level = median of accepted causal residuals. Active series profile: {levelProfileText}. Expected = Base + Level.</span>
-        <span>4 · Z = (log1p(Actual) − Expected in log1p space) ÷ Sigma. m50/m80 use only strictly prior 14-day |Z| samples.</span>
+        <span>4 · Z = (log1p(Actual) − Expected in log1p space) ÷ Sigma. Base m50/q80 use strictly prior 14-day |Z|; only the outer q80 is widened per Series.</span>
         <span>5 · READY requires at least 95% of expected calibration samples. Missing or gapped source points are not filled.</span>
       </div>
-      <small className="formula-v3-analysis-foot">Prediction bands are rendered from their actual calculated limits. On the Z chart, ±m50 and ±m80 are the standardized equivalents of the 50% and 80% calibrated bands above; ±3σ remains a separate outlier guardrail, not the 80% band. Z recompute and raw↔Z parity diagnostics independently verify point alignment. The chart does not widen, rescale, or alter model values.</small>
+      <small className="formula-v3-analysis-foot">Prediction bands are rendered from their actual calculated limits. On the Z chart, ±m50 and ±effective m80 are the standardized equivalents of the inner and per-series outer bands; ±3σ remains a separate guardrail. Z recompute and raw↔outer-band parity diagnostics verify point alignment. Only the outer interval is widened; observed values, Expected, Sigma and raw Z are not rescaled.</small>
     </div>
   );
 }

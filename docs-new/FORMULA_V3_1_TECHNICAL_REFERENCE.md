@@ -1,10 +1,10 @@
-# Formula V3.1.4 — Technical Reference, Safe Level Mask, and Traffic-Specific Adaptation
+# Formula V3.1.5 — Technical Reference, Safe Level Mask, and Per-Series Outer-Band Calibration
 
 Scope: branch `newbaseline-v3.1` only. This document describes the Collector V4 SQLite source as consumed by the V3.1 baseline and dashboard. It does not change or redefine the V4 collector, Formula V4, Core rules, active Baseline publication, or chart type.
 
 ## 1. Change policy
 
-Formula V3.1 retains the six-week seasonal Base, MAD scale, log1p/expm1 transform, causal 14-day calibration, 50%/80% quantiles, and strict reference/calibration readiness gates. Only observations with sufficient independent weekly references may train the adaptive Level. The 3-sigma bound is now a **Winsorization limit, not a hard admission/rejection gate**: qualified residuals outside the bound are clipped and remain in the rolling Level calculation. This avoids freezing Level when a persistent regime change moves observations away from the old seasonal Base or the previous Level. Calibration remains separate: only finite past values with `abs(Z) < 3` train its quantiles.
+Formula V3.1 retains the six-week seasonal Base, MAD scale, log1p/expm1 transform, causal 14-day calibration, 50%/80% quantiles, and strict reference/calibration readiness gates. Only observations with sufficient independent weekly references may train the adaptive Level. The 3-sigma bound is now a **Winsorization limit, not a hard admission/rejection gate**: qualified residuals outside the bound are clipped and remain in the rolling Level calculation. This avoids freezing Level when a persistent regime change moves observations away from the old seasonal Base or the previous Level. Calibration remains separate: only finite past values with `abs(Z) < 3` train its quantiles. A strictly widening-only per-series coefficient may widen the outer q80 interval without changing Expected, Sigma, raw Z, the inner q50 interval, or readiness.
 
 Previous hard-gate behaviour (problematic):
 
@@ -87,15 +87,16 @@ Calibration uses only prior `abs(Z)` values in [t−14d, t), never the current p
 
 ```text
 m50_t = quantile(abs(Z)_past_14d, 0.50)
-m80_t = quantile(abs(Z)_past_14d, 0.80)
+m80_base_t = quantile(abs(Z)_past_14d, 0.80)
+m80_outer_t = m80_base_t × k_series
 
 lower50 = max(0, expm1(ExpectedLog - m50*sigma))
 upper50 = expm1(ExpectedLog + m50*sigma)
-lower80 = max(0, expm1(ExpectedLog - m80*sigma))
-upper80 = expm1(ExpectedLog + m80*sigma)
+lower_outer = max(0, expm1(ExpectedLog - m80_outer*sigma))
+upper_outer = expm1(ExpectedLog + m80_outer*sigma)
 ```
 
-There are 10,080 expected two-minute calibration samples in 14 days. The current 95% policy requires at least 9,576 valid past samples. Bands are quantile-calibrated empirical bands, not guarantees that exactly 50% or 80% of future points will fall inside.
+There are 10,080 expected two-minute calibration samples in 14 days. The 95% setting requires at least 9,576 valid past samples; it is a readiness/coverage requirement, not a 95% prediction band. Base q50/q80 intervals are empirical quantiles, not guarantees of future coverage. When k_series > 1, the outer interval is a wider empirical guard band and must be evaluated on later, time-held-out data.
 
 READY requires, in order: sufficient weekly references, the active series profile's accepted Level sample minimum (180 by default; 20 for Shad/Rubika Traffic), sufficient prior calibration samples, and finite ordered band limits. Warm-up points are not filled or fabricated.
 
@@ -157,7 +158,7 @@ A separate derived Live cache stores a small tail only. Its fingerprint includes
 
 The dashboard offers Formula V3 Live, Frozen V3 test, and Core Active as distinct sources. Frozen V3 test is explicitly test-only and uses a frozen historical anchor; it is not operational READY. Core Active uses the active Core baseline policy and is not the same statistical band as Formula V3's calibrated 50%/80% bands. Do not compare their band widths as if they were the same model.
 
-The Formula V3 chart is a line chart, not OHLC/candlesticks. Its main panel draws Observed, Expected, and calibrated 50%/80% bands; its lower panel draws causal Z-score clipped visually to ±8. The clipping is display-only and does not change the stored Z. Actual/Expected/band values are in the original metric units after `expm1`.
+The Formula V3 chart is a line chart, not OHLC/candlesticks. Its main panel draws Observed, Expected, an inner q50 band and a per-series outer q80 × k_series band. Only the outer band is visible by default; the 50% band remains available from the legend. Its lower panel draws causal Z-score clipped visually to ±8. The clipping is display-only and does not change the stored Z. Actual/Expected/band values are in the original metric units after `expm1`.
 
 ## 7. Expected behaviour by elapsed time
 
@@ -223,3 +224,15 @@ The design follows three relevant findings from time-series monitoring research:
 - Under distribution shift, calibration based only on stale historical errors can lose coverage; adaptive weighting of past calibration scores is one current approach: Martinez Gil et al., *Adaptive Conformal Anomaly Detection with Time Series Foundation Models for Signal Monitoring*, ICLR (2026), [paper](https://proceedings.iclr.cc/paper_files/paper/2026/hash/f54c9fc57aa6e1c72400cc127917fcf8-Abstract-Conference.html).
 
 These studies motivate seasonal baselines and adaptation to changing regimes. This branch does not add a new detector, a second calibration engine, automatic band widening, or production alert behavior.
+
+## Per-series outer-band coefficient
+
+Each series may set `series_overrides.<SERIES_ID>.outer_band_multiplier` in `config/baseline.json`. It is widening-only and validated in the range `1.0..3.0`. Shad Traffic and Sessions remain at `1.0` until their real Collector V4 history is measured. The model applies the coefficient to the strictly past-only q80 scale, so the outer chart interval and its ±effective-m80 Z guide stay in parity. It does not alter raw observations, Base, Level, Expected, Sigma, raw Z, m50, calibration admission, READY criteria, or the inner interval.
+
+Use the time-blocked report against an exported walk-forward CSV (fit on the earlier 70%, evaluate on the later 30%):
+
+```powershell
+python scripts/band_exit_report.py path\to\baseline_v3_walk_forward_*.csv --days 14 --target 1
+```
+
+The report estimates the coefficient independently for each Series using earlier timestamps for fitting and later timestamps as holdout. It reports holdout exit rate, hourly concentration, and consecutive-exit runs. It prints a config fragment but never edits configuration. Do not copy a coefficient from synthetic data or accept it from the fit-period exit rate alone; confirm that the holdout retains sensitivity to meaningful changes.

@@ -66,14 +66,15 @@ class FormulaV3LevelMaskTests(unittest.TestCase):
         total_days = 70
         count = total_days * day_ms // grid_ms
         timestamps = 60_000 + np.arange(count, dtype=np.int64) * grid_ms
-        values = np.full(count, 1_000.0, dtype=np.float64)
-        values[-(4 * day_ms // grid_ms):] = 1_050.0
+        rng = np.random.default_rng(42)
+        values = 1_000.0 * np.exp(rng.normal(0.0, 0.015, size=count))
+        values[-(4 * day_ms // grid_ms):] *= 1.05
         frame = pd.DataFrame({
             "series_id": "SHAD_RUBIKA_TRAFFIC",
             "baseline_slot_timestamp_ms": timestamps,
             "value": values,
         })
-        result, _ = build_formula_v3_walk_forward(
+        result, metadata = build_formula_v3_walk_forward(
             frame,
             config={
                 "history_weeks": 6,
@@ -81,6 +82,9 @@ class FormulaV3LevelMaskTests(unittest.TestCase):
                 "minimum_reference_samples": 18,
                 "minimum_reference_weeks": 4,
                 "minimum_level_samples": 180,
+                "series_overrides": {
+                    "SHAD_RUBIKA_TRAFFIC": {"outer_band_multiplier": 1.5}
+                },
                 "sigma_floor": 0.07,
                 "level_window_hours": 24,
                 "level_exclusion_hours": 2,
@@ -94,6 +98,40 @@ class FormulaV3LevelMaskTests(unittest.TestCase):
         self.assertGreater(float(settled["level"].median()), 0.02)
         self.assertLess(abs(float(result.iloc[-1]["z"])), 1.5)
         self.assertEqual(result.iloc[-1]["status"], "READY")
+
+        calibration_index = pd.to_datetime(result["timestamp_ms"], unit="ms", utc=True)
+        abs_z = pd.to_numeric(result["abs_z"], errors="coerce").to_numpy(dtype=np.float64)
+        past_inliers = pd.Series(
+            np.where(np.isfinite(abs_z) & (abs_z < 3.0), abs_z, np.nan),
+            index=calibration_index,
+        )
+        base_q80 = float(
+            past_inliers.rolling("14D", min_periods=1, closed="left")
+            .quantile(0.80).iloc[-1]
+        )
+        self.assertGreater(base_q80, 0.0)
+        self.assertAlmostEqual(float(result.iloc[-1]["m80"]), base_q80 * 1.5, places=8)
+        self.assertAlmostEqual(metadata["diagnostics"]["outer_band_multiplier"], 1.5)
+
+    def test_outer_band_multiplier_rejects_invalid_values(self):
+        frame = pd.DataFrame({
+            "series_id": ["SHAD_RUBIKA_TRAFFIC"],
+            "baseline_slot_timestamp_ms": [60_000],
+            "value": [100.0],
+        })
+        for invalid in (0.9, 3.01, True, float("nan")):
+            with self.subTest(multiplier=invalid):
+                with self.assertRaisesRegex(ValueError, "outer_band_multiplier"):
+                    build_formula_v3_walk_forward(
+                        frame,
+                        config={
+                            "series_overrides": {
+                                "SHAD_RUBIKA_TRAFFIC": {
+                                    "outer_band_multiplier": invalid
+                                }
+                            }
+                        },
+                    )
 
     def test_isolated_spike_does_not_become_a_persistent_level_shift(self):
         grid_ms = 120_000

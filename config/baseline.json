@@ -106,12 +106,14 @@
         "SHAD_RUBIKA_TRAFFIC": {
           "level_window_hours": 1,
           "level_exclusion_hours": 0.25,
-          "minimum_level_samples": 20
+          "minimum_level_samples": 20,
+          "outer_band_multiplier": 1.0
         },
         "SHAD_RUBIKA_SESSIONS": {
           "level_window_hours": 6,
           "level_exclusion_hours": 0.5,
-          "minimum_level_samples": 90
+          "minimum_level_samples": 90,
+          "outer_band_multiplier": 1.0
         }
       },
       "sigma_floor": 0.07,
