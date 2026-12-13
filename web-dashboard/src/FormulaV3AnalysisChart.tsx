@@ -980,13 +980,15 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         ? "BELOW OUTER BAND"
         : "WITHIN OUTER BAND";
   const selectedZBandStatus = selected && finite(selected.z) && finite(selected.m50) && finite(selected.m80)
-    ? Math.abs(selected.z) <= selected.m50
-      ? "WITHIN 50% CALIBRATED BAND"
-      : Math.abs(selected.z) <= selected.m80
-        ? "WITHIN OUTER BAND · OUTSIDE 50%"
-        : Math.abs(selected.z) <= 3
-          ? "OUTSIDE OUTER BAND · INSIDE ±3σ GUARDRAIL"
-          : "OUTSIDE ±3σ GUARDRAIL"
+    ? Math.abs(selected.z) > 3
+      ? Math.abs(selected.z) <= selected.m80
+        ? "BEYOND ±3σ · WITHIN OUTER BAND"
+        : "BEYOND ±3σ · OUTSIDE OUTER BAND"
+      : Math.abs(selected.z) <= selected.m50
+        ? "WITHIN 50% CALIBRATED BAND"
+        : Math.abs(selected.z) <= selected.m80
+          ? "WITHIN OUTER BAND · OUTSIDE 50%"
+          : "OUTSIDE OUTER BAND · INSIDE ±3σ GUARDRAIL"
     : "CALIBRATION UNAVAILABLE";
 
   const beginRangeSelection = (event: ReactPointerEvent<HTMLDivElement>) => {
