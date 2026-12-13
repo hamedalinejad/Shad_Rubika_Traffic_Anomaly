@@ -304,8 +304,8 @@ class PredictionBandPaneView implements IPrimitivePaneView {
   private readonly source: PredictionBandPrimitive;
   private segments: RenderPoint[][] = [];
   private currentRenderer: PredictionBandRenderer | null = null;
-  private show50 = true;
-  private show80 = true;
+  private show50 = false;
+  private show80 = false;
   private show95 = true;
 
   constructor(source: PredictionBandPrimitive) {
@@ -633,8 +633,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const [selectedTimestampMs, setSelectedTimestampMs] = useState<number | null>(latestTimestamp > 0 ? latestTimestamp : null);
   const [showObserved, setShowObserved] = useState(true);
   const [showExpected, setShowExpected] = useState(true);
-  const [show50, setShow50] = useState(true);
-  const [show80, setShow80] = useState(true);
+  const [show50, setShow50] = useState(false);
+  const [show80, setShow80] = useState(false);
   const [showScore, setShowScore] = useState(true);
   const [show95, setShow95] = useState(true);
   const [logScale, setLogScale] = useState(false);
