@@ -579,3 +579,18 @@ Baseline readiness is now checked against the exact current rolling 100-day mode
 If the current window is below the required coverage, Baseline Studio ends in `waiting_for_initial_backfill` with the current coverage and missing-slot diagnostics. It does not publish an incomplete snapshot and does not leave the run marked as calculating.
 
 No SQLite schema, raw data, checkpoint, Formula V4 parameter or Grafana query changes are required.
+
+
+---
+
+## HOTFIX9 — Waiting State Auto Resume
+
+The Baseline Studio Collector V4 worker no longer exits after a failed first readiness check. It remains active in `waiting_for_initial_backfill`, checks both graphs every 30 seconds, recalculates the rolling window bounds at each check, and resumes the same run automatically once both graphs meet the unchanged 98% coverage and source-span requirements. The wait is cancellable and holds no SQLite connection or file lock while sleeping.
+
+The Live Formula V4 Shadow API also retains a lightweight waiting job with a calculation ID. The dashboard polls that ID every 30 seconds; the API rechecks readiness at most once every 25 seconds and submits the saved Formula request to the single background executor as soon as both graphs are ready. The UI distinguishes `WAITING FOR HISTORY` from `MODEL CALCULATING` and shows the reason.
+
+A waiting Baseline worker remains an active process and can be stopped. If its process disappears, the Dashboard API closes the stale waiting manifest as failed rather than showing an orphaned wait forever.
+
+A run that already exited in an older release cannot resume itself. After installing HOTFIX9, start one new Baseline build; it will remain active and resume automatically when Collector V4 reaches readiness.
+
+No formula, calibration parameter, SQLite schema, raw telemetry, checkpoint, Grafana query, Item ID, or 98% threshold is changed.

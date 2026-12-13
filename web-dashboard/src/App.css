@@ -772,6 +772,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .baseline-actions .baseline-muted { margin-left: auto; }
 .baseline-status { display: inline-flex; align-items: center; padding: 5px 9px; border-radius: 999px; color: #334155; background: #f1f5f9; font-size: 9px; font-weight: 800; text-transform: uppercase; white-space: nowrap; }
 .baseline-status.running { color: #1d4ed8; background: #dbeafe; }
+.baseline-status.waiting { color: #92400e; background: #fef3c7; }
 .baseline-status.completed { color: #047857; background: #d1fae5; }
 .baseline-status.failed { color: #b91c1c; background: #fee2e2; }
 .baseline-status.stopped { color: #92400e; background: #fef3c7; }

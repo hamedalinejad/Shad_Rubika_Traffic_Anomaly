@@ -914,6 +914,7 @@ function QueryAnalytics({
                     )}>
                       {formulaOnly
                         ? series.formula_v3_status === "shadow_processing" ? "LIVE · MODEL CALCULATING"
+                          : series.formula_v3_status === "shadow_warmup" && series.formula_v3_source === "collector_v4_initial_backfill_gate" ? "LIVE · WAITING FOR HISTORY"
                           : series.formula_v3_status === "shadow_error" ? "LIVE · CALCULATION FAILED"
                           : series.formula_v3_status === "shadow_ready" ? "LIVE · FULLY READY"
                             : series.formula_v3_status === "shadow_partial_ready" ? "LIVE · PARTIAL READY"
@@ -940,6 +941,9 @@ function QueryAnalytics({
                     </span>
                   </div>
                   <FormulaV3AnalysisChart series={series} mode={!formulaOnly && baselineSource === "formula_v3_frozen_reference" ? "frozen" : "live"} />
+                  {formulaOnly && series.formula_v3_source === "collector_v4_initial_backfill_gate" && series.formula_v3_reason && (
+                    <small className="query-threshold-help">{series.formula_v3_reason}</small>
+                  )}
                   {series.formula_v3_historical_run_id && series.formula_v3_historical_compatibility && (
                     <small className="query-threshold-help">
                       STUDIO CANDIDATE · {series.formula_v3_historical_compatibility.compatible
@@ -1042,7 +1046,13 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
   const refreshCallback = useRef<(() => Promise<void>) | null>(null);
   const componentMounted = useRef(true);
   const formulaV4Pending = dashboardType === "shad-rubika" && (data?.panels || []).some(
-    (panel) => (panel.series || []).some((series) => series.formula_v3_status === "shadow_processing"),
+    (panel) => (panel.series || []).some((series) =>
+      series.formula_v3_status === "shadow_processing"
+      || (
+        series.formula_v3_status === "shadow_warmup"
+        && series.formula_v3_source === "collector_v4_initial_backfill_gate"
+      )
+    ),
   );
 
   useEffect(() => {
@@ -1166,7 +1176,9 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
                 if (
                   isShadRubika
                   && response?.calculation_id
-                  && String(response.calculation_status || "") === "shadow_processing"
+                  && ["shadow_processing", "waiting_for_initial_backfill"].includes(
+                    String(response.calculation_status || "")
+                  )
                 ) {
                   activeFormulaCalculationId.current = String(response.calculation_id);
                   activeFormulaTimestamps.current = batch;
@@ -1540,15 +1552,71 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
         const seriesIds = Object.keys(activeTimestamps);
         const status = await fetchFormulaV3ShadowCurvesStatus(seriesIds, calculationId);
         if (!componentMounted.current || requestVersion !== requestSequence.current) return;
+        if (activeFormulaCalculationId.current !== calculationId) return;
 
-        if (String(status.calculation_status || "") === "shadow_processing") return;
+        if (String(status.calculation_status || "") === "shadow_processing") {
+          const processingItems = status.items || {};
+          const current = dataRef.current;
+          if (current) {
+            const updated: DcnPayload = {
+              ...current,
+              panels: current.panels.map((panel) => ({
+                ...panel,
+                series: (panel.series || []).map((series) => {
+                  const item = processingItems[String(series.series_id || "")];
+                  if (!item) return series;
+                  return {
+                    ...series,
+                    formula_v3_status: item.status || "shadow_processing",
+                    formula_v3_source: item.source || "collector_v4_background",
+                    formula_v3_reason: item.reason || "Formula V4 is calculating in the background.",
+                    formula_v3_meta: item.formula_v3 || series.formula_v3_meta || null,
+                    formula_v3_live_meta: item.live_formula_v3 || item.formula_v3 || series.formula_v3_live_meta || null,
+                  };
+                }),
+              })),
+            };
+            dataRef.current = updated;
+            setData(updated);
+          }
+          return;
+        }
+        if (String(status.calculation_status || "") === "waiting_for_initial_backfill") {
+          const waitingItems = status.items || {};
+          const current = dataRef.current;
+          if (current) {
+            const updated: DcnPayload = {
+              ...current,
+              panels: current.panels.map((panel) => ({
+                ...panel,
+                series: (panel.series || []).map((series) => {
+                  const item = waitingItems[String(series.series_id || "")];
+                  if (!item) return series;
+                  return {
+                    ...series,
+                    formula_v3_status: item.status || "shadow_warmup",
+                    formula_v3_source: item.source || "collector_v4_initial_backfill_gate",
+                    formula_v3_reason: item.reason || "Waiting for Collector V4 source history.",
+                    formula_v3_meta: item.formula_v3 || series.formula_v3_meta || null,
+                    formula_v3_live_meta: item.live_formula_v3 || item.formula_v3 || series.formula_v3_live_meta || null,
+                  };
+                }),
+              })),
+            };
+            dataRef.current = updated;
+            setData(updated);
+          }
+          // Keep the calculation ID: the next status poll rechecks source
+          // readiness and starts Formula V4 automatically once both graphs pass.
+          return;
+        }
         if (String(status.calculation_status || "") === "failed") {
           const failureReason = String(
             status.error || "Formula V4 background calculation failed. Check the dashboard server log."
           );
           // A failed job is terminal for this exact timestamp batch. Remove
           // those timestamps from the queue and show the failure instead of
-          // silently resubmitting the same failing calculation every 15s.
+          // silently resubmitting the same failing calculation every 30s.
           for (const [seriesId, timestamps] of Object.entries(activeTimestamps)) {
             const pending = pendingFormulaTimestamps.current[seriesId];
             if (pending) {
@@ -1628,9 +1696,19 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
           }
           activeFormulaCalculationId.current = null;
           activeFormulaTimestamps.current = {};
+        } else if (String(status.calculation_status || "") === "superseded") {
+          const currentId = String(status.current_calculation_id || "");
+          if (/^[a-f0-9]{64}$/i.test(currentId)) {
+            activeFormulaCalculationId.current = currentId;
+          } else {
+            queueFormulaTimestamps(pendingFormulaTimestamps, activeTimestamps);
+            activeFormulaCalculationId.current = null;
+            activeFormulaTimestamps.current = {};
+          }
         } else {
-          // A server restart or replaced job invalidates only the job token,
-          // not queued timestamps. The next cycle will safely start them again.
+          // A server restart can discard process-local wait/job state. Restore
+          // the exact batch so the next request can register it again safely.
+          queueFormulaTimestamps(pendingFormulaTimestamps, activeTimestamps);
           activeFormulaCalculationId.current = null;
           activeFormulaTimestamps.current = {};
         }
@@ -1649,7 +1727,12 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
             const response = await fetchFormulaV3ShadowCurves(batch);
             if (!componentMounted.current || requestVersion !== requestSequence.current) return;
             Object.assign(combined, response?.items || {});
-            if (response?.calculation_id && String(response.calculation_status || "") === "shadow_processing") {
+            if (
+              response?.calculation_id
+              && ["shadow_processing", "waiting_for_initial_backfill"].includes(
+                String(response.calculation_status || "")
+              )
+            ) {
               activeFormulaCalculationId.current = String(response.calculation_id);
               activeFormulaTimestamps.current = batch;
             } else {
@@ -1729,7 +1812,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
 
   useEffect(() => {
     if (!formulaV4Pending || dashboardType !== "shad-rubika") return;
-    const timer = window.setInterval(() => void pollFormulaV4(), 15000);
+    const timer = window.setInterval(() => void pollFormulaV4(), 30000);
     return () => window.clearInterval(timer);
   }, [formulaV4Pending, dashboardType, pollFormulaV4]);
 

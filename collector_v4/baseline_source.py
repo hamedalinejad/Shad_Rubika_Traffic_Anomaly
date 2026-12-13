@@ -12,7 +12,7 @@ import math
 import os
 import sqlite3
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -763,6 +763,20 @@ def _read_window_slot_coverage(
     }
 
 
+def _parse_utc_datetime(value: Any) -> datetime | None:
+    """Parse Collector UTC timestamps without assuming the host local timezone."""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def read_initial_backfill_health(
     graph: dict[str, Any],
     *,
@@ -771,16 +785,31 @@ def read_initial_backfill_health(
     required_to_ms: int | None = None,
     minimum_coverage_ratio: float = 0.98,
 ) -> dict[str, Any]:
-    """Read collection health, optionally proving readiness for the current model window.
+    """Read exact source readiness plus actionable Collector recovery diagnostics.
 
-    The default preserves the original exact Initial Backfill contract. Baseline
-    and Live callers may provide the current required window; in that mode the
-    exact model-eligible 120-second slot coverage is authoritative. Old unresolved
-    chunks outside the requested model window no longer block a valid rolling
-    100-day snapshot.
+    In rolling-window mode, readiness is based on the model-eligible 120-second
+    slots inside the requested window. The original Initial Backfill ledger is
+    still audited, but old unresolved chunks outside the current model window do
+    not block a valid snapshot. Recovery queue state and Collector freshness are
+    reported separately so callers can distinguish active collection, retry
+    backoff, permanent source/configuration blocks, and an unqueued source gap.
     """
     project_root = Path(project_root).resolve()
     store = GraphStore(graph, root=project_root / "data" / "graphs", initialize=False)
+    try:
+        registry_config = json.loads(
+            (project_root / "collector_v4" / "registry.json").read_text(encoding="utf-8-sig")
+        )
+        if not isinstance(registry_config, dict):
+            registry_config = {}
+    except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError):
+        registry_config = {}
+
+    interval_seconds = max(
+        1,
+        int(graph.get("collection_interval_seconds") or registry_config.get("collection_interval_seconds") or 120),
+    )
+    stale_after_seconds = max(900, interval_seconds * 6)
     health: dict[str, Any] = {
         "ready": False,
         "metadata_available": False,
@@ -796,10 +825,23 @@ def read_initial_backfill_health(
         "retry_backoff_initial_chunks": 0,
         "retry_exhausted_initial_chunks": 0,  # backward-compatible alias
         "unresolved_initial_chunks": [],
+        "collector_activity_state": "unknown",
+        "collector_activity_age_seconds": None,
+        "collector_stale_after_seconds": stale_after_seconds,
+        "required_window_chunk_status_counts": {},
+        "required_window_unresolved_chunks": [],
+        "required_window_chunks_total": 0,
+        "required_window_blocked_chunks": 0,
+        "required_window_retryable_chunks_total": 0,
+        "required_window_retry_due_chunks": 0,
+        "required_window_retry_backoff_chunks": 0,
+        "required_window_next_retry_at_utc": None,
     }
 
+    chunk_rows: dict[tuple[int, int], sqlite3.Row] = {}
+    metadata: dict[str, Any] = {}
+    latest_chunk_update_utc: str | None = None
     with store.data_snapshot_lock(wait_seconds=3):
-        metadata: dict[str, Any] = {}
         try:
             loaded = json.loads(store.metadata_path.read_text(encoding="utf-8-sig"))
             if not isinstance(loaded, dict):
@@ -819,6 +861,8 @@ def read_initial_backfill_health(
             "initial_requested_to_ms": initial.get("requested_to_ms"),
             "initial_chunk_days": initial.get("chunk_days"),
             "last_collection_attempt_utc": metadata.get("last_collection_attempt_utc"),
+            "last_successful_collection_utc": metadata.get("last_successful_collection_utc"),
+            "last_collection_quality": metadata.get("last_collection_quality") or {},
         })
 
         try:
@@ -851,11 +895,17 @@ def read_initial_backfill_health(
             exhausted = 0
             for range_start, range_end in expected_ranges:
                 row = conn.execute(
-                    """SELECT status,attempts,last_error,updated_at_utc
+                    """SELECT status,attempts,last_error,updated_at_utc,
+                              expected_points,missing_points
                        FROM collection_chunks
                        WHERE start_ms=? AND end_ms=? AND historical_backfill=1""",
                     (range_start, range_end),
                 ).fetchone()
+                if row is not None:
+                    chunk_rows[(range_start, range_end)] = row
+                    updated = str(row["updated_at_utc"] or "")
+                    if updated and (latest_chunk_update_utc is None or updated > latest_chunk_update_utc):
+                        latest_chunk_update_utc = updated
                 chunk_status = str(row["status"] if row else "missing").casefold()
                 counts[chunk_status] += 1
                 attempts = int(row["attempts"] or 0) if row else 0
@@ -888,10 +938,38 @@ def read_initial_backfill_health(
                 "retry_backoff_initial_chunks": exhausted,
                 "retry_exhausted_initial_chunks": exhausted,  # backward-compatible alias
                 "unresolved_initial_chunks": unresolved,
+                "latest_chunk_update_utc": latest_chunk_update_utc,
             })
         finally:
             conn.rollback()
             conn.close()
+
+    now = datetime.now(timezone.utc)
+    activity_times = [
+        parsed for parsed in (
+            _parse_utc_datetime(health.get("last_collection_attempt_utc")),
+            _parse_utc_datetime(latest_chunk_update_utc),
+        ) if parsed is not None
+    ]
+    latest_activity = max(activity_times) if activity_times else None
+    activity_age = max(0.0, (now - latest_activity).total_seconds()) if latest_activity else None
+    health.update({
+        "collector_activity_utc": latest_activity.isoformat(timespec="seconds").replace("+00:00", "Z") if latest_activity else None,
+        "collector_activity_age_seconds": round(activity_age, 1) if activity_age is not None else None,
+        "collector_activity_state": (
+            "unknown" if activity_age is None
+            else "recent" if activity_age <= stale_after_seconds
+            else "stale"
+        ),
+        "last_collection_attempt_age_seconds": (
+            round(max(0.0, (now - _parse_utc_datetime(health["last_collection_attempt_utc"])).total_seconds()), 1)
+            if _parse_utc_datetime(health.get("last_collection_attempt_utc")) else None
+        ),
+        "last_successful_collection_age_seconds": (
+            round(max(0.0, (now - _parse_utc_datetime(health["last_successful_collection_utc"])).total_seconds()), 1)
+            if _parse_utc_datetime(health.get("last_successful_collection_utc")) else None
+        ),
+    })
 
     window_requested = required_from_ms is not None or required_to_ms is not None
     if window_requested:
@@ -914,18 +992,10 @@ def read_initial_backfill_health(
                     lower_ms=int(required_from_ms),
                     upper_ms=int(required_to_ms),
                 )
-                try:
-                    registry_config = json.loads(
-                        (project_root / "collector_v4" / "registry.json").read_text(
-                            encoding="utf-8-sig"
-                        )
-                    )
-                    max_source_lag_ms = max(
-                        30 * 60_000,
-                        int(registry_config.get("max_source_lag_seconds", 1800)) * 1000,
-                    )
-                except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError):
-                    max_source_lag_ms = 30 * 60_000
+                max_source_lag_ms = max(
+                    30 * 60_000,
+                    int(registry_config.get("max_source_lag_seconds", 1800)) * 1000,
+                )
                 span_ready = bool(
                     window_audit["first_timestamp_ms"] is not None
                     and window_audit["last_timestamp_ms"] is not None
@@ -945,6 +1015,69 @@ def read_initial_backfill_health(
                     "required_window_minimum_coverage_ratio": minimum_coverage_ratio,
                     "required_window_span_ready": span_ready,
                 })
+
+                required_ranges = [
+                    (start, end) for start, end in expected_ranges
+                    if start < int(required_to_ms) and end > int(required_from_ms)
+                ]
+                required_counts: Counter[str] = Counter()
+                required_unresolved: list[dict[str, Any]] = []
+                required_blocked = 0
+                required_retryable = 0
+                required_due = 0
+                required_backoff = 0
+                next_retry_times: list[datetime] = []
+                for range_start, range_end in required_ranges:
+                    row = chunk_rows.get((range_start, range_end))
+                    chunk_status = str(row["status"] if row else "missing").casefold()
+                    required_counts[chunk_status] += 1
+                    if chunk_status == "blocked":
+                        required_blocked += 1
+                    elif chunk_status in {"failed", "partial", "in_progress", "missing"}:
+                        required_retryable += 1
+                        if row is None:
+                            # Collector V4 reconstructs absent initial ledger rows
+                            # from the durable Initial Backfill bounds on its next cycle.
+                            required_due += 1
+                        else:
+                            delay = store._retry_delay_seconds(
+                                int(row["attempts"] or 0),
+                                int(row["expected_points"] or 0),
+                                int(row["missing_points"] or 0),
+                            )
+                            updated_at = str(row["updated_at_utc"] or "")
+                            if store._retry_due(updated_at, delay, now):
+                                required_due += 1
+                            else:
+                                required_backoff += 1
+                                updated_dt = _parse_utc_datetime(updated_at)
+                                if updated_dt is not None:
+                                    next_retry_times.append(
+                                        updated_dt + timedelta(seconds=delay)
+                                    )
+                    if chunk_status != "success" and len(required_unresolved) < 12:
+                        required_unresolved.append({
+                            "from_ms": range_start,
+                            "to_ms": range_end,
+                            "status": chunk_status,
+                            "attempts": int(row["attempts"] or 0) if row else 0,
+                            "last_error": str(row["last_error"] or "")[:400] if row else "No ledger row",
+                            "updated_at_utc": row["updated_at_utc"] if row else None,
+                        })
+
+                health.update({
+                    "required_window_chunk_status_counts": dict(required_counts),
+                    "required_window_unresolved_chunks": required_unresolved,
+                    "required_window_chunks_total": len(required_ranges),
+                    "required_window_blocked_chunks": required_blocked,
+                    "required_window_retryable_chunks_total": required_retryable,
+                    "required_window_retry_due_chunks": required_due,
+                    "required_window_retry_backoff_chunks": required_backoff,
+                    "required_window_next_retry_at_utc": (
+                        min(next_retry_times).isoformat(timespec="seconds").replace("+00:00", "Z")
+                        if next_retry_times else None
+                    ),
+                })
             except Exception as exc:
                 health["window_coverage_error"] = f"{type(exc).__name__}: {exc}"
                 window_audit = None
@@ -956,6 +1089,32 @@ def read_initial_backfill_health(
             and float(window_audit["coverage_ratio"]) >= minimum_coverage_ratio
             and health.get("required_window_span_ready") is True
         )
+        if health["ready"]:
+            recovery_state = "ready"
+            next_action = "Source history is ready. Baseline snapshot creation can proceed."
+        elif int(health.get("required_window_blocked_chunks") or 0) > 0:
+            recovery_state = "blocked"
+            next_action = "One or more required historical chunks are permanently blocked. Correct the recorded Grafana credential, query, or source error, then resume Collector V4."
+        elif int(health.get("required_window_retry_due_chunks") or 0) > 0:
+            recovery_state = "retry_due"
+            next_action = "Collector V4 has recoverable historical chunks ready to retry. Keep its loop running; the Baseline worker will recheck automatically."
+        elif int(health.get("required_window_retry_backoff_chunks") or 0) > 0:
+            recovery_state = "retry_backoff"
+            next_action = "Recoverable historical chunks are in backoff. Keep Collector V4 running; the next retry time is shown below."
+        elif health.get("collector_activity_state") == "stale":
+            recovery_state = "collector_stale"
+            next_action = "Collector V4 has not reported a recent collection cycle. Start or restart the Collector V4 loop; this Baseline run will continue checking."
+        elif (
+            health.get("required_window_coverage_ratio") is not None
+            and float(health.get("required_window_coverage_ratio") or 0.0) < minimum_coverage_ratio
+        ):
+            recovery_state = "source_gap_unqueued"
+            next_action = "Current source coverage is below 98%, but no required historical retry is queued. Check the source-gap diagnostic and Grafana retention; Baseline will not publish incomplete history."
+        else:
+            recovery_state = "collecting"
+            next_action = "Collector V4 is still preparing the required source window. Keep it running; Baseline will recheck automatically."
+        health["recovery_state"] = recovery_state
+        health["next_action"] = next_action
     else:
         health["readiness_basis"] = "exact_initial_backfill_ledger"
         health["ready"] = bool(
@@ -965,12 +1124,18 @@ def read_initial_backfill_health(
             and health.get("initial_chunk_ledger_complete") is True
             and int(health.get("unresolved_initial_chunk_count") or 0) == 0
         )
+        health["recovery_state"] = "ready" if health["ready"] else "initial_backfill_incomplete"
+        health["next_action"] = (
+            "Initial Backfill is complete." if health["ready"]
+            else "Initial Backfill is incomplete; inspect the unresolved chunk details and Collector activity."
+        )
     return health
 
 
 def _initial_backfill_not_ready_message(series_id: str, health: dict[str, Any]) -> str:
     counts = health.get("initial_chunk_status_counts") or {}
-    unresolved = health.get("unresolved_initial_chunks") or []
+    required_counts = health.get("required_window_chunk_status_counts") or {}
+    unresolved = health.get("required_window_unresolved_chunks") or health.get("unresolved_initial_chunks") or []
     details = []
     if health.get("metadata_error"):
         details.append(f"metadata_error={health['metadata_error']}")
@@ -981,23 +1146,36 @@ def _initial_backfill_not_ready_message(series_id: str, health: dict[str, Any]) 
         f"metadata_available={health.get('metadata_available')}",
         f"status={health.get('initial_collection_status')}",
         f"last_collection_status={health.get('last_collection_status')}",
-        f"chunks={health.get('successful_initial_chunks', 0)}/{health.get('expected_initial_chunks', 0)} successful",
-        f"chunk_statuses={counts}",
-        f"unresolved={health.get('unresolved_initial_chunk_count')}",
-        f"blocked={health.get('blocked_initial_chunks', 0)}",
-        f"retry_backoff={health.get('retry_backoff_initial_chunks', health.get('retry_exhausted_initial_chunks', 0))}",
+        f"initial_chunks={health.get('successful_initial_chunks', 0)}/{health.get('expected_initial_chunks', 0)} successful",
+        f"initial_chunk_statuses={counts}",
+        f"unresolved_initial={health.get('unresolved_initial_chunk_count')}",
+        f"collector_activity={health.get('collector_activity_state')} "
+        f"age_seconds={health.get('collector_activity_age_seconds')}",
     ])
     if health.get("required_window_coverage_ratio") is not None:
         details.append(
             f"current_window_coverage={float(health['required_window_coverage_ratio']):.2%} "
             f"(minimum={float(health.get('required_window_minimum_coverage_ratio') or 0.98):.2%}; "
+            f"observed={health.get('required_window_observed_slots')}/"
+            f"{health.get('required_window_expected_slots')}; "
             f"missing_slots={health.get('required_window_missing_slots')}; "
             f"span_ready={health.get('required_window_span_ready')})"
         )
+        details.extend([
+            f"required_chunk_statuses={required_counts}",
+            f"required_blocked={health.get('required_window_blocked_chunks', 0)}",
+            f"required_retry_due={health.get('required_window_retry_due_chunks', 0)}",
+            f"required_retry_backoff={health.get('required_window_retry_backoff_chunks', 0)}",
+            f"next_retry_at={health.get('required_window_next_retry_at_utc')}",
+        ])
     if health.get("window_coverage_error"):
         details.append(f"window_coverage_error={health['window_coverage_error']}")
+    if health.get("last_collection_attempt_utc"):
+        details.append(f"last_collection_attempt={health['last_collection_attempt_utc']}")
     if unresolved:
-        details.append("first_unresolved=" + json.dumps(unresolved[:3], ensure_ascii=False, default=str))
+        details.append("required_unresolved=" + json.dumps(unresolved[:3], ensure_ascii=False, default=str))
+    if health.get("next_action"):
+        details.append(f"next_action={health['next_action']}")
     scope = (
         "current rolling model window"
         if health.get("readiness_basis") == "current_requested_model_window"
@@ -1006,7 +1184,7 @@ def _initial_backfill_not_ready_message(series_id: str, health: dict[str, Any]) 
     return (
         f"{series_id}: {scope} is not ready; snapshot was not published. "
         + "; ".join(details)
-        + ". Keep Collector V4 running. Recoverable partial/failed chunks are retried automatically with backoff; blocked chunks require fixing their recorded source/configuration error."
+        + ". Recoverable partial/failed chunks are retried automatically with backoff; blocked chunks require fixing their recorded source/configuration error."
     )
 
 

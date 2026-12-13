@@ -1475,6 +1475,159 @@ def _run_manual(
         }
 
 
+
+def _wait_for_collector_v4_readiness(
+    *,
+    expected_panels: list[dict[str, Any]],
+    registry: dict[str, dict[str, Any]],
+    project_root: Path,
+    history_context_days: int,
+    minimum_source_coverage: float,
+    manifest: dict[str, Any],
+    manifest_path: Path,
+    progress_path: Path,
+    stop_file: Path,
+    poll_interval_seconds: int = 30,
+) -> tuple[dict[str, dict[str, Any]], int, int]:
+    """Wait cheaply for the paired rolling source window, then return its exact bounds.
+
+    The wait is cancellable, re-reads both graph health records on every pass,
+    and recalculates the rolling window each time. It does not hold SQLite
+    connections or locks while sleeping and never starts Replay on incomplete data.
+    """
+    from collector_v4.baseline_source import (
+        read_initial_backfill_health,
+        _initial_backfill_not_ready_message,
+    )
+
+    poll_seconds = max(15, min(300, int(poll_interval_seconds)))
+    wait_started = manifest.get("readiness_wait_started_at_utc") or _utc_now()
+    manifest["readiness_wait_started_at_utc"] = wait_started
+    check_count = int(manifest.get("readiness_check_count") or 0)
+    last_signature: tuple[Any, ...] | None = None
+
+    while True:
+        if stop_file.is_file():
+            raise KeyboardInterrupt("Stop requested while waiting for Collector V4 source history.")
+
+        # Recompute the rolling window on every check. A fixed window captured
+        # before a multi-day wait would eventually become stale and misstate coverage.
+        window_upper_ms = int(time.time() * 1000)
+        window_lower_ms = window_upper_ms - int(history_context_days) * 86_400_000
+        readiness: dict[str, dict[str, Any]] = {}
+
+        for panel in expected_panels:
+            series_id = str(panel.get("series_id") or "")
+            graph = registry.get(series_id)
+            if graph is None:
+                health = {
+                    "ready": False,
+                    "metadata_available": False,
+                    "recovery_state": "series_unregistered",
+                    "next_action": "Register the selected Collector V4 graph before building its Baseline.",
+                }
+            else:
+                try:
+                    health = read_initial_backfill_health(
+                        graph,
+                        project_root=project_root,
+                        required_from_ms=window_lower_ms,
+                        required_to_ms=window_upper_ms,
+                        minimum_coverage_ratio=minimum_source_coverage,
+                    )
+                except Exception as exc:
+                    health = {
+                        "ready": False,
+                        "metadata_available": False,
+                        "recovery_state": "health_check_error",
+                        "window_coverage_error": f"{type(exc).__name__}: {exc}",
+                        "next_action": "The source readiness check failed temporarily; it will be retried.",
+                    }
+            readiness[series_id] = health
+
+        check_count += 1
+        not_ready = [
+            _initial_backfill_not_ready_message(series_id, health)
+            for series_id, health in readiness.items()
+            if health.get("ready") is not True
+        ]
+        manifest["collector_v4_initial_backfill_readiness"] = readiness
+        manifest["readiness_check_count"] = check_count
+        manifest["last_readiness_check_at_utc"] = _utc_now()
+        manifest["readiness_window"] = {
+            "days": int(history_context_days),
+            "from_ms": int(window_lower_ms),
+            "to_ms": int(window_upper_ms),
+            "minimum_source_coverage_ratio": float(minimum_source_coverage),
+        }
+
+        if not not_ready:
+            if check_count > 1:
+                manifest["readiness_wait_completed_at_utc"] = _utc_now()
+            manifest.pop("waiting_reason", None)
+            manifest.pop("next_action", None)
+            manifest.pop("next_readiness_check_at_utc", None)
+            manifest["current_stage"] = "snapshotting_collector_v4"
+            return readiness, window_lower_ms, window_upper_ms
+
+        manifest["waiting_reason"] = " | ".join(not_ready)
+        manifest["next_action"] = " | ".join(
+            f"{series_id}: {health.get('next_action') or 'Waiting for source history.'}"
+            for series_id, health in readiness.items()
+            if health.get("ready") is not True
+        )
+        manifest["next_readiness_check_at_utc"] = (
+            datetime.fromtimestamp(
+                time.time() + poll_seconds, timezone.utc
+            ).isoformat(timespec="seconds").replace("+00:00", "Z")
+        )
+        manifest["current_stage"] = "waiting_for_initial_backfill"
+        manifest.pop("finished_at_utc", None)
+        _emit(
+            manifest_path=manifest_path,
+            progress_path=progress_path,
+            manifest=manifest,
+            stage="waiting_for_initial_backfill",
+        )
+
+        signature = tuple(
+            (
+                series_id,
+                health.get("recovery_state"),
+                health.get("required_window_coverage_ratio"),
+                health.get("required_window_missing_slots"),
+                health.get("required_window_retry_due_chunks"),
+                health.get("required_window_retry_backoff_chunks"),
+                health.get("required_window_blocked_chunks"),
+                health.get("required_window_next_retry_at_utc"),
+                health.get("collector_activity_state"),
+            )
+            for series_id, health in sorted(readiness.items())
+        )
+        if signature != last_signature:
+            print(
+                "Baseline Studio waiting for Collector V4 history: "
+                + " | ".join(
+                    f"{series_id}={health.get('recovery_state', 'unknown')} "
+                    f"coverage={float(health.get('required_window_coverage_ratio') or 0.0):.2%} "
+                    f"missing_slots={health.get('required_window_missing_slots', 'unknown')} "
+                    f"retry_due={health.get('required_window_retry_due_chunks', 0)} "
+                    f"retry_backoff={health.get('required_window_retry_backoff_chunks', 0)} "
+                    f"blocked={health.get('required_window_blocked_chunks', 0)}"
+                    for series_id, health in sorted(readiness.items())
+                ),
+                flush=True,
+            )
+            last_signature = signature
+
+        # Sleep in one-second increments so Request Stop is responsive. No DB
+        # connection, file lock, worker thread, or Grafana request is held here.
+        for _ in range(poll_seconds):
+            if stop_file.is_file():
+                raise KeyboardInterrupt("Stop requested while waiting for Collector V4 source history.")
+            time.sleep(1)
+
+
 def run_worker(args: argparse.Namespace) -> int:
     run_dir = Path(args.run_dir).resolve()
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -1692,48 +1845,39 @@ def run_worker(args: argparse.Namespace) -> int:
                 snapshot_upper_ms = int(time.time() * 1000)
                 snapshot_lower_ms = snapshot_upper_ms - history_context_days * 86_400_000
 
-                # Readiness is evaluated against the exact rolling model window,
-                # not every chunk from the original first-run window. Older gaps
-                # that have aged out must not permanently block a valid 100-day
-                # model, but the current 100-day window must still meet the
-                # unchanged 98% model-eligible coverage requirement.
+                # Wait for the paired current rolling window to become valid.
+                # This is a lightweight, cancellable readiness loop, not a model
+                # calculation. It automatically resumes the same run when the
+                # Collector fills the required history.
                 v4_registry = load_v4_registry(ROOT)
-                readiness = {
-                    str(panel["series_id"]): read_initial_backfill_health(
-                        v4_registry[str(panel["series_id"])],
+                readiness, snapshot_lower_ms, snapshot_upper_ms = (
+                    _wait_for_collector_v4_readiness(
+                        expected_panels=expected,
+                        registry=v4_registry,
                         project_root=ROOT,
-                        required_from_ms=snapshot_lower_ms,
-                        required_to_ms=snapshot_upper_ms,
-                        minimum_coverage_ratio=minimum_source_coverage,
-                    )
-                    for panel in expected
-                }
-                not_ready = [
-                    _initial_backfill_not_ready_message(series_id, health)
-                    for series_id, health in readiness.items()
-                    if not health.get("ready")
-                ]
-                manifest["collector_v4_initial_backfill_readiness"] = readiness
-                if not_ready:
-                    manifest["errors"] = [{
-                        "stage": "waiting_for_initial_backfill",
-                        "error_type": "InitialBackfillNotReady",
-                        "retryable": True,
-                        "message": " | ".join(not_ready),
-                    }]
-                    manifest["next_action"] = (
-                        "Keep Collector V4 running. Re-run Baseline Studio after both "
-                        "current model windows reach the configured source-coverage threshold."
-                    )
-                    manifest["current_stage"] = "waiting_for_initial_backfill"
-                    manifest["finished_at_utc"] = _utc_now()
-                    _emit(
+                        history_context_days=history_context_days,
+                        minimum_source_coverage=minimum_source_coverage,
+                        manifest=manifest,
                         manifest_path=manifest_path,
                         progress_path=progress_path,
-                        manifest=manifest,
-                        stage="waiting_for_initial_backfill",
+                        stop_file=stop_file,
+                        poll_interval_seconds=30,
                     )
-                    return 0
+                )
+                manifest["collector_v4_initial_backfill_readiness"] = readiness
+                manifest["readiness_window"] = {
+                    "days": history_context_days,
+                    "from_ms": snapshot_lower_ms,
+                    "to_ms": snapshot_upper_ms,
+                    "minimum_source_coverage_ratio": minimum_source_coverage,
+                }
+                manifest["current_stage"] = "snapshotting_collector_v4"
+                _emit(
+                    manifest_path=manifest_path,
+                    progress_path=progress_path,
+                    manifest=manifest,
+                    stage="snapshotting_collector_v4",
+                )
                 max_source_lag_ms = max(
                     30 * 60_000,
                     int(

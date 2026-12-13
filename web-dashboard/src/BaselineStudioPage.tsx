@@ -129,6 +129,7 @@ function prettyStatus(value: unknown): string {
 function statusClass(value: unknown): string {
   const status = String(value || "").toLowerCase();
   if (["starting", "running"].includes(status)) return "running";
+  if (status === "waiting_for_initial_backfill") return "waiting";
   if (["completed"].includes(status)) return "completed";
   if (["failed", "completed_with_errors", "partial"].includes(status)) return "failed";
   if (["stopped", "cancelled", "interrupted"].includes(status)) return "stopped";
@@ -690,6 +691,45 @@ export function BaselineStudioPage() {
               <div><span>Finished</span><strong>{formatTime(shownManifest.finished_at_utc)}</strong></div>
               <div className="wide"><span>Report folder</span><strong>{shownManifest.storage?.run_directory || "—"}</strong></div>
             </div>
+            {shownManifest.status === "waiting_for_initial_backfill" && (
+              <div className="baseline-history-progress">
+                <strong>Collector V4 source readiness · automatic recheck every 30 seconds</strong>
+                <span>
+                  This Baseline run remains active and will continue automatically when both
+                  current 100-day source windows satisfy the configured coverage and time-span checks.
+                </span>
+                {shownManifest.waiting_reason && <small>{shownManifest.waiting_reason}</small>}
+                {Object.entries(shownManifest.collector_v4_initial_backfill_readiness || {}).map(
+                  ([seriesId, health]: [string, any]) => (
+                    <small key={seriesId}>
+                      {seriesId}: {String(health.recovery_state || "checking").replace(/_/g, " ")} ·
+                      {" "}coverage {typeof health.required_window_coverage_ratio === "number"
+                        ? (health.required_window_coverage_ratio * 100).toFixed(2) + "%"
+                        : "unknown"} / {typeof health.required_window_minimum_coverage_ratio === "number"
+                          ? (health.required_window_minimum_coverage_ratio * 100).toFixed(2) + "%"
+                          : "98%"} ·
+                      {" "}missing slots {health.required_window_missing_slots ?? "unknown"} ·
+                      {" "}retry due {health.required_window_retry_due_chunks ?? 0} ·
+                      {" "}backoff {health.required_window_retry_backoff_chunks ?? 0} ·
+                      {" "}blocked {health.required_window_blocked_chunks ?? 0} ·
+                      {" "}Collector {health.collector_activity_state || "unknown"}
+                      {health.required_window_next_retry_at_utc
+                        ? " · next retry " + formatTime(health.required_window_next_retry_at_utc)
+                        : ""}
+                    </small>
+                  ),
+                )}
+                <small>
+                  Readiness checks: {shownManifest.readiness_check_count ?? 0} ·
+                  {" "}last check {formatTime(shownManifest.last_readiness_check_at_utc)} ·
+                  {" "}next check {formatTime(shownManifest.next_readiness_check_at_utc)}
+                </small>
+                {shownManifest.next_action && <small>Next action: {shownManifest.next_action}</small>}
+                <span>
+                  Do not start a duplicate build. Use Request stop if you want to cancel this waiting run.
+                </span>
+              </div>
+            )}
             {shownManifest.collector_v4_snapshots && (
               <div className="baseline-history-progress">
                 <strong>Immutable Collector V4 input snapshots</strong>

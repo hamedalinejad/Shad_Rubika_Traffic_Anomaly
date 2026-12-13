@@ -38,6 +38,10 @@ _SHADOW_ARTIFACT_CACHE_ROWS = 240
 _SHADOW_BACKGROUND_LOCK = threading.RLock()
 _SHADOW_BACKGROUND_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="formula-v4-shadow")
 _SHADOW_BACKGROUND_JOBS: dict[str, dict[str, Any]] = {}
+# Waiting jobs retain the latest requested payload and are rechecked through the
+# status endpoint. They do not occupy the single CPU-bound Formula executor.
+_SHADOW_WAITING_JOBS: dict[str, dict[str, Any]] = {}
+_SHADOW_READINESS_RECHECK_SECONDS = 25.0
 MAX_BODY_BYTES = 16 * 1024
 MAX_WINDOW_DAYS = 3650
 
@@ -629,7 +633,7 @@ def _active_run(reports_root: Path) -> dict[str, Any] | None:
         if not result:
             continue
         manifest = result["manifest"]
-        if manifest.get("status") in {"starting", "running"}:
+        if manifest.get("status") in {"starting", "running", "waiting_for_initial_backfill"}:
             try:
                 identity = _read_optional_json(run_dir / "worker_identity.json") or {}
             except BaselineStudioError:
@@ -650,6 +654,22 @@ def _active_run(reports_root: Path) -> dict[str, Any] | None:
                 result["active"] = True
                 result["run_dir"] = run_dir
                 return result
+            if manifest.get("status") == "waiting_for_initial_backfill":
+                # A waiting run is active only while its worker process is alive.
+                # If the process disappeared (including across an API restart),
+                # close the stale state instead of presenting an eternal wait.
+                manifest["status"] = "failed"
+                manifest["stage"] = "worker_lost_while_waiting"
+                manifest["fatal_error"] = (
+                    "Baseline worker exited while waiting for Collector V4 history. "
+                    "Start a new Baseline run after installing the automatic readiness-resume fix."
+                )
+                manifest["finished_at_utc"] = _utc_now()
+                _write_json_atomic(run_dir / "manifest.json", manifest)
+                result["manifest"] = manifest
+                result["active"] = False
+                result["run_dir"] = run_dir
+                return None
     return None
 
 
@@ -667,7 +687,7 @@ def _current_run(reports_root: Path) -> dict[str, Any] | None:
                 return result
             if result:
                 manifest = result["manifest"]
-                if manifest.get("status") in {"starting", "running"}:
+                if manifest.get("status") in {"starting", "running", "waiting_for_initial_backfill"}:
                     manifest["status"] = "failed"
                     manifest["fatal_error"] = "Baseline worker exited before finalizing its report."
                     manifest["process_exit_code"] = process.returncode if process else None
@@ -1961,23 +1981,39 @@ def _shadow_initial_backfill_gate(series_ids: list[str]) -> dict[str, Any] | Non
 
 
 def _shadow_curves_background(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    """Start the expensive walk-forward build; subsequent reads use its ID."""
+    """Start Formula V4 or register a pollable source-readiness wait."""
     group_key, identity, series_ids = _shadow_background_identity(payload)
     waiting_response = _shadow_initial_backfill_gate(series_ids)
     if waiting_response is not None:
-        # Do not keep presenting an obsolete in-memory job as RUNNING when the
-        # source-history contract is no longer satisfied. A running Python
-        # thread cannot be force-killed, but queued work is cancelled and no new
-        # 100-day calculation is submitted until the backfill is ready.
         with _SHADOW_BACKGROUND_LOCK:
-            previous_state = _SHADOW_BACKGROUND_JOBS.pop(group_key, None)
-            if previous_state is not None:
-                previous_future = previous_state.get("future")
-                if previous_future is not None and not previous_future.done():
-                    previous_future.cancel()
-        return 200, waiting_response
+            active_state = _SHADOW_BACKGROUND_JOBS.get(group_key)
+            active_future = active_state.get("future") if active_state else None
+            if (
+                active_state is not None
+                and active_state.get("identity") == identity
+                and active_future is not None
+                and not active_future.done()
+            ):
+                preview = _shadow_previous_revision_preview(
+                    active_state.get("last_completed_result"), payload, series_ids
+                )
+                return 202, _shadow_response_with_calculation_id(
+                    preview, identity, "shadow_processing"
+                )
+            _SHADOW_WAITING_JOBS[group_key] = {
+                "identity": identity,
+                "payload": json.loads(json.dumps(payload, default=str)),
+                "series_ids": list(series_ids),
+                "last_response": waiting_response,
+                "last_checked_monotonic": time.monotonic(),
+                "poll_in_flight": False,
+            }
+        return 200, _shadow_response_with_calculation_id(
+            waiting_response, identity, "waiting_for_initial_backfill"
+        )
 
     with _SHADOW_BACKGROUND_LOCK:
+        _SHADOW_WAITING_JOBS.pop(group_key, None)
         state = _SHADOW_BACKGROUND_JOBS.get(group_key)
         if state is not None:
             future: Future = state["future"]
@@ -2049,10 +2085,155 @@ def _shadow_curves_background(payload: dict[str, Any]) -> tuple[int, dict[str, A
         )
 
 
+def _shadow_waiting_status_response(
+    response: dict[str, Any], calculation_id: str, status: str
+) -> dict[str, Any]:
+    """Attach the stable wait/build token to a readiness response."""
+    return _shadow_response_with_calculation_id(response, calculation_id, status)
+
+
+def _shadow_poll_waiting_job(
+    group_key: str,
+    calculation_id: str,
+) -> dict[str, Any]:
+    """Recheck readiness and automatically submit the saved request when ready."""
+    with _SHADOW_BACKGROUND_LOCK:
+        current = _SHADOW_WAITING_JOBS.get(group_key)
+        if current is None or str(current.get("identity") or "") != calculation_id:
+            return {
+                "ok": True,
+                "calculation_status": "superseded",
+                "calculation_id": calculation_id,
+                "current_calculation_id": str(current.get("identity")) if current else None,
+                "items": {},
+            }
+        if current.get("poll_in_flight"):
+            return _shadow_waiting_status_response(
+                current.get("last_response") or {"ok": True, "items": {}},
+                calculation_id,
+                "waiting_for_initial_backfill",
+            )
+        now_mono = time.monotonic()
+        last_checked = float(current.get("last_checked_monotonic") or 0.0)
+        if now_mono - last_checked < _SHADOW_READINESS_RECHECK_SECONDS:
+            return _shadow_waiting_status_response(
+                current.get("last_response") or {"ok": True, "items": {}},
+                calculation_id,
+                "waiting_for_initial_backfill",
+            )
+        current["poll_in_flight"] = True
+        payload = json.loads(json.dumps(current.get("payload") or {}, default=str))
+        series_ids = list(current.get("series_ids") or [])
+
+    try:
+        waiting_response = _shadow_initial_backfill_gate(series_ids)
+    except Exception as exc:
+        waiting_response = {
+            "ok": True,
+            "mode": "shadow_only",
+            "items": {
+                series_id: {
+                    "status": "shadow_warmup",
+                    "source": "collector_v4_initial_backfill_gate",
+                    "reason": (
+                        f"Collector V4 readiness check failed temporarily: "
+                        f"{type(exc).__name__}: {exc}. The check will be retried."
+                    ),
+                    "points": [],
+                    "formula_v3": {
+                        "algorithm": "causal_weekly_reference_adaptive_level_hierarchical_error_calibration_v4",
+                        "algorithm_version": 4,
+                        "diagnostics": {"calculation_state": "WAITING_FOR_SOURCE_READINESS"},
+                    },
+                }
+                for series_id in series_ids
+            },
+        }
+
+    if waiting_response is not None:
+        with _SHADOW_BACKGROUND_LOCK:
+            current = _SHADOW_WAITING_JOBS.get(group_key)
+            if current is not None and str(current.get("identity") or "") == calculation_id:
+                current["last_response"] = waiting_response
+                current["last_checked_monotonic"] = time.monotonic()
+                current["poll_in_flight"] = False
+        return _shadow_waiting_status_response(
+            waiting_response, calculation_id, "waiting_for_initial_backfill"
+        )
+
+    with _SHADOW_BACKGROUND_LOCK:
+        current = _SHADOW_WAITING_JOBS.get(group_key)
+        if current is None or str(current.get("identity") or "") != calculation_id:
+            return {
+                "ok": True,
+                "calculation_status": "superseded",
+                "calculation_id": calculation_id,
+                "current_calculation_id": str(current.get("identity")) if current else None,
+                "items": {},
+            }
+
+        active_state = _SHADOW_BACKGROUND_JOBS.get(group_key)
+        active_future = active_state.get("future") if active_state else None
+        if active_future is not None and not active_future.done():
+            wait_again = current.get("last_response") or {"ok": True, "items": {}}
+            for item in (wait_again.get("items") or {}).values():
+                if isinstance(item, dict):
+                    item["reason"] = (
+                        "Source history is ready; waiting for the previous Formula V4 "
+                        "calculation to release the single background worker."
+                    )
+            current["last_response"] = wait_again
+            current["last_checked_monotonic"] = time.monotonic()
+            current["poll_in_flight"] = False
+            return _shadow_waiting_status_response(
+                wait_again, calculation_id, "waiting_for_initial_backfill"
+            )
+
+        last_completed = None
+        if active_future is not None and active_future.done():
+            try:
+                last_completed = active_future.result()
+            except Exception:
+                last_completed = active_state.get("last_completed_result")
+            else:
+                last_completed = last_completed or active_state.get("last_completed_result")
+        elif active_state is not None:
+            last_completed = active_state.get("last_completed_result")
+
+        try:
+            future = _SHADOW_BACKGROUND_EXECUTOR.submit(_shadow_curves_payload, payload)
+        except Exception as exc:
+            wait_again = current.get("last_response") or {"ok": True, "items": {}}
+            for item in (wait_again.get("items") or {}).values():
+                if isinstance(item, dict):
+                    item["reason"] = (
+                        f"Source history is ready, but the Formula V4 worker could not be "
+                        f"started ({type(exc).__name__}: {exc}). The start will be retried."
+                    )
+            current["last_response"] = wait_again
+            current["last_checked_monotonic"] = time.monotonic()
+            current["poll_in_flight"] = False
+            return _shadow_waiting_status_response(
+                wait_again, calculation_id, "waiting_for_initial_backfill"
+            )
+
+        _SHADOW_BACKGROUND_JOBS[group_key] = {
+            "identity": calculation_id,
+            "future": future,
+            "last_completed_result": last_completed,
+            "started_at_monotonic": time.monotonic(),
+        }
+        _SHADOW_WAITING_JOBS.pop(group_key, None)
+        preview = _shadow_previous_revision_preview(last_completed, payload, series_ids)
+        return _shadow_response_with_calculation_id(
+            preview, calculation_id, "shadow_processing"
+        )
+
+
 def _shadow_curves_background_status(
     series_ids: list[str], calculation_id: str
 ) -> dict[str, Any]:
-    """Read job state and return its result without resending model timestamps."""
+    """Read job state; waiting jobs recheck source readiness without resending timestamps."""
     normalized_ids = sorted({
         str(series_id).strip()
         for series_id in series_ids
@@ -2064,6 +2245,24 @@ def _shadow_curves_background_status(
         raise BaselineStudioError("A valid Formula V4 calculation_id is required.")
 
     group_key = hashlib.sha256("|".join(normalized_ids).encode("utf-8")).hexdigest()
+    with _SHADOW_BACKGROUND_LOCK:
+        waiting_state = _SHADOW_WAITING_JOBS.get(group_key)
+        if waiting_state is not None:
+            current_waiting_id = str(waiting_state.get("identity") or "")
+            if current_waiting_id != calculation_id:
+                return {
+                    "ok": True,
+                    "calculation_status": "superseded",
+                    "calculation_id": calculation_id,
+                    "current_calculation_id": current_waiting_id or None,
+                    "items": {},
+                }
+        else:
+            waiting_state = None
+
+    if waiting_state is not None:
+        return _shadow_poll_waiting_job(group_key, calculation_id)
+
     with _SHADOW_BACKGROUND_LOCK:
         state = _SHADOW_BACKGROUND_JOBS.get(group_key)
         if state is None:
