@@ -88,7 +88,7 @@ def _streak_stats(points: list[dict[str, Any]], threshold: float) -> tuple[int, 
     if current >= 3:
         runs_ge_3 += 1
     longest = max(longest, current)
-    return runs_ge_3, longest, max(0, longest - 1) * 2
+    return runs_ge_3, longest, longest * 2
 
 
 def analyse_points(points: list[dict[str, Any]], target_pct: float) -> dict[str, Any]:
@@ -156,7 +156,7 @@ def analyse_points(points: list[dict[str, Any]], target_pct: float) -> dict[str,
     }
 
 
-def load_points(path: Path, days: int, series_id_override: str | None = None) -> dict[str, list[dict[str, Any]]]:
+def load_points(path: Path, days: int, series_id_override: str | None = None) -> tuple[dict[str, list[dict[str, Any]]], int, int]:
     if days < 1:
         raise ValueError("--days must be at least 1.")
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -234,6 +234,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"File: {args.csv_path}")
         print(f"Window: trailing {args.days} days from newest eligible timestamp")
         print(f"Skipped non-READY rows: {skipped_status:,}; invalid rows: {skipped_invalid:,}")
+        if not grouped:
+            raise ValueError("No eligible READY rows were found in the CSV.")
 
         for series_id, points in sorted(grouped.items()):
             print()
