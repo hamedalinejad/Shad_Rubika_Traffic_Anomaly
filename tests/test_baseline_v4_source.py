@@ -33,6 +33,18 @@ class CollectorV4BaselineSourceTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_snapshot_retries_a_transient_permission_denial(self):
+        with patch(
+            "collector_v4.baseline_source._read_graph_points_once",
+            side_effect=[PermissionError(13, "Permission denied"), ([], {"snapshot": "ok"})],
+        ) as read_once:
+            rows, audit = read_graph_points(
+                GRAPH, project_root=self.project_root, now_ms=int(time.time() * 1000)
+            )
+        self.assertEqual(rows, [])
+        self.assertEqual(audit, {"snapshot": "ok"})
+        self.assertEqual(read_once.call_count, 2)
+
     def test_read_only_retries_a_transient_permission_denial(self):
         real_connect = sqlite3.connect
         with patch(
