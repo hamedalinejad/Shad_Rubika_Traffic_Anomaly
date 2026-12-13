@@ -28,7 +28,7 @@
 .formula-v3-z-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-top:5px;}
 .formula-v3-z-heading strong{font-size:9px;font-weight:950;letter-spacing:.07em;}
 .formula-v3-z-heading span{font-size:8px;color:var(--muted);}
-.formula-v3-chart-z{width:100%;height:126px;min-width:0;overflow:hidden;border:1px solid var(--line);border-radius:9px;background:var(--surface);}
+.formula-v3-chart-z{width:100%;height:180px;min-width:0;overflow:hidden;border:1px solid var(--line);border-radius:9px;background:var(--surface);}
 .formula-v3-crosshair-tooltip{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:6px;padding:9px;border:1px solid var(--line);border-radius:9px;background:var(--surface-soft);}
 .formula-v3-crosshair-tooltip>div{min-width:0;padding:5px 7px;border-radius:6px;background:var(--surface);}
 .formula-v3-crosshair-tooltip>div>span{display:block;color:var(--muted);font-size:7px;font-weight:900;letter-spacing:.06em;}
@@ -97,3 +97,402 @@
 .formula-v3-z-legend i.z-m80{color:#3b82f6;border-top-style:dashed;}
 .formula-v3-z-legend i.z-guardrail{color:#d97706;border-top-style:dashed;}
 .formula-v3-z-legend i.z-center{color:#64748b;border-top-style:solid;}
+
+
+/* R3 chart UI refinement: clearer hierarchy, accessible controls and responsive chart panels. */
+.formula-v3-analysis {
+  gap: 12px;
+}
+
+.formula-v3-analysis-heading {
+  padding: 2px 1px 3px;
+}
+
+.formula-v3-analysis-heading strong {
+  font-size: 11px;
+  letter-spacing: .075em;
+}
+
+.formula-v3-analysis-heading span {
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.formula-v3-analysis-status {
+  padding: 6px 10px;
+  border-radius: 999px;
+  font-size: 9px;
+  letter-spacing: .055em;
+}
+
+.formula-v3-analysis-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: linear-gradient(180deg, #fbfdff 0%, var(--surface-soft) 100%);
+}
+
+.formula-v3-control-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  min-height: 34px;
+  padding: 3px 6px;
+  border: 1px solid rgba(148, 163, 184, .22);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, .82);
+}
+
+.formula-v3-control-label {
+  margin: 0 5px 0 2px;
+  color: #64748b;
+  font-size: 8px;
+  font-weight: 900;
+  letter-spacing: .085em;
+  white-space: nowrap;
+}
+
+.formula-v3-analysis-controls button,
+.formula-v3-chart-legend button {
+  min-height: 30px;
+  padding: 5px 9px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: #475569;
+  font-size: 10px;
+  font-weight: 750;
+  line-height: 1;
+  transition: color .15s ease, background .15s ease, border-color .15s ease, box-shadow .15s ease, opacity .15s ease;
+}
+
+.formula-v3-analysis-controls button:hover:not(:disabled),
+.formula-v3-chart-legend button:hover {
+  color: #1d4ed8;
+  border-color: #dbeafe;
+  background: #eff6ff;
+}
+
+.formula-v3-analysis-controls button.is-active {
+  color: #1d4ed8;
+  border-color: #bfdbfe;
+  background: #eff6ff;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.9);
+}
+
+.formula-v3-analysis-controls button:disabled {
+  opacity: .4;
+  cursor: not-allowed;
+}
+
+.formula-v3-analysis-controls button:focus-visible,
+.formula-v3-chart-legend button:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: 2px;
+}
+
+.formula-v3-analysis-hint {
+  flex: 1 1 240px;
+  min-width: 180px;
+  margin-left: auto;
+  padding: 2px 5px;
+  color: #64748b;
+  font-size: 9px;
+  line-height: 1.45;
+  text-align: right;
+}
+
+.formula-v3-chart-legend {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  padding: 4px 2px 2px;
+}
+
+.formula-v3-chart-legend button {
+  min-height: 29px;
+  padding: 5px 9px;
+  border-color: #e8eef5;
+  background: #fff;
+  color: #526174;
+  font-size: 9px;
+}
+
+.formula-v3-chart-legend button[aria-pressed="false"] {
+  opacity: .45;
+  text-decoration: none;
+  background: #f8fafc;
+}
+
+.formula-v3-chart-main,
+.formula-v3-chart-z {
+  border: 1px solid #dce5ef;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, .035), inset 0 1px 0 rgba(255,255,255,.9);
+}
+
+.formula-v3-chart-main {
+  height: 306px;
+}
+
+.formula-v3-z-heading {
+  padding: 9px 2px 1px;
+}
+
+.formula-v3-z-heading strong {
+  color: #334155;
+  font-size: 10px;
+  letter-spacing: .075em;
+}
+
+.formula-v3-z-heading span {
+  color: #64748b;
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.formula-v3-z-legend {
+  gap: 8px 16px;
+  padding: 2px 4px 5px;
+  color: #64748b;
+  font-size: 9px;
+}
+
+.formula-v3-z-legend i {
+  width: 20px;
+}
+
+.formula-v3-chart-z {
+  height: 180px;
+}
+
+.formula-v3-crosshair-tooltip {
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 7px;
+  padding: 11px;
+  border-color: #dce5ef;
+  border-radius: 12px;
+  background: #f8fafc;
+}
+
+.formula-v3-crosshair-tooltip > div {
+  padding: 8px 9px;
+  border: 1px solid #edf1f6;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.formula-v3-crosshair-tooltip > div > span {
+  font-size: 8px;
+  letter-spacing: .055em;
+}
+
+.formula-v3-crosshair-tooltip > div > strong {
+  margin-top: 5px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.formula-v3-crosshair-tooltip .formula-v3-crosshair-time {
+  border: 0;
+  background: transparent;
+}
+
+.formula-v3-crosshair-time strong {
+  font-size: 11px;
+}
+
+.formula-v3-crosshair-time span {
+  font-size: 9px;
+}
+
+.formula-v3-validation,
+.formula-v3-calibration-diagnostics {
+  border-color: #dce5ef;
+  border-radius: 12px;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, .025);
+}
+
+.formula-v3-validation {
+  padding: 12px;
+}
+
+.formula-v3-validation-heading strong,
+.formula-v3-calibration-heading strong {
+  font-size: 10px;
+}
+
+.formula-v3-validation-heading span,
+.formula-v3-calibration-heading span,
+.formula-v3-calibration-heading small {
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.formula-v3-validation-grid {
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 8px;
+}
+
+.formula-v3-validation-grid > div {
+  padding: 9px;
+  border-color: #e6edf5;
+  border-radius: 9px;
+}
+
+.formula-v3-validation-grid span,
+.formula-v3-calibration-grid span {
+  font-size: 8px;
+  line-height: 1.45;
+}
+
+.formula-v3-validation-grid strong,
+.formula-v3-calibration-grid strong {
+  font-size: 15px;
+}
+
+.formula-v3-validation-grid small,
+.formula-v3-calibration-grid small {
+  font-size: 8px;
+  line-height: 1.45;
+}
+
+.formula-v3-calibration-diagnostics {
+  gap: 10px;
+  padding: 12px;
+}
+
+.formula-v3-calibration-grid {
+  gap: 8px;
+}
+
+.formula-v3-calibration-grid > div {
+  padding: 9px;
+  border-radius: 9px;
+}
+
+.formula-v3-slice-table {
+  border-color: #e2e8f0;
+  border-radius: 9px;
+}
+
+.formula-v3-slice-row {
+  padding: 9px 10px;
+  font-size: 9px;
+}
+
+.formula-v3-slice-row.is-header {
+  font-size: 8px;
+}
+
+.formula-v3-slice-row small {
+  font-size: 8px;
+}
+
+.formula-v3-calibration-note,
+.formula-v3-analysis-foot {
+  font-size: 9px;
+  line-height: 1.6;
+}
+
+.formula-v3-history-meta {
+  gap: 8px 15px;
+  padding: 10px 2px;
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.formula-v3-how-it-works {
+  gap: 7px;
+  padding: 12px;
+  border-radius: 10px;
+  font-size: 9px;
+  line-height: 1.6;
+}
+
+.formula-v3-how-it-works strong {
+  font-size: 10px;
+}
+
+@media (max-width: 900px) {
+  .formula-v3-analysis-hint {
+    flex-basis: 100%;
+    min-width: 0;
+    margin-left: 0;
+    text-align: left;
+  }
+}
+
+@media (max-width: 700px) {
+  .formula-v3-analysis-controls {
+    align-items: stretch;
+    padding: 7px;
+  }
+
+  .formula-v3-control-group {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .formula-v3-control-label {
+    min-width: 66px;
+  }
+
+  .formula-v3-analysis-controls button {
+    min-height: 32px;
+    padding-inline: 9px;
+  }
+
+  .formula-v3-chart-main {
+    height: 270px;
+  }
+
+  .formula-v3-chart-z {
+    height: 180px;
+  }
+
+  .formula-v3-crosshair-tooltip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .formula-v3-validation-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .formula-v3-calibration-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 420px) {
+  .formula-v3-analysis-heading {
+    align-items: flex-start;
+  }
+
+  .formula-v3-analysis-status {
+    font-size: 8px;
+  }
+
+  .formula-v3-control-label {
+    width: 100%;
+    margin: 2px 0 3px 2px;
+  }
+
+  .formula-v3-crosshair-tooltip {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .formula-v3-analysis-controls button,
+  .formula-v3-chart-legend button {
+    transition: none;
+  }
+}

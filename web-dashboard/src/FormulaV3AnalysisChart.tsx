@@ -431,20 +431,31 @@ function buildSegmentStats(points: ModelPoint[], actualByTime: Map<number, numbe
 
 export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const frozenMode = mode === "frozen";
-  const frozenPoints = (series.formula_v3_frozen_points || [])
+  // Keep the chart's input arrays stable during crosshair/selection state updates.
+  // Without memoization, every pointer move recreated chartInput and resetData() ran
+  // again, needlessly redrawing both charts and risking a jump in the user's viewport.
+  const frozenPoints = useMemo(() => (series.formula_v3_frozen_points || [])
     .filter((point) => Number.isFinite(point.timestamp_ms))
-    .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
-  const livePoints = (series.formula_v3_points || [])
+    .sort((a, b) => a.timestamp_ms - b.timestamp_ms), [series.formula_v3_frozen_points]);
+  const livePoints = useMemo(() => (series.formula_v3_points || [])
     .filter((point) => Number.isFinite(point.timestamp_ms))
-    .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
-  const liveReadyPoints = livePoints.filter((point) => point.status === "READY" && finite(point.expected));
-  const historicalPoints = (series.formula_v3_historical_points || [])
+    .sort((a, b) => a.timestamp_ms - b.timestamp_ms), [series.formula_v3_points]);
+  const liveReadyPoints = useMemo(
+    () => livePoints.filter((point) => point.status === "READY" && finite(point.expected)),
+    [livePoints],
+  );
+  const historicalPoints = useMemo(() => (series.formula_v3_historical_points || [])
     .filter((point) => Number.isFinite(point.timestamp_ms))
-    .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
+    .sort((a, b) => a.timestamp_ms - b.timestamp_ms), [series.formula_v3_historical_points]);
   const useHistoricalArtifact = !frozenMode && historicalPoints.length > 0 && liveReadyPoints.length === 0;
-  const points = frozenMode ? frozenPoints : useHistoricalArtifact ? historicalPoints : livePoints;
-  const drawable = points.filter((point) =>
-    (frozenMode ? point.status === "FROZEN_TEST" : point.status === "READY") && finite(point.expected));
+  const points = useMemo(
+    () => frozenMode ? frozenPoints : useHistoricalArtifact ? historicalPoints : livePoints,
+    [frozenMode, frozenPoints, useHistoricalArtifact, historicalPoints, livePoints],
+  );
+  const drawable = useMemo(() => points.filter((point) =>
+    (frozenMode ? point.status === "FROZEN_TEST" : point.status === "READY") && finite(point.expected)),
+    [points, frozenMode],
+  );
   const diagnostics = frozenMode
     ? series.formula_v3_frozen_meta || {}
     : useHistoricalArtifact
@@ -502,12 +513,14 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     firstTime: chartRows[0]?.time ?? null,
     lastTime: chartRows[chartRows.length - 1]?.time ?? null,
   }), [chartRows]);
-  const chartYValues = [
-    ...chartInput.expected.map(point => point.value),
-    ...chartInput.observed.map(point => point.value),
-    ...chartInput.bands.flatMap(point => [point.lower50, point.upper50, point.lower80, point.upper80].filter(finite)),
-  ];
-  const canUseLogScale = chartYValues.length > 0 && chartYValues.every(value => value > 0);
+  const canUseLogScale = useMemo(() => {
+    const chartYValues = [
+      ...chartInput.expected.map(point => point.value),
+      ...chartInput.observed.map(point => point.value),
+      ...chartInput.bands.flatMap(point => [point.lower50, point.upper50, point.lower80, point.upper80].filter(finite)),
+    ];
+    return chartYValues.length > 0 && chartYValues.every(value => value > 0);
+  }, [chartInput]);
 
   const mainContainerRef = useRef<HTMLDivElement | null>(null);
   const zContainerRef = useRef<HTMLDivElement | null>(null);
@@ -598,13 +611,13 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
 
     const main = createChart(mainNode, {
       ...chartOptions,
-      height: 282,
+      height: 306,
       rightPriceScale: {
         ...chartOptions.rightPriceScale,
         scaleMargins: { top: 0.12, bottom: 0 },
       },
     });
-    const zChart = createChart(zNode, { ...chartOptions, height: 126 });
+    const zChart = createChart(zNode, { ...chartOptions, height: 180 });
     const expected = main.addSeries(LineSeries, {
       color: "#7c3aed",
       lineWidth: 2,
@@ -625,7 +638,6 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         };
       },
       priceFormat: { type: "custom", minMove: 0.000001, formatter: (price: number) => formatMetric(price, series.unit) },
-      title: "Expected",
     });
     const observed = main.addSeries(LineSeries, {
       color: "#2563eb",
@@ -646,7 +658,6 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         };
       },
       priceFormat: { type: "custom", minMove: 0.000001, formatter: (price: number) => formatMetric(price, series.unit) },
-      title: "Observed",
     });
     const z = zChart.addSeries(LineSeries, {
       color: "#7c3aed",
@@ -880,98 +891,126 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const selectedActual = selected
     ? liveByTime.get(selected.timestamp_ms) ?? (finite(selected.actual) ? selected.actual : null)
     : null;
-  const matched = chartRows.filter((row) => row.actual !== null);
-  let absoluteErrorSum = 0;
-  let squaredErrorSum = 0;
-  let errorSum = 0;
-  let actualSum = 0;
-  let benchmarkErrorSum = 0;
-  let benchmarkFormulaErrorSum = 0;
-  let benchmarkActualSum = 0;
-  let benchmarkSamples = 0;
-  const absZValues: number[] = [];
-  const m50Values: number[] = [];
-  const m80Values: number[] = [];
-  const sigmaValues: number[] = [];
-  let outsideAbove = 0;
-  let outsideBelow = 0;
-  let hits50 = 0;
-  let samples50 = 0;
-  let hits80 = 0;
-  let samples80 = 0;
-  let zRecomputeChecked = 0;
-  let zRecomputeMismatches = 0;
-  let zBand80ParityChecked = 0;
-  let zBand80ParityMismatches = 0;
-  for (const row of matched) {
-    const point = row.point;
-    const actual = row.actual as number;
-    const error = (point.expected as number) - actual;
-    absoluteErrorSum += Math.abs(error);
-    squaredErrorSum += error * error;
-    errorSum += error;
-    actualSum += Math.abs(actual);
-    if (finite(point.benchmark_last_week)) {
-      benchmarkErrorSum += Math.abs(point.benchmark_last_week - actual);
-      benchmarkFormulaErrorSum += Math.abs(error);
-      benchmarkActualSum += Math.abs(actual);
-      benchmarkSamples += 1;
+  // Validation and coverage diagnostics are independent of the selected crosshair
+  // point. Calculate them only when the underlying chart data changes, not on
+  // every pointer move / local UI state update.
+  const validation = useMemo(() => {
+    const matched = chartRows.filter((row) => row.actual !== null);
+    let absoluteErrorSum = 0;
+    let squaredErrorSum = 0;
+    let errorSum = 0;
+    let actualSum = 0;
+    let benchmarkErrorSum = 0;
+    let benchmarkFormulaErrorSum = 0;
+    let benchmarkActualSum = 0;
+    let benchmarkSamples = 0;
+    const absZValues: number[] = [];
+    const m50Values: number[] = [];
+    const m80Values: number[] = [];
+    const sigmaValues: number[] = [];
+    let outsideAbove = 0;
+    let outsideBelow = 0;
+    let hits50 = 0;
+    let samples50 = 0;
+    let hits80 = 0;
+    let samples80 = 0;
+    let zRecomputeChecked = 0;
+    let zRecomputeMismatches = 0;
+    let zBand80ParityChecked = 0;
+    let zBand80ParityMismatches = 0;
+    for (const row of matched) {
+      const point = row.point;
+      const actual = row.actual as number;
+      const error = (point.expected as number) - actual;
+      absoluteErrorSum += Math.abs(error);
+      squaredErrorSum += error * error;
+      errorSum += error;
+      actualSum += Math.abs(actual);
+      if (finite(point.benchmark_last_week)) {
+        benchmarkErrorSum += Math.abs(point.benchmark_last_week - actual);
+        benchmarkFormulaErrorSum += Math.abs(error);
+        benchmarkActualSum += Math.abs(actual);
+        benchmarkSamples += 1;
+      }
+      if (finite(point.z)) absZValues.push(Math.abs(point.z));
+      if (finite(point.m50)) m50Values.push(point.m50);
+      if (finite(point.m80)) m80Values.push(point.m80);
+      if (finite(point.sigma)) sigmaValues.push(point.sigma);
+      if (finite(point.lower_50) && finite(point.upper_50) && point.lower_50 <= point.upper_50) {
+        samples50 += 1;
+        if (actual >= point.lower_50 && actual <= point.upper_50) hits50 += 1;
+      }
+      if (finite(point.lower_80) && finite(point.upper_80) && point.lower_80 <= point.upper_80) {
+        samples80 += 1;
+        if (actual >= point.lower_80 && actual <= point.upper_80) hits80 += 1;
+        else if (actual > point.upper_80) outsideAbove += 1;
+        else outsideBelow += 1;
+      }
+      if (actual >= 0 && finite(point.expected_log1p) && finite(point.sigma) &&
+          point.sigma > 0 && finite(point.z)) {
+        const recomputedZ = (Math.log1p(actual) - point.expected_log1p) / point.sigma;
+        const tolerance = 1e-8 * Math.max(1, Math.abs(point.z), Math.abs(recomputedZ));
+        zRecomputeChecked += 1;
+        if (Math.abs(recomputedZ - point.z) > tolerance) zRecomputeMismatches += 1;
+      }
+      if (finite(point.z) && finite(point.m80) &&
+          finite(point.lower_80) && finite(point.upper_80) && point.lower_80 > 0) {
+        const rawWithin80 = actual >= point.lower_80 && actual <= point.upper_80;
+        const zWithin80 = Math.abs(point.z) <= point.m80 + 1e-10;
+        zBand80ParityChecked += 1;
+        if (rawWithin80 !== zWithin80) zBand80ParityMismatches += 1;
+      }
     }
-    if (finite(point.z)) absZValues.push(Math.abs(point.z));
-    if (finite(point.m50)) m50Values.push(point.m50);
-    if (finite(point.m80)) m80Values.push(point.m80);
-    if (finite(point.sigma)) sigmaValues.push(point.sigma);
-    if (finite(point.lower_50) && finite(point.upper_50) && point.lower_50 <= point.upper_50) {
-      samples50 += 1;
-      if (actual >= point.lower_50 && actual <= point.upper_50) hits50 += 1;
-    }
-    if (finite(point.lower_80) && finite(point.upper_80) && point.lower_80 <= point.upper_80) {
-      samples80 += 1;
-      if (actual >= point.lower_80 && actual <= point.upper_80) hits80 += 1;
-      else if (actual > point.upper_80) outsideAbove += 1;
-      else outsideBelow += 1;
-    }
-    // Independently reconstruct Z from the same raw observation used by the
-    // top chart. A mismatch indicates a timestamp/join or payload consistency
-    // problem, not a model-quality issue.
-    if (actual >= 0 && finite(point.expected_log1p) && finite(point.sigma) &&
-        point.sigma > 0 && finite(point.z)) {
-      const recomputedZ = (Math.log1p(actual) - point.expected_log1p) / point.sigma;
-      const tolerance = 1e-8 * Math.max(1, Math.abs(point.z), Math.abs(recomputedZ));
-      zRecomputeChecked += 1;
-      if (Math.abs(recomputedZ - point.z) > tolerance) zRecomputeMismatches += 1;
-    }
-    // When the lower bound is positive, log1p is strictly monotonic and
-    // |Z| <= m80 must be exactly equivalent to the raw 80% interval check.
-    // Skip lower-bound-clamped-at-zero cases to avoid a false discrepancy.
-    if (finite(point.z) && finite(point.m80) &&
-        finite(point.lower_80) && finite(point.upper_80) && point.lower_80 > 0) {
-      const rawWithin80 = actual >= point.lower_80 && actual <= point.upper_80;
-      const zWithin80 = Math.abs(point.z) <= point.m80 + 1e-10;
-      zBand80ParityChecked += 1;
-      if (rawWithin80 !== zWithin80) zBand80ParityMismatches += 1;
-    }
-  }
-  const coverage50 = samples50 ? hits50 / samples50 * 100 : null;
-  const coverage80 = samples80 ? hits80 / samples80 * 100 : null;
-  const bias = actualSum > 1e-12 ? errorSum / actualSum * 100 : null;
-  const mae = matched.length ? absoluteErrorSum / matched.length : null;
-  const rmse = matched.length ? Math.sqrt(squaredErrorSum / matched.length) : null;
-  const wape = actualSum > 1e-12 ? absoluteErrorSum / actualSum * 100 : null;
-  const benchmarkWape = benchmarkActualSum > 1e-12 ? benchmarkErrorSum / benchmarkActualSum * 100 : null;
-  const formulaBenchmarkWape = benchmarkActualSum > 1e-12 ? benchmarkFormulaErrorSum / benchmarkActualSum * 100 : null;
-  const benchmarkImprovement = benchmarkWape !== null && benchmarkWape > 1e-12 && formulaBenchmarkWape !== null
-    ? (benchmarkWape - formulaBenchmarkWape) / benchmarkWape * 100
-    : null;
-  const zRecomputeLabel = zRecomputeChecked
-    ? `${zRecomputeChecked - zRecomputeMismatches}/${zRecomputeChecked} MATCH`
-    : "—";
-  const zBand80ParityLabel = zBand80ParityChecked
-    ? `${zBand80ParityChecked - zBand80ParityMismatches}/${zBand80ParityChecked} MATCH`
-    : "—";
-  const zMedian = median(chartRows.map((row) => row.point.z).filter(finite));
-  const absZ95 = quantile(absZValues, 0.95);
-  const segments = buildSegmentStats(drawable, liveByTime);
+    const coverage50 = samples50 ? hits50 / samples50 * 100 : null;
+    const coverage80 = samples80 ? hits80 / samples80 * 100 : null;
+    const bias = actualSum > 1e-12 ? errorSum / actualSum * 100 : null;
+    const mae = matched.length ? absoluteErrorSum / matched.length : null;
+    const rmse = matched.length ? Math.sqrt(squaredErrorSum / matched.length) : null;
+    const wape = actualSum > 1e-12 ? absoluteErrorSum / actualSum * 100 : null;
+    const benchmarkWape = benchmarkActualSum > 1e-12 ? benchmarkErrorSum / benchmarkActualSum * 100 : null;
+    const formulaBenchmarkWape = benchmarkActualSum > 1e-12 ? benchmarkFormulaErrorSum / benchmarkActualSum * 100 : null;
+    const benchmarkImprovement = benchmarkWape !== null && benchmarkWape > 1e-12 && formulaBenchmarkWape !== null
+      ? (benchmarkWape - formulaBenchmarkWape) / benchmarkWape * 100
+      : null;
+    return {
+      matchedCount: matched.length,
+      coverage50,
+      coverage80,
+      bias,
+      mae,
+      rmse,
+      wape,
+      benchmarkWape,
+      formulaBenchmarkWape,
+      benchmarkImprovement,
+      benchmarkSamples,
+      zRecomputeChecked,
+      zRecomputeMismatches,
+      zBand80ParityChecked,
+      zBand80ParityMismatches,
+      zRecomputeLabel: zRecomputeChecked ? `${zRecomputeChecked - zRecomputeMismatches}/${zRecomputeChecked} MATCH` : "—",
+      zBand80ParityLabel: zBand80ParityChecked ? `${zBand80ParityChecked - zBand80ParityMismatches}/${zBand80ParityChecked} MATCH` : "—",
+      zMedian: median(chartRows.map((row) => row.point.z).filter(finite)),
+      absZ95: quantile(absZValues, 0.95),
+      outsideAbove,
+      outsideBelow,
+      samples50,
+      samples80,
+      medianM50: median(m50Values),
+      medianM80: median(m80Values),
+      medianSigma: median(sigmaValues),
+      medianAbsZ: median(absZValues),
+    };
+  }, [chartRows]);
+  const {
+    matchedCount, coverage50, coverage80, bias, mae, rmse, wape,
+    benchmarkWape, formulaBenchmarkWape, benchmarkImprovement, benchmarkSamples,
+    zRecomputeLabel, zBand80ParityLabel, zRecomputeMismatches, zBand80ParityMismatches,
+    zMedian, absZ95,
+    outsideAbove, outsideBelow, samples50, samples80,
+    medianM50, medianM80, medianSigma, medianAbsZ,
+  } = validation;
+  const segments = useMemo(() => buildSegmentStats(drawable, liveByTime), [drawable, liveByTime]);
   const latestDirection = selectedActual === null || !selected
     ? "NO LIVE MATCH"
     : finite(selected.upper_80) && selectedActual > selected.upper_80
@@ -996,7 +1035,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     const chart = mainChartRef.current;
     if (!chart) return;
     const rect = event.currentTarget.getBoundingClientRect();
-    const x = Math.max(0, Math.min(rect.width, event.clientX - rect.left));
+    const plotWidth = chart.timeScale().width();
+    const x = Math.max(0, Math.min(plotWidth, event.clientX - rect.left));
     const time = chart.timeScale().coordinateToTime(x);
     if (typeof time !== "number") return;
     dragStartRef.current = { time: time as UTCTimestamp, x };
@@ -1008,7 +1048,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     const start = dragStartRef.current;
     if (!start) return;
     const rect = event.currentTarget.getBoundingClientRect();
-    const currentX = Math.max(0, Math.min(rect.width, event.clientX - rect.left));
+    const plotWidth = mainChartRef.current?.timeScale().width() ?? rect.width;
+    const currentX = Math.max(0, Math.min(plotWidth, event.clientX - rect.left));
     setBrush({ startX: start.x, currentX });
   };
 
@@ -1021,7 +1062,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       return;
     }
     const rect = event.currentTarget.getBoundingClientRect();
-    const x = Math.max(0, Math.min(rect.width, event.clientX - rect.left));
+    const plotWidth = chart.timeScale().width();
+    const x = Math.max(0, Math.min(plotWidth, event.clientX - rect.left));
     const endTime = chart.timeScale().coordinateToTime(x);
     if (typeof endTime === "number" && Math.abs(endTime - start.time) >= 120) {
       const current = chart.timeScale().getVisibleRange();
@@ -1055,6 +1097,60 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       autoScale: true,
     });
     setLogScale(next);
+  };
+
+  // Zoom the shared time axis around the current viewport center. Main and Z
+  // charts stay synchronized through their visible-logical-range subscriptions.
+  const zoomTime = (direction: 1 | -1) => {
+    const main = mainChartRef.current;
+    const dataLength = chartInput.expected.length;
+    if (!main || dataLength < 2) return;
+    const timeScale = main.timeScale();
+    const range = timeScale.getVisibleLogicalRange();
+    if (!range) return;
+    const previous = timeScale.getVisibleRange();
+    if (previous) {
+      previousRangeRef.current = previous;
+      setHasPreviousRange(true);
+    }
+    const maxIndex = dataLength - 1;
+    const currentSpan = Math.max(1, range.to - range.from);
+    const nextSpan = Math.min(maxIndex, Math.max(1, currentSpan * (direction > 0 ? 0.75 : 1.33)));
+    const center = (range.from + range.to) / 2;
+    const from = Math.max(0, Math.min(maxIndex - nextSpan, center - nextSpan / 2));
+    timeScale.setVisibleLogicalRange({ from, to: from + nextSpan });
+    setRangePreset("custom");
+    fitModeRef.current = false;
+  };
+
+  const panTime = (direction: -1 | 1) => {
+    const main = mainChartRef.current;
+    const dataLength = chartInput.expected.length;
+    if (!main || dataLength < 2) return;
+    const timeScale = main.timeScale();
+    const range = timeScale.getVisibleLogicalRange();
+    if (!range) return;
+    const maxIndex = dataLength - 1;
+    const span = Math.min(maxIndex, Math.max(1, range.to - range.from));
+    const shift = Math.max(1, span * 0.25) * direction;
+    const nextFrom = Math.max(0, Math.min(maxIndex - span, range.from + shift));
+    const nextTo = nextFrom + span;
+    const previous = timeScale.getVisibleRange();
+    if (previous) {
+      previousRangeRef.current = previous;
+      setHasPreviousRange(true);
+    }
+    timeScale.setVisibleLogicalRange({ from: nextFrom, to: nextTo });
+    setRangePreset("custom");
+    fitModeRef.current = false;
+  };
+
+  const fitVerticalScale = () => {
+    mainChartRef.current?.priceScale("right").applyOptions({
+      mode: logScale ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
+      autoScale: true,
+    });
+    zChartRef.current?.priceScale("right").applyOptions({ autoScale: true });
   };
 
   const restorePreviousRange = () => {
@@ -1120,33 +1216,53 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         </div>
       )}
 
-      <div className="formula-v3-analysis-controls" role="group" aria-label="Formula V3 chart time range">
-        <span>TIME RANGE</span>
-        <button type="button" className={rangePreset === "900000" ? "is-active" : ""} onClick={() => applyDuration(15 * 60_000)}>15m</button>
-        <button type="button" className={rangePreset === "3600000" ? "is-active" : ""} onClick={() => applyDuration(60 * 60_000)}>1h</button>
-        <button type="button" className={rangePreset === "21600000" ? "is-active" : ""} onClick={() => applyDuration(6 * 60 * 60_000)}>6h</button>
-        <button type="button" className={rangePreset === "43200000" ? "is-active" : ""} onClick={() => applyDuration(12 * 60 * 60_000)}>12h</button>
-        <button type="button" className={rangePreset === "86400000" ? "is-active" : ""} onClick={() => applyDuration(24 * 60 * 60_000)}>24h</button>
-        <button type="button" className={rangePreset === "604800000" ? "is-active" : ""} onClick={() => applyDuration(7 * 24 * 60 * 60_000)}>7d</button>
-        <button type="button" className={rangePreset === "fit" ? "is-active" : ""} onClick={() => applyDuration(null)}>Fit</button>
-        <button type="button" className={logScale ? "is-active" : ""} aria-pressed={logScale} disabled={!canUseLogScale} title={canUseLogScale ? "Logarithmic Y scale · equal percentage changes use equal vertical distance" : "Log scale requires positive plotted values"} onClick={toggleLogScale}>Log Y</button>
-        <button type="button" className={selectRangeMode ? "is-active" : ""} onClick={() => { setSelectRangeMode((value) => !value); cancelRangeSelection(); }}>
-          {selectRangeMode ? "Cancel selection" : "Select range"}
-        </button>
-        {hasPreviousRange && <button type="button" onClick={restorePreviousRange}>Previous range</button>}
-        <span className="formula-v3-analysis-hint">Drag to pan · Wheel to zoom time · Drag the price scale to zoom values · Select range to zoom to a drag selection · Crosshair is shared with Z-Score</span>
+      <div className="formula-v3-analysis-controls" role="toolbar" aria-label="Formula V3 chart controls">
+        <div className="formula-v3-control-group" role="group" aria-label="Time range">
+          <span className="formula-v3-control-label">RANGE</span>
+          <button type="button" className={rangePreset === "900000" ? "is-active" : ""} aria-pressed={rangePreset === "900000"} title="Show the last 15 minutes" onClick={() => applyDuration(15 * 60_000)}>15m</button>
+          <button type="button" className={rangePreset === "3600000" ? "is-active" : ""} aria-pressed={rangePreset === "3600000"} title="Show the last hour" onClick={() => applyDuration(60 * 60_000)}>1h</button>
+          <button type="button" className={rangePreset === "21600000" ? "is-active" : ""} aria-pressed={rangePreset === "21600000"} title="Show the last 6 hours" onClick={() => applyDuration(6 * 60 * 60_000)}>6h</button>
+          <button type="button" className={rangePreset === "43200000" ? "is-active" : ""} aria-pressed={rangePreset === "43200000"} title="Show the last 12 hours" onClick={() => applyDuration(12 * 60 * 60_000)}>12h</button>
+          <button type="button" className={rangePreset === "86400000" ? "is-active" : ""} aria-pressed={rangePreset === "86400000"} title="Show the last 24 hours" onClick={() => applyDuration(24 * 60 * 60_000)}>24h</button>
+          <button type="button" className={rangePreset === "604800000" ? "is-active" : ""} aria-pressed={rangePreset === "604800000"} title="Show the last 7 days" onClick={() => applyDuration(7 * 24 * 60 * 60_000)}>7d</button>
+          <button type="button" className={rangePreset === "fit" ? "is-active" : ""} aria-pressed={rangePreset === "fit"} title="Fit all available data in the chart" onClick={() => applyDuration(null)}>Fit all</button>
+        </div>
+
+        <div className="formula-v3-control-group" role="group" aria-label="Chart navigation">
+          <span className="formula-v3-control-label">NAVIGATE</span>
+          <button type="button" onClick={() => panTime(-1)} title="Move the visible time window earlier" aria-label="Pan time window left">←</button>
+          <button type="button" onClick={() => panTime(1)} title="Move the visible time window later" aria-label="Pan time window right">→</button>
+          <button type="button" onClick={() => zoomTime(-1)} title="Zoom out in time" aria-label="Zoom out in time">Zoom −</button>
+          <button type="button" onClick={() => zoomTime(1)} title="Zoom in in time" aria-label="Zoom in in time">Zoom +</button>
+          <button type="button" onClick={fitVerticalScale} title="Fit the vertical scales on both charts">Fit Y</button>
+          {hasPreviousRange && <button type="button" onClick={restorePreviousRange} title="Return to the previous time range">Back</button>}
+        </div>
+
+        <div className="formula-v3-control-group" role="group" aria-label="Chart display options">
+          <span className="formula-v3-control-label">DISPLAY</span>
+          <button type="button" className={logScale ? "is-active" : ""} aria-pressed={logScale} disabled={!canUseLogScale} title={canUseLogScale ? "Logarithmic Y scale · equal percentage changes use equal vertical distance" : "Log scale requires positive plotted values"} onClick={toggleLogScale}>Log Y</button>
+          <button type="button" className={selectRangeMode ? "is-active" : ""} aria-pressed={selectRangeMode} title="Select a time range by dragging across the main chart" onClick={() => { setSelectRangeMode((value) => !value); cancelRangeSelection(); }}>
+            {selectRangeMode ? "Cancel selection" : "Select range"}
+          </button>
+        </div>
+
+        <span className="formula-v3-analysis-hint">
+          {selectRangeMode
+            ? "Selection mode · drag across the main chart to zoom into a time window"
+            : "Drag or ←/→ to pan · mouse wheel or Zoom +/− to zoom · drag the price axis to scale · charts share time and crosshair"}
+        </span>
       </div>
 
-      <div className="formula-v3-chart-legend">
-        <button type="button" aria-pressed={showObserved} onClick={() => setShowObserved((value) => !value)}><i className="observed" />Observed</button>
-        <button type="button" aria-pressed={showExpected} onClick={() => setShowExpected((value) => !value)}><i className="expected" />Expected</button>
-        <button type="button" aria-pressed={show50} onClick={() => setShow50((value) => !value)}><i className="band50" />50% calibrated band</button>
-        <button type="button" aria-pressed={show80} onClick={() => setShow80((value) => !value)}><i className="band80" />{outerBandLabel}</button>
-        <button type="button" aria-pressed={showZ} onClick={() => setShowZ((value) => !value)}><i className="zscore" />Z-Score</button>
+      <div className="formula-v3-chart-legend" aria-label="Chart series visibility">
+        <button type="button" aria-label="Toggle observed series" title="Observed · blue line" aria-pressed={showObserved} onClick={() => setShowObserved((value) => !value)}><i className="observed" />Observed</button>
+        <button type="button" aria-label="Toggle expected series" title="Expected · purple dashed line" aria-pressed={showExpected} onClick={() => setShowExpected((value) => !value)}><i className="expected" />Expected</button>
+        <button type="button" aria-pressed={show50} title="Show or hide the calibrated 50% band" onClick={() => setShow50((value) => !value)}><i className="band50" />50% band</button>
+        <button type="button" aria-pressed={show80} title="Show or hide the outer empirical band" onClick={() => setShow80((value) => !value)}><i className="band80" />Outer band</button>
+        <button type="button" aria-pressed={showZ} title="Show or hide the lower Z-Score chart" onClick={() => setShowZ((value) => !value)}><i className="zscore" />Z-Score</button>
       </div>
 
       <div className="formula-v3-main-wrapper">
-        <div className="formula-v3-chart-main" ref={mainContainerRef} aria-label="Formula V3 observed, expected and calibrated prediction bands" />
+        <div className="formula-v3-chart-main" ref={mainContainerRef} role="img" aria-label="Main time-series chart with observed values, expected values and calibrated prediction bands" />
         {selectRangeMode && (
           <div
             className="formula-v3-range-select-layer"
@@ -1184,7 +1300,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
           </div>
         </>
       )}
-      <div className="formula-v3-chart-z" ref={zContainerRef} style={{ display: showZ ? "block" : "none" }} aria-label="Formula V3 Z score chart" />
+      <div className="formula-v3-chart-z" ref={zContainerRef} style={{ display: showZ ? "block" : "none" }} role="img" aria-label="Z-Score time-series chart with calibrated m50 and m80 limits and plus or minus three sigma guardrails" />
 
       <section className="formula-v3-crosshair-tooltip" aria-live="polite">
         <div className="formula-v3-crosshair-time">
@@ -1213,7 +1329,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
           <section className="formula-v3-validation" aria-label={"Walk-forward accuracy evidence for " + series.label}>
             <div className="formula-v3-validation-heading">
               <div><strong>WALK-FORWARD VALIDATION</strong><span>READY predictions compared with actual samples at the same timestamps</span></div>
-              <b>{matched.length.toLocaleString("en-US")} samples</b>
+              <b>{matchedCount.toLocaleString("en-US")} samples</b>
             </div>
             <div className="formula-v3-validation-grid">
               <div><span>MAE · ACTUAL UNITS</span><strong>{formatMetric(mae, series.unit)}</strong></div>
@@ -1237,10 +1353,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
               <small>Read-only · no band or model adjustment</small>
             </div>
             <div className="formula-v3-calibration-grid">
-              <div><span>MEDIAN m50</span><strong>{formatNumber(median(m50Values))}</strong><small>Prior 14-day |Z| quantile</small></div>
-              <div><span>MEDIAN EFFECTIVE m80</span><strong>{formatNumber(median(m80Values))}</strong><small>Prior 14-day q80 × {outerBandMultiplier.toFixed(2)}</small></div>
-              <div><span>MEDIAN SIGMA</span><strong>{formatNumber(median(sigmaValues))}</strong><small>Log1p scale</small></div>
-              <div><span>MEDIAN |Z|</span><strong>{formatNumber(median(absZValues))}</strong><small>Absolute model deviation</small></div>
+              <div><span>MEDIAN m50</span><strong>{formatNumber(medianM50)}</strong><small>Prior 14-day |Z| quantile</small></div>
+              <div><span>MEDIAN EFFECTIVE m80</span><strong>{formatNumber(medianM80)}</strong><small>Prior 14-day q80 × {outerBandMultiplier.toFixed(2)}</small></div>
+              <div><span>MEDIAN SIGMA</span><strong>{formatNumber(medianSigma)}</strong><small>Log1p scale</small></div>
+              <div><span>MEDIAN |Z|</span><strong>{formatNumber(medianAbsZ)}</strong><small>Absolute model deviation</small></div>
             </div>
             <div className="formula-v3-slice-table">
               <div className="formula-v3-slice-row is-header"><span>TIME SLICE</span><span>READY</span><span>50% COVERAGE</span><span>OUTER COVERAGE</span><span>BIAS</span><span>MEDIAN Z</span></div>

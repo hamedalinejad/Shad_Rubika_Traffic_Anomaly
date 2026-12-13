@@ -107,13 +107,13 @@
           "level_window_hours": 1,
           "level_exclusion_hours": 0.25,
           "minimum_level_samples": 20,
-          "outer_band_multiplier": 1.0
+          "outer_band_multiplier": 1.1
         },
         "SHAD_RUBIKA_SESSIONS": {
           "level_window_hours": 1,
           "level_exclusion_hours": 0.25,
           "minimum_level_samples": 20,
-          "outer_band_multiplier": 1.0
+          "outer_band_multiplier": 1.1
         }
       },
       "sigma_floor": 0.07,
