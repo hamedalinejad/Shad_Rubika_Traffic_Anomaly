@@ -11,6 +11,7 @@ import json
 import math
 import os
 import sqlite3
+import time
 from collections import Counter
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -35,23 +36,49 @@ def _utc_now() -> str:
 
 def _read_only(path: Path) -> sqlite3.Connection:
     path = Path(path)
-    try:
-        if not path.is_file():
-            raise FileNotFoundError(f"Collector V4 SQLite database is missing: {path}")
-        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA query_only=ON")
-        conn.execute("PRAGMA busy_timeout=5000")
-        conn.execute("BEGIN")
-        return conn
-    except PermissionError as exc:
-        raise PermissionError(
-            f"Permission denied while opening Collector V4 SQLite database '{path}': {exc}"
-        ) from exc
-    except sqlite3.Error as exc:
-        raise RuntimeError(
-            f"SQLite read failed for Collector V4 database '{path}': {exc}"
-        ) from exc
+    retry_delays = (0.15, 0.35)
+    for attempt in range(len(retry_delays) + 1):
+        conn: sqlite3.Connection | None = None
+        try:
+            if not path.is_file():
+                raise FileNotFoundError(f"Collector V4 SQLite database is missing: {path}")
+            conn = sqlite3.connect(
+                path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5
+            )
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("PRAGMA busy_timeout=5000")
+            conn.execute("BEGIN")
+            return conn
+        except PermissionError as exc:
+            if conn is not None:
+                conn.close()
+            if attempt < len(retry_delays):
+                time.sleep(retry_delays[attempt])
+                continue
+            raise PermissionError(
+                f"Permission denied while opening Collector V4 SQLite database '{path}': {exc}"
+            ) from exc
+        except sqlite3.OperationalError as exc:
+            if conn is not None:
+                conn.close()
+            message = str(exc).casefold()
+            retryable = any(token in message for token in (
+                "unable to open database file", "permission denied", "access is denied",
+            ))
+            if retryable and attempt < len(retry_delays):
+                time.sleep(retry_delays[attempt])
+                continue
+            raise RuntimeError(
+                f"SQLite read failed for Collector V4 database '{path}': {exc}"
+            ) from exc
+        except sqlite3.Error as exc:
+            if conn is not None:
+                conn.close()
+            raise RuntimeError(
+                f"SQLite read failed for Collector V4 database '{path}': {exc}"
+            ) from exc
+    raise RuntimeError(f"Could not open Collector V4 SQLite database: {path}")
 
 
 def _numeric_equal(left: Any, right: Any) -> bool:
