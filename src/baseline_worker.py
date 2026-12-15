@@ -252,6 +252,43 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _formula_v4_replay_launcher_identity(
+    replay_script: Path,
+    command: list[str],
+) -> dict[str, Any]:
+    """Describe the exact deployed worker and Replay entrypoint for each run.
+
+    This is deliberately recorded in the run diagnostics. It makes a stale
+    dashboard process or a deployment to the wrong project root distinguishable
+    from a genuine Formula V4 Replay failure.
+    """
+    worker_path = Path(__file__).resolve()
+    replay_exists = replay_script.is_file()
+    try:
+        worker_sha256 = _sha256_file(worker_path)
+    except OSError:
+        worker_sha256 = None
+    try:
+        replay_sha256 = _sha256_file(replay_script) if replay_exists else None
+    except OSError:
+        replay_sha256 = None
+    return {
+        "launcher_strategy": "absolute_script_path",
+        "project_root": str(ROOT),
+        "working_directory": str(ROOT),
+        "baseline_worker_path": str(worker_path),
+        "baseline_worker_sha256": worker_sha256,
+        "python_executable": sys.executable,
+        "python_version": sys.version,
+        "command": command,
+        "replay_script_path": str(replay_script),
+        "replay_script_exists": replay_exists,
+        "replay_script_sha256": replay_sha256,
+        "scripts_package_init_exists": (ROOT / "scripts" / "__init__.py").is_file(),
+        "src_package_init_exists": (ROOT / "src" / "__init__.py").is_file(),
+    }
+
+
 def _run_formula_v4_profile_replay(
     run_dir: Path,
     stop_file: Path,
@@ -317,16 +354,11 @@ def _run_formula_v4_profile_replay(
         )
         diagnostics_path = output_dir / "formula_v4_replay_launcher_diagnostics.json"
         _write_json_atomic(diagnostics_path, {
+            **_formula_v4_replay_launcher_identity(replay_script, command),
             "status": "ERROR",
             "started_at_utc": replay_started_at,
             "finished_at_utc": _utc_now(),
             "duration_seconds": round(time.monotonic() - replay_started_monotonic, 3),
-            "command": command,
-            "working_directory": str(ROOT),
-            "python_executable": sys.executable,
-            "python_version": sys.version,
-            "replay_script_path": str(replay_script),
-            "replay_script_exists": False,
             "error": error,
         })
         return {
@@ -348,12 +380,11 @@ def _run_formula_v4_profile_replay(
         )
     except OSError as exc:
         launcher_diagnostics = {
+            **_formula_v4_replay_launcher_identity(replay_script, command),
             "status": "ERROR",
             "started_at_utc": replay_started_at,
             "finished_at_utc": _utc_now(),
             "duration_seconds": round(time.monotonic() - replay_started_monotonic, 3),
-            "command": command,
-            "working_directory": str(ROOT),
             "error": f"Could not start Formula V4 Replay: {type(exc).__name__}: {exc}",
         }
         diagnostics_path = output_dir / "formula_v4_replay_launcher_diagnostics.json"
@@ -379,17 +410,12 @@ def _run_formula_v4_profile_replay(
     replay_finished_at = _utc_now()
     replay_duration_seconds = round(time.monotonic() - replay_started_monotonic, 3)
     launcher_diagnostics = {
+        **_formula_v4_replay_launcher_identity(replay_script, command),
         "status": "COMPLETED" if int(completed.returncode) == 0 else "PROCESS_ERROR",
         "started_at_utc": replay_started_at,
         "finished_at_utc": replay_finished_at,
         "duration_seconds": replay_duration_seconds,
         "process_exit_code": int(completed.returncode),
-        "command": command,
-        "working_directory": str(ROOT),
-        "python_executable": sys.executable,
-        "python_version": sys.version,
-        "replay_script_path": str(replay_script),
-        "replay_script_exists": replay_script.is_file(),
         "snapshot_index": _provenance_path(snapshot_index_path),
         "report_candidates": [_provenance_path(item) for item in reports],
         "stdout_tail": completed.stdout[-6000:] if completed.stdout else "",

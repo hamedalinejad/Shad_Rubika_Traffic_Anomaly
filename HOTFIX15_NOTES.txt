@@ -1,0 +1,22 @@
+HOTFIX15 — Deterministic Formula V4 Replay launch and deployment-root verification
+
+Root cause confirmed from the user's actual run manifest:
+- The Replay child process was launched as `python -m scripts.replay_formula_v4`.
+- The child interpreter failed before executing the replay: `ModuleNotFoundError: No module named 'scripts'`.
+- Therefore no Formula V4 profile-selection code ran and no JSON replay report could be produced.
+
+Changes:
+1. Launch `scripts/replay_formula_v4.py` by its absolute filesystem path instead of relying on Python module discovery.
+2. Add an explicit `scripts/__init__.py` package marker for deterministic imports on Windows and test environments.
+3. Preflight the replay entrypoint. If it is missing, write a readable launcher diagnostics JSON with the exact expected path and deployment root, and return a clear error without starting a child process.
+4. Extend launcher diagnostics with Python executable/version, absolute replay script path, and entrypoint existence.
+5. Extend regression tests to require absolute script-path execution.
+
+Safety:
+- No statistical thresholds, profile acceptance rules, minimum history, source coverage, SQLite data, Parquet snapshots, checkpoints, or active Baseline artifacts are changed.
+- No existing profile is force-applied. Replay still must pass its existing paired 28-day selection / 7-day holdout gates for both graphs.
+
+Deployment note:
+The user's run manifest and runtime Python path identify the active application root as:
+`C:\Users\ext.h.alinejad\H\Grafana-Monitoring32`
+The user's earlier npm build command was run from a different root (`D:\My-Dev\Grafana-Project1\Shad_Rubika_Traffic_Anomaly`). Build and runtime deployment must use the same project root. Copy this package's code into the active C: root (the ZIP contains no runtime data directory), then build web-dashboard from that same root.

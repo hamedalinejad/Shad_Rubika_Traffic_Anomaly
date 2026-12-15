@@ -187,3 +187,23 @@ It reports per-series metadata status, exact historical chunk-ledger counts, blo
 ## HOTFIX15 deployment note (Formula V4 Replay)
 
 The Baseline Worker now launches `scripts/replay_formula_v4.py` by absolute path and writes explicit diagnostics if that file is missing. Deploy the project code into the same root from which the dashboard is actually running. In the reported environment this is `C:\Users\ext.h.alinejad\H\Grafana-Monitoring32`, not the separate `D:\My-Dev\Grafana-Project1\Shad_Rubika_Traffic_Anomaly` checkout used for an earlier build. The ZIP does not contain `data/`; preserve the existing runtime data directory. Build the dashboard from the active root after copying the code.
+
+
+## HOTFIX16 deployment (Windows)
+
+The active runtime path reported by Baseline Studio is `C:\Users\ext.h.alinejad\H\Grafana-Monitoring32`. Extract this package, stop all project services (Dashboard, Baseline Worker, Collector V4, Core and History Collector), then run PowerShell from the extracted HOTFIX16 folder:
+
+```powershell
+.\deploy_hotfix16.ps1 -ProjectRoot "C:\Users\ext.h.alinejad\H\Grafana-Monitoring32"
+```
+
+The installer backs up the replaced source files under `_hotfix_backups`, installs the coordinated Replay/Worker/diagnostic files, and runs `scripts\verify_formula_v4_replay_deployment.py` with the project's embedded Python interpreter. It deliberately preserves `run_dashboard.bat` (including a custom port such as 8566), configuration, runtime data, SQLite, Parquet, Baseline artifacts, checkpoints, and live caches.
+
+To run the read-only verification manually after deployment:
+
+```powershell
+cd "C:\Users\ext.h.alinejad\H\Grafana-Monitoring32"
+.\bin\Python\python.exe .\scripts\verify_formula_v4_replay_deployment.py
+```
+
+A successful verification reports 9 passed checks and 0 failed checks. Each new Baseline run also writes `formula_v4_replay\formula_v4_replay_launcher_diagnostics.json` with the exact active project root, Python executable, launch strategy, and SHA-256 hashes of the Worker and Replay entrypoint.

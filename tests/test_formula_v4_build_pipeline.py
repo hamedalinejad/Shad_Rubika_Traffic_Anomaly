@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 import sys
 import tempfile
 import time
@@ -44,6 +45,20 @@ class FormulaV4BuildPipelineTests(unittest.TestCase):
         self.assertEqual(policy["minimum_evaluation_days"], 28)
         self.assertEqual(policy["holdout_days"], 7)
         self.assertEqual(baseline_worker._formula_v4_minimum_history_days(), 91)
+
+    def test_replay_module_is_importable_from_the_project_root(self):
+        completed = subprocess.run(
+            [sys.executable, "-m", "scripts.replay_formula_v4", "--help"],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=60,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
+        self.assertIn("Formula V4 profile selection", completed.stdout)
 
     def test_replay_accepts_91_day_requested_window_with_configured_endpoint_lag(self):
         from scripts.replay_formula_v4 import _has_minimum_history_span
@@ -405,6 +420,13 @@ class FormulaV4BuildPipelineTests(unittest.TestCase):
             diagnostics = json.loads(diagnostics_path.read_text(encoding="utf-8"))
             self.assertEqual(diagnostics["process_exit_code"], 1)
             self.assertIn("RuntimeError: replay fixture failure", diagnostics["stderr_tail"])
+            self.assertEqual(diagnostics["launcher_strategy"], "absolute_script_path")
+            self.assertEqual(diagnostics["project_root"], str(baseline_worker.ROOT))
+            self.assertEqual(
+                diagnostics["replay_script_path"],
+                str((baseline_worker.ROOT / "scripts" / "replay_formula_v4.py").resolve()),
+            )
+            self.assertEqual(len(diagnostics["baseline_worker_sha256"]), 64)
 
     def test_replay_wrapper_applies_only_a_passing_two_graph_pair(self):
         result = self._run_replay_wrapper(both_pass=True)
