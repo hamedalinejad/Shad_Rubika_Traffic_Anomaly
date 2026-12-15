@@ -1,4 +1,0 @@
-Shad_Rubika_Traffic_Anomaly32-5
-Release: HOTFIX9_WAITING_STATE_AUTO_RESUME
-Base: HOTFIX8_REMEDIATED_V8_AUTORETRY_BASELINE_FIX
-Scope: Baseline Studio readiness wait + Formula V4 Shadow readiness polling
