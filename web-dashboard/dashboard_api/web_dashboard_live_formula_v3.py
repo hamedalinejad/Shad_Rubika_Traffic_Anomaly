@@ -26,6 +26,7 @@ from collector_v4.baseline_source import (
     read_graph_points,
     read_graph_revision_token,
     read_graph_storage_summary,
+    formula_v4_model_config_sha256,
 )
 
 import numpy as np
@@ -1175,11 +1176,16 @@ def _load_baseline_artifact_checkpoint(
             return None
 
         coverage = float(manifest.get("source_window_coverage_ratio"))
+        minimum_source_coverage = float(
+            manifest.get("minimum_source_coverage_ratio", 0.98)
+        )
         source_start = int(manifest.get("source_window_start_ms"))
         source_end = int(manifest.get("source_window_end_ms"))
         if (
             not math.isfinite(coverage)
-            or coverage < 0.98
+            or not math.isfinite(minimum_source_coverage)
+            or not 0.0 < minimum_source_coverage <= 1.0
+            or coverage < minimum_source_coverage
             or source_end <= source_start
             or source_end - source_start < 91 * _DAY_MS
         ):
@@ -2184,14 +2190,7 @@ def build_live_formula_v3_shadow(
             sid: {"status": "live_disabled", "reason": "Formula v3 is disabled in baseline.json.", "points": []}
             for sid in requested
         }
-    formula_config_sha256 = hashlib.sha256(
-        json.dumps(
-            formula_cfg,
-            sort_keys=True,
-            separators=(",", ":"),
-            default=str,
-        ).encode("utf-8")
-    ).hexdigest()
+    formula_config_sha256 = formula_v4_model_config_sha256(formula_cfg)
     core_baseline_store, core_baseline_signature, core_baseline_store_meta = (
         _active_core_baseline_store(
             project_root,

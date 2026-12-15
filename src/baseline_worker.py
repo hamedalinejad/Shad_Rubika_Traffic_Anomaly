@@ -291,8 +291,13 @@ def _run_formula_v4_profile_replay(
         }
     _write_json_atomic(snapshot_index_path, snapshot_index)
     snapshot_index_argument = os.path.relpath(snapshot_index_path, ROOT).replace(os.sep, "/")
+    # Launch by absolute file path instead of relying on Python's module
+    # discovery for ``scripts``. This is deterministic across Windows copies
+    # and does not depend on a package being importable from the child process.
+    # replay_formula_v4.py inserts its own project root into sys.path.
+    replay_script = (ROOT / "scripts" / "replay_formula_v4.py").resolve()
     command = [
-        sys.executable, "-m", "scripts.replay_formula_v4",
+        sys.executable, str(replay_script),
         "--series-id", required_series[0],
         "--series-id", required_series[1],
         "--apply",
@@ -302,6 +307,35 @@ def _run_formula_v4_profile_replay(
     if stop_file.is_file():
         raise KeyboardInterrupt("Stop requested before Formula V4 profile Replay.")
 
+    replay_started_at = _utc_now()
+    replay_started_monotonic = time.monotonic()
+    if not replay_script.is_file():
+        error = (
+            "Formula V4 Replay entrypoint is missing from this deployment: "
+            f"{replay_script}. Deploy scripts/replay_formula_v4.py into the "
+            "same project root as src/baseline_worker.py."
+        )
+        diagnostics_path = output_dir / "formula_v4_replay_launcher_diagnostics.json"
+        _write_json_atomic(diagnostics_path, {
+            "status": "ERROR",
+            "started_at_utc": replay_started_at,
+            "finished_at_utc": _utc_now(),
+            "duration_seconds": round(time.monotonic() - replay_started_monotonic, 3),
+            "command": command,
+            "working_directory": str(ROOT),
+            "python_executable": sys.executable,
+            "python_version": sys.version,
+            "replay_script_path": str(replay_script),
+            "replay_script_exists": False,
+            "error": error,
+        })
+        return {
+            "status": "ERROR",
+            "selection_applied": False,
+            "minimum_history_days": minimum_history_days,
+            "diagnostics_file": _provenance_path(diagnostics_path),
+            "error": error,
+        }
     try:
         completed = subprocess.run(
             command,
@@ -313,11 +347,23 @@ def _run_formula_v4_profile_replay(
             check=False,
         )
     except OSError as exc:
+        launcher_diagnostics = {
+            "status": "ERROR",
+            "started_at_utc": replay_started_at,
+            "finished_at_utc": _utc_now(),
+            "duration_seconds": round(time.monotonic() - replay_started_monotonic, 3),
+            "command": command,
+            "working_directory": str(ROOT),
+            "error": f"Could not start Formula V4 Replay: {type(exc).__name__}: {exc}",
+        }
+        diagnostics_path = output_dir / "formula_v4_replay_launcher_diagnostics.json"
+        _write_json_atomic(diagnostics_path, launcher_diagnostics)
         return {
             "status": "ERROR",
             "selection_applied": False,
             "minimum_history_days": minimum_history_days,
-            "error": f"Could not start Formula V4 Replay: {type(exc).__name__}: {exc}",
+            "diagnostics_file": _provenance_path(diagnostics_path),
+            "error": launcher_diagnostics["error"],
         }
 
     if stop_file.is_file():
@@ -330,15 +376,41 @@ def _run_formula_v4_profile_replay(
     )
     report_path = reports[0] if reports else None
     report = _read_json(report_path) if report_path else None
+    replay_finished_at = _utc_now()
+    replay_duration_seconds = round(time.monotonic() - replay_started_monotonic, 3)
+    launcher_diagnostics = {
+        "status": "COMPLETED" if int(completed.returncode) == 0 else "PROCESS_ERROR",
+        "started_at_utc": replay_started_at,
+        "finished_at_utc": replay_finished_at,
+        "duration_seconds": replay_duration_seconds,
+        "process_exit_code": int(completed.returncode),
+        "command": command,
+        "working_directory": str(ROOT),
+        "python_executable": sys.executable,
+        "python_version": sys.version,
+        "replay_script_path": str(replay_script),
+        "replay_script_exists": replay_script.is_file(),
+        "snapshot_index": _provenance_path(snapshot_index_path),
+        "report_candidates": [_provenance_path(item) for item in reports],
+        "stdout_tail": completed.stdout[-6000:] if completed.stdout else "",
+        "stderr_tail": completed.stderr[-6000:] if completed.stderr else "",
+    }
+    diagnostics_path = output_dir / "formula_v4_replay_launcher_diagnostics.json"
+    _write_json_atomic(diagnostics_path, launcher_diagnostics)
     if not isinstance(report, dict):
+        error_detail = completed.stderr[-6000:] if completed.stderr else completed.stdout[-6000:]
         return {
             "status": "ERROR",
             "selection_applied": False,
             "minimum_history_days": minimum_history_days,
             "process_exit_code": int(completed.returncode),
+            "duration_seconds": replay_duration_seconds,
+            "diagnostics_file": _provenance_path(diagnostics_path),
+            "stdout_tail": launcher_diagnostics["stdout_tail"],
+            "stderr_tail": launcher_diagnostics["stderr_tail"],
             "error": (
                 "Formula V4 Replay did not produce a readable JSON report. "
-                + (completed.stderr[-3000:] if completed.stderr else completed.stdout[-3000:])
+                + (error_detail or "No stdout/stderr was captured by the worker.")
             ),
         }
 
@@ -391,9 +463,18 @@ def _run_formula_v4_profile_replay(
         "series": summaries,
         "apply_blocked_reasons": report.get("apply_blocked_reasons") or [],
         "process_exit_code": int(completed.returncode),
-        "stdout_tail": completed.stdout[-2000:] if completed.stdout else "",
-        "stderr_tail": completed.stderr[-2000:] if completed.stderr else "",
+        "duration_seconds": replay_duration_seconds,
+        "diagnostics_file": _provenance_path(diagnostics_path),
+        "stdout_tail": completed.stdout[-6000:] if completed.stdout else "",
+        "stderr_tail": completed.stderr[-6000:] if completed.stderr else "",
+        "error": (
+            (completed.stderr[-6000:] or completed.stdout[-6000:])
+            if int(completed.returncode) != 0 else None
+        ),
         "reason": None if selection_applied else (
+            "Formula V4 Replay process failed before producing an accepted paired profile. "
+            "Inspect error/stdout_tail/stderr_tail and the launcher diagnostics file."
+            if int(completed.returncode) != 0 else
             "The paired profile Replay did not pass all per-series and cross-series acceptance gates. "
             "The existing profile configuration was preserved."
         ),
@@ -414,6 +495,7 @@ def _prepare_formula_v4_live_checkpoints(
         load_v4_registry,
         read_graph_points,
         read_graph_revision_token,
+        formula_v4_model_config_sha256,
     )
     from dashboard_api import web_dashboard_live_formula_v3 as live_engine
 
@@ -423,14 +505,7 @@ def _prepare_formula_v4_live_checkpoints(
     formula_cfg = (
         (baseline_config.get("algorithm") or {}).get("formula_v3") or {}
     )
-    formula_config_sha256 = hashlib.sha256(
-        json.dumps(
-            formula_cfg,
-            sort_keys=True,
-            separators=(",", ":"),
-            default=str,
-        ).encode("utf-8")
-    ).hexdigest()
+    formula_config_sha256 = formula_v4_model_config_sha256(formula_cfg)
 
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     requested: dict[str, list[int]] = {}
@@ -497,6 +572,13 @@ def _prepare_formula_v4_live_checkpoints(
             if isinstance(point, dict)
             and _finite_number(point.get("base"))
             and _finite_number(point.get("expected"))
+        )
+        calibrated_band_points = sum(
+            1 for point in points
+            if isinstance(point, dict)
+            and all(_finite_number(point.get(key)) for key in (
+                "lower_50", "upper_50", "lower_80", "upper_80", "lower_95", "upper_95"
+            ))
         )
         requested_points = len(requested[series_id])
         matched_points = len(points)
@@ -611,6 +693,23 @@ def _prepare_formula_v4_live_checkpoints(
             "requested_view_feed_scope": requested_view_feed_scope,
             "ready_points": ready_points,
             "visual_points": visual_points,
+            "calibrated_band_points": calibrated_band_points,
+            "rows_with_reference": diagnostics.get("rows_with_reference"),
+            "rows_with_level": diagnostics.get("rows_with_level"),
+            "rows_calibration_warmup": diagnostics.get("rows_calibration_warmup"),
+            "rows_insufficient_reference": diagnostics.get("rows_insufficient_reference"),
+            "rows_insufficient_level": diagnostics.get("rows_insufficient_level"),
+            "level_candidates": diagnostics.get("level_candidates"),
+            "level_admission_rejected": diagnostics.get("level_admission_rejected"),
+            "level_staleness_ms_max": diagnostics.get("level_staleness_ms_max"),
+            "level_staleness_limit_ms": diagnostics.get("level_staleness_limit_ms"),
+            "last_level_update_timestamp_ms": diagnostics.get("last_level_update_timestamp_ms"),
+            "calibration_effective_n_median": diagnostics.get("calibration_effective_n_median"),
+            "calibration_primary_count_median": diagnostics.get("calibration_primary_count_median"),
+            "calibration_secondary_count_median": diagnostics.get("calibration_secondary_count_median"),
+            "calibration_sample_count_median": diagnostics.get("calibration_sample_count_median"),
+            "calibration_source_counts": diagnostics.get("calibration_source_counts"),
+            "effective_level_parameters": diagnostics.get("effective_level_parameters"),
             "matched_points": matched_points,
             "requested_points": requested_points,
             "requested_latest_slot_ms": expected_latest_slot,
@@ -1312,14 +1411,11 @@ def _run_manual(
         builder.algorithm_config.get("formula_v3")
         if isinstance(builder.algorithm_config, dict) else {}
     )
-    formula_config_sha256 = hashlib.sha256(
-        json.dumps(
-            formula_config if isinstance(formula_config, dict) else {},
-            sort_keys=True,
-            separators=(",", ":"),
-            default=str,
-        ).encode("utf-8")
-    ).hexdigest()
+    from collector_v4.baseline_source import formula_v4_model_config_sha256
+
+    formula_config_sha256 = formula_v4_model_config_sha256(
+        formula_config if isinstance(formula_config, dict) else {}
+    )
     source_audit = (
         source_provenance.get("source_audit")
         if isinstance(source_provenance, dict)
@@ -1342,6 +1438,10 @@ def _run_manual(
         "algorithm_revision": formula_meta.get("algorithm_revision"),
         "artifact_schema_version": formula_meta.get("artifact_schema_version"),
         "formula_config_sha256": formula_config_sha256,
+        "minimum_source_coverage_ratio": float(
+            formula_config.get("minimum_source_coverage_ratio", 0.90)
+            if isinstance(formula_config, dict) else 0.90
+        ),
         "source_data_version_id": (
             source_provenance.get("data_version_id")
             if isinstance(source_provenance, dict) else None
@@ -1840,6 +1940,7 @@ def run_worker(args: argparse.Namespace) -> int:
                 from collector_v4.baseline_source import (
                     create_graph_snapshot,
                     load_v4_registry,
+                    formula_v4_minimum_source_coverage_ratio,
                 )
 
                 baseline_cfg = _read_json(ROOT / "config" / "baseline.json") or {}
@@ -1850,13 +1951,9 @@ def run_worker(args: argparse.Namespace) -> int:
                         f"Formula V4 history_context_days={history_context_days} is below "
                         f"the {minimum_history_days}-day Replay minimum."
                     )
-                minimum_source_coverage = float(
-                    formula_cfg.get("minimum_source_coverage_ratio", 0.98)
+                minimum_source_coverage = formula_v4_minimum_source_coverage_ratio(
+                    formula_cfg
                 )
-                if not 0.0 < minimum_source_coverage <= 1.0:
-                    raise ValueError(
-                        "Formula V4 minimum_source_coverage_ratio must be between 0 and 1."
-                    )
                 snapshot_upper_ms = int(time.time() * 1000)
                 snapshot_lower_ms = snapshot_upper_ms - history_context_days * 86_400_000
 

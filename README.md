@@ -182,3 +182,8 @@ python diagnose_collector_v4_initial_backfill.py
 
 It reports per-series metadata status, exact historical chunk-ledger counts, blocked/retry-exhausted ranges and their last errors without printing raw metric values or credentials.
 
+
+
+## HOTFIX15 deployment note (Formula V4 Replay)
+
+The Baseline Worker now launches `scripts/replay_formula_v4.py` by absolute path and writes explicit diagnostics if that file is missing. Deploy the project code into the same root from which the dashboard is actually running. In the reported environment this is `C:\Users\ext.h.alinejad\H\Grafana-Monitoring32`, not the separate `D:\My-Dev\Grafana-Project1\Shad_Rubika_Traffic_Anomaly` checkout used for an earlier build. The ZIP does not contain `data/`; preserve the existing runtime data directory. Build the dashboard from the active root after copying the code.

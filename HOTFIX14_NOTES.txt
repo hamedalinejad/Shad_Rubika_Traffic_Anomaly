@@ -1,0 +1,19 @@
+HOTFIX14 — Formula V4 Baseline diagnostics and visibility
+
+This package does NOT relax statistical acceptance gates, change the selected Formula V4 profile, modify SQLite/Parquet history, or claim that a Baseline is active.
+
+Changes:
+1. Formula V4 Replay launcher now persists formula_v4_replay_launcher_diagnostics.json in each run's formula_v4_replay folder. It records process exit code, command, working directory, timing, report candidates, stdout and stderr tails.
+2. If Replay exits without a JSON report, the exact captured traceback is stored in the Baseline run manifest instead of being hidden behind a generic message.
+3. Baseline Studio now displays Replay ERROR details and stdout/stderr. It distinguishes a crashed Replay (ERROR) from a completed Replay that failed statistical acceptance (BLOCKED).
+4. Formula V4 live preparation reports separate counts for visual Expected points, calibrated READY points, fully calibrated band points, reference/level availability, calibration warmup, insufficient reference/level, level admission rejections, Level staleness and effective calibration sample size.
+5. Baseline Studio wording now correctly states that PREPARED_FOR_VISUALS refers to the latest six-hour operator view (up to 180 canonical observations), not the entire 91-day history.
+6. No changes were made to model thresholds, 91-day minimum history, source coverage, raw data, or profile configuration.
+
+Validation performed in the build environment:
+- Python compilation: baseline_worker.py, replay_formula_v4.py, and the changed test module passed.
+- tests.test_formula_v4_build_pipeline: 9/9 passed.
+- TypeScript/TSX syntax transpilation: 13 source files, 0 syntax errors.
+- Full npm build was not run because node_modules is not included in the source package.
+
+After installation, run npm run build in web-dashboard, restart the dashboard, and run Baseline Studio once. The run manifest will contain the exact Replay traceback and per-series model diagnostics.

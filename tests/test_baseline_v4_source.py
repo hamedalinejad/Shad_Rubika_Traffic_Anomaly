@@ -9,6 +9,8 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
+import pandas as pd
+
 from collector_v4.storage import GraphStore
 from collector_v4.baseline_source import (
     create_graph_snapshot,
@@ -483,6 +485,147 @@ class CollectorV4BaselineSourceTests(unittest.TestCase):
                 ("SHAD_RUBIKA_TRAFFIC", 91),
             ],
         )
+
+    def test_paired_model_window_reads_hot_and_cold_and_accepts_918_percent_for_replay(self):
+        """The 98% Collector recovery target must not block a replay-valid Baseline."""
+        from collector_v4.baseline_source import DEFAULT_FORMULA_V4_MIN_SOURCE_COVERAGE_RATIO
+
+        now_ms = int(time.time() * 1000)
+        lower_ms = now_ms - 100 * 86_400_000
+        first_slot = lower_ms + ((60_000 - lower_ms) % 120_000)
+        last_slot = ((now_ms - 60_000) // 120_000) * 120_000 + 60_000
+        slots = list(range(first_slot, last_slot + 1, 120_000))
+        missing_count = round(len(slots) * 0.0815)
+        missing_ranges = (
+            set(range(10_000, 13_600))
+            | set(range(30_000, 30_000 + missing_count - 3_600))
+        )
+        observed_slots = [
+            timestamp for index, timestamp in enumerate(slots)
+            if index not in missing_ranges
+        ]
+        graphs = {}
+        for series_id, graph_id in (
+            ("SHAD_RUBIKA_TRAFFIC", "shad_rubika_traffic"),
+            ("SHAD_RUBIKA_SESSIONS", "shad_rubika_sessions"),
+        ):
+            graph = {
+                **GRAPH,
+                "series_id": series_id,
+                "graph_id": graph_id,
+                "display_name": series_id,
+            }
+            graphs[series_id] = graph
+            store = GraphStore(
+                graph, root=self.project_root / "data" / "graphs", hot_days=100
+            )
+            split_ms = now_ms - 70 * 86_400_000
+            cold_rows = [
+                (timestamp, 100.0, "2026-12-15T00:00:00Z", 0.0,
+                 "historical_backfill", "test-query", "100")
+                for timestamp in observed_slots if timestamp < split_ms
+            ]
+            hot_rows = [
+                (timestamp, 100.0, "2026-12-15T00:00:00Z", 0.0,
+                 "historical_backfill", "test-query", "100")
+                for timestamp in observed_slots if timestamp >= split_ms
+            ]
+            for path, rows in ((store.cold_path, cold_rows), (store.hot_path, hot_rows)):
+                with sqlite3.connect(path) as conn:
+                    conn.executemany(
+                        "INSERT INTO raw_points(timestamp_ms,value,collected_at_utc,"
+                        "source_lag_seconds,grid_status,query_hash,value_raw) "
+                        "VALUES(?,?,?,?,?,?,?)",
+                        rows,
+                    )
+            store.metadata_path.write_text(
+                json.dumps({
+                    "initial_collection": {
+                        "status": "partial_history",
+                        "requested_from_ms": lower_ms,
+                        "requested_to_ms": now_ms,
+                        "chunk_days": 5,
+                    },
+                    "last_collection_status": "partial_history",
+                    "last_collection_attempt_utc": "2026-12-15T03:56:00Z",
+                }),
+                encoding="utf-8",
+            )
+
+        self.assertEqual(DEFAULT_FORMULA_V4_MIN_SOURCE_COVERAGE_RATIO, 0.90)
+        (self.project_root / "collector_v4").mkdir(parents=True, exist_ok=True)
+        (self.project_root / "config").mkdir(parents=True, exist_ok=True)
+        (self.project_root / "collector_v4" / "registry.json").write_text(
+            json.dumps({
+                "max_source_lag_seconds": 1800,
+                "graphs": list(graphs.values()),
+            }),
+            encoding="utf-8",
+        )
+        (self.project_root / "config" / "baseline.json").write_text(
+            json.dumps({
+                "algorithm": {
+                    "formula_v3": {
+                        "minimum_source_coverage_ratio": 0.90,
+                        "history_weeks": 6,
+                        "calibration_fallback_days": 14,
+                        "level_profile_policy": {
+                            "minimum_history_days": 91,
+                            "minimum_evaluation_days": 28,
+                            "holdout_days": 7,
+                        },
+                    }
+                }
+            }),
+            encoding="utf-8",
+        )
+        health, window_start, window_end, effective_days = read_paired_model_window_health(
+            graphs,
+            project_root=self.project_root,
+            target_days=100,
+            minimum_days=91,
+            minimum_coverage_ratio=0.90,
+            upper_ms=now_ms,
+        )
+
+        self.assertEqual(effective_days, 100)
+        self.assertEqual(window_end - window_start, 100 * 86_400_000)
+        for series_id, graph in graphs.items():
+            item = health[series_id]
+            self.assertTrue(item["ready"], item)
+            self.assertGreaterEqual(item["required_window_coverage_ratio"], 0.90)
+            self.assertLess(item["required_window_coverage_ratio"], 0.98)
+            store_audit = item["required_window_database_audit"]
+            self.assertGreater(store_audit["cold"]["raw_rows"], 0)
+            self.assertGreater(store_audit["hot"]["raw_rows"], 0)
+            rows, audit = read_graph_points(
+                graph,
+                project_root=self.project_root,
+                lower_ms=window_start,
+                upper_ms=window_end,
+                now_ms=now_ms,
+            )
+            self.assertEqual(len(rows), len(observed_slots))
+            self.assertTrue(any("cold" in path for path in audit["rows_read_by_database"]))
+            self.assertTrue(any("hot" in path for path in audit["rows_read_by_database"]))
+            with patch.object(
+                pd.DataFrame,
+                "to_parquet",
+                autospec=True,
+                side_effect=lambda frame, path, index=False: Path(path).write_bytes(b"test parquet"),
+            ):
+                snapshot = create_graph_snapshot(
+                    series_id,
+                    self.project_root / "snapshots",
+                    project_root=self.project_root,
+                    lower_ms=window_start,
+                    upper_ms=window_end,
+                )
+            self.assertTrue(snapshot["parquet_path"].is_file())
+            self.assertGreaterEqual(
+                snapshot["manifest"]["requested_window_slot_coverage_ratio"], 0.90
+            )
+            self.assertEqual(snapshot["manifest"]["snapshot_rows"], len(observed_slots))
 
     def test_paired_model_window_never_accepts_91_days_when_one_graph_fails_coverage(self):
         graphs = {

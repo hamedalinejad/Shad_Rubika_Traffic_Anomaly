@@ -27,6 +27,7 @@ GRID_MS = 120_000
 GRID_PHASE_MS = 60_000
 FUTURE_TOLERANCE_MS = 120_000
 EXCLUDED_QUALITY = {"stale", "future_timestamp", "conflict", "interpolated", "invalid"}
+DEFAULT_FORMULA_V4_MIN_SOURCE_COVERAGE_RATIO = 0.90
 
 
 def formula_v4_minimum_history_days(formula_config: dict[str, Any]) -> int:
@@ -70,6 +71,56 @@ def formula_v4_minimum_history_days(formula_config: dict[str, Any]) -> int:
             "fallback-calibration, selection and holdout windows."
         )
     return configured_days
+
+
+def formula_v4_minimum_source_coverage_ratio(
+    formula_config: dict[str, Any],
+) -> float:
+    """Return the Baseline source-window floor, independently of Collector recovery.
+
+    Collector ingestion continues to target 98% coverage and retries incomplete
+    historical chunks. Baseline publication may use a 90% source-window floor
+    because Formula V4 separately gates each point on causal reference/Level/
+    calibration readiness and the 28-day selection + 7-day holdout Replay has
+    its own minimum READY-coverage guardrails. Missing source observations are
+    never synthesized by this setting.
+    """
+    if not isinstance(formula_config, dict):
+        raise ValueError("Formula V4 configuration must be an object.")
+    raw_value = formula_config.get(
+        "minimum_source_coverage_ratio",
+        DEFAULT_FORMULA_V4_MIN_SOURCE_COVERAGE_RATIO,
+    )
+    try:
+        value = float(raw_value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Formula V4 minimum_source_coverage_ratio must be numeric.") from exc
+    if not math.isfinite(value) or not 0.0 < value <= 1.0:
+        raise ValueError("Formula V4 minimum_source_coverage_ratio must be between 0 and 1.")
+    return value
+
+
+def formula_v4_model_config_sha256(formula_config: dict[str, Any]) -> str:
+    """Hash model settings without the operational source-coverage admission floor.
+
+    ``minimum_source_coverage_ratio`` controls whether a source window may enter
+    snapshot/Replay; it does not change Formula V4's point calculations. Keep
+    its historical 0.98 signature value so changing the admission floor does
+    not invalidate an otherwise identical live cache or previously built
+    candidate artifact and trigger an unnecessary full replay.
+    """
+    if not isinstance(formula_config, dict):
+        raise ValueError("Formula V4 configuration must be an object.")
+    signature_config = dict(formula_config)
+    signature_config["minimum_source_coverage_ratio"] = 0.98
+    return hashlib.sha256(
+        json.dumps(
+            signature_config,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        ).encode("utf-8")
+    ).hexdigest()
 
 
 def _utc_now() -> str:
@@ -722,7 +773,14 @@ def _read_window_slot_coverage(
         graph, root=Path(project_root) / "data" / "graphs", initialize=False
     )
     if not store.hot_path.is_file() or not store.cold_path.is_file():
-        raise FileNotFoundError("Collector V4 Hot/Cold SQLite store is incomplete.")
+        missing = [
+            str(path) for path in (store.hot_path, store.cold_path)
+            if not path.is_file()
+        ]
+        raise FileNotFoundError(
+            "Collector V4 Hot/Cold SQLite store is incomplete; missing: "
+            + "; ".join(missing)
+        )
 
     def first_slot_at_or_after(timestamp_ms: int) -> int:
         quotient, remainder = divmod(int(timestamp_ms) - GRID_PHASE_MS, GRID_MS)
@@ -746,6 +804,37 @@ def _read_window_slot_coverage(
             conn.execute("ATTACH DATABASE ? AS cold_db", (cold_uri,))
             first_slot_index = (first_slot - GRID_PHASE_MS) // GRID_MS
             last_slot_index = (last_slot - GRID_PHASE_MS) // GRID_MS
+            database_audit: dict[str, dict[str, Any]] = {}
+            for database_name, database_path, schema_name in (
+                ("hot", store.hot_path, "main"),
+                ("cold", store.cold_path, "cold_db"),
+            ):
+                row_audit = conn.execute(
+                    f"""
+                    SELECT
+                        COUNT(*),
+                        COUNT(DISTINCT p.timestamp_ms),
+                        MIN(p.timestamp_ms),
+                        MAX(p.timestamp_ms),
+                        SUM(CASE WHEN p.grid_status NOT IN
+                            ('stale','future_timestamp','conflict','interpolated','invalid')
+                            AND NOT EXISTS (
+                                SELECT 1 FROM {schema_name}.conflicts c
+                                WHERE c.timestamp_ms=p.timestamp_ms
+                            ) THEN 1 ELSE 0 END)
+                    FROM {schema_name}.raw_points p
+                    WHERE p.timestamp_ms >= ? AND p.timestamp_ms <= ?
+                    """,
+                    (lower_ms, upper_ms),
+                ).fetchone()
+                database_audit[database_name] = {
+                    "path": str(database_path.resolve()),
+                    "raw_rows": int(row_audit[0] or 0),
+                    "distinct_timestamps": int(row_audit[1] or 0),
+                    "eligible_rows_before_cross_store_dedup": int(row_audit[4] or 0),
+                    "first_timestamp_ms": int(row_audit[2]) if row_audit[2] is not None else None,
+                    "last_timestamp_ms": int(row_audit[3]) if row_audit[3] is not None else None,
+                }
             row = conn.execute(
                 """
                 WITH eligible_timestamps AS (
@@ -864,6 +953,7 @@ def _read_window_slot_coverage(
             key: value for key, value in quality_counts.items() if key != "eligible"
         },
         "conflict_timestamp_count": conflict_count,
+        "database_audit": database_audit,
     }
 
 
@@ -887,7 +977,7 @@ def read_initial_backfill_health(
     project_root: Path = ROOT,
     required_from_ms: int | None = None,
     required_to_ms: int | None = None,
-    minimum_coverage_ratio: float = 0.98,
+    minimum_coverage_ratio: float = DEFAULT_FORMULA_V4_MIN_SOURCE_COVERAGE_RATIO,
 ) -> dict[str, Any]:
     """Read exact source readiness plus actionable Collector recovery diagnostics.
 
@@ -1120,6 +1210,7 @@ def read_initial_backfill_health(
                     "required_window_eligible_timestamp_count": window_audit["eligible_timestamp_count"],
                     "required_window_excluded_quality_counts": window_audit["excluded_quality_counts"],
                     "required_window_conflict_timestamp_count": window_audit["conflict_timestamp_count"],
+                    "required_window_database_audit": window_audit.get("database_audit", {}),
                     "required_window_minimum_coverage_ratio": minimum_coverage_ratio,
                     "required_window_span_ready": span_ready,
                 })
@@ -1226,7 +1317,12 @@ def read_initial_backfill_health(
             and float(health.get("required_window_coverage_ratio") or 0.0) < minimum_coverage_ratio
         ):
             recovery_state = "source_gap_unqueued"
-            next_action = "Current source coverage is below 98%, but no required historical retry is queued. Check the source-gap diagnostic and Grafana retention; Baseline will not publish incomplete history."
+            next_action = (
+                f"Current source coverage is below {minimum_coverage_ratio:.0%}, "
+                "but no required historical retry is queued. Check the source-gap "
+                "diagnostic and Grafana retention; Baseline will not publish below "
+                "the configured source-quality floor."
+            )
         else:
             recovery_state = "collecting"
             next_action = "Collector V4 is still preparing the required source window. Keep it running; Baseline will recheck automatically."
@@ -1255,7 +1351,7 @@ def read_paired_model_window_health(
     project_root: Path = ROOT,
     target_days: int = 100,
     minimum_days: int = 91,
-    minimum_coverage_ratio: float = 0.98,
+    minimum_coverage_ratio: float = DEFAULT_FORMULA_V4_MIN_SOURCE_COVERAGE_RATIO,
     upper_ms: int | None = None,
 ) -> tuple[dict[str, dict[str, Any]], int, int, int]:
     """Prefer the configured context, but accept a fully verified 91-day pair.
@@ -1352,7 +1448,7 @@ def _initial_backfill_not_ready_message(series_id: str, health: dict[str, Any]) 
     if health.get("required_window_coverage_ratio") is not None:
         details.append(
             f"current_window_coverage={float(health['required_window_coverage_ratio']):.2%} "
-            f"(minimum={float(health.get('required_window_minimum_coverage_ratio') or 0.98):.2%}; "
+            f"(minimum={float(health.get('required_window_minimum_coverage_ratio') or DEFAULT_FORMULA_V4_MIN_SOURCE_COVERAGE_RATIO):.2%}; "
             f"observed={health.get('required_window_observed_slots')}/"
             f"{health.get('required_window_expected_slots')}; "
             f"missing_slots={health.get('required_window_missing_slots')}; "
@@ -1420,14 +1516,12 @@ def create_graph_snapshot(
         (baseline_config.get("algorithm") or {}).get("formula_v3") or {}
     )
     minimum_history_days = formula_v4_minimum_history_days(formula_config)
-    minimum_coverage = float(formula_config.get("minimum_source_coverage_ratio") or 0.98)
+    minimum_coverage = formula_v4_minimum_source_coverage_ratio(formula_config)
     if int(upper_ms) - int(lower_ms) < minimum_history_days * DAY_MS:
         raise RuntimeError(
             f"Collector V4 Snapshot window must contain at least {minimum_history_days} days "
             "(derived from the active Formula V4 history policy)."
         )
-    if not math.isfinite(minimum_coverage) or not 0.0 < minimum_coverage <= 1.0:
-        raise RuntimeError("Formula V4 minimum_source_coverage_ratio is invalid.")
     max_source_lag_ms = max(
         30 * 60_000,
         int(registry_config.get("max_source_lag_seconds", 1800)) * 1000,

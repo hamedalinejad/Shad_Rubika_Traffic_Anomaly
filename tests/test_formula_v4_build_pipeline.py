@@ -35,6 +35,11 @@ class FormulaV4BuildPipelineTests(unittest.TestCase):
         self.assertEqual(baseline["window"]["default_days"], 100)
         self.assertEqual(creator["baseline_window_days"], 100)
         self.assertEqual(formula["history_context_days"], 100)
+        self.assertEqual(formula["minimum_source_coverage_ratio"], 0.90)
+        collector = json.loads(
+            (ROOT / "collector_v4" / "registry.json").read_text(encoding="utf-8-sig")
+        )
+        self.assertEqual(collector["minimum_initial_history_coverage_ratio"], 0.98)
         self.assertEqual(policy["minimum_history_days"], 91)
         self.assertEqual(policy["minimum_evaluation_days"], 28)
         self.assertEqual(policy["holdout_days"], 7)
@@ -85,6 +90,20 @@ class FormulaV4BuildPipelineTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "below the 91-day minimum"):
                 baseline_worker._formula_v4_minimum_history_days()
 
+    def test_source_coverage_floor_change_does_not_invalidate_formula_model_cache_signature(self):
+        from collector_v4.baseline_source import formula_v4_model_config_sha256
+
+        baseline = json.loads(
+            (ROOT / "config" / "baseline.json").read_text(encoding="utf-8-sig")
+        )
+        formula = baseline["algorithm"]["formula_v3"]
+        lower_floor = dict(formula, minimum_source_coverage_ratio=0.90)
+        previous_floor = dict(formula, minimum_source_coverage_ratio=0.98)
+        self.assertEqual(
+            formula_v4_model_config_sha256(lower_floor),
+            formula_v4_model_config_sha256(previous_floor),
+        )
+
     def test_visual_checkpoint_preparation_does_not_require_alert_or_calibration_ready(self):
         """Finite seasonal curves must be usable even if alert calibration is not READY."""
         from collector_v4 import baseline_source
@@ -95,14 +114,7 @@ class FormulaV4BuildPipelineTests(unittest.TestCase):
 
         baseline = json.loads((ROOT / "config" / "baseline.json").read_text(encoding="utf-8"))
         formula_cfg = baseline["algorithm"]["formula_v3"]
-        formula_hash = hashlib.sha256(
-            json.dumps(
-                formula_cfg,
-                sort_keys=True,
-                separators=(",", ":"),
-                default=str,
-            ).encode("utf-8")
-        ).hexdigest()
+        formula_hash = baseline_source.formula_v4_model_config_sha256(formula_cfg)
 
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary)
@@ -206,6 +218,14 @@ class FormulaV4BuildPipelineTests(unittest.TestCase):
                             "algorithm_revision": live_engine._FORMULA_ALGORITHM_REVISION,
                             "source_feed_status": "STALE",
                             "requested_view_feed_scope": "HISTORICAL_ONLY",
+                            "rows_with_reference": 100,
+                            "rows_with_level": 80,
+                            "rows_calibration_warmup": 20,
+                            "rows_insufficient_reference": 10,
+                            "rows_insufficient_level": 10,
+                            "level_candidates": 70,
+                            "level_admission_rejected": 10,
+                            "calibration_effective_n_median": 4.2,
                         }},
                     }
                     for series_id, timestamps in requested.items()
@@ -226,6 +246,9 @@ class FormulaV4BuildPipelineTests(unittest.TestCase):
             self.assertEqual(result["series"][series_id]["status"], "VISUAL_READY")
             self.assertEqual(result["series"][series_id]["visual_points"], 180)
             self.assertEqual(result["series"][series_id]["ready_points"], 0)
+            self.assertEqual(result["series"][series_id]["calibrated_band_points"], 0)
+            self.assertEqual(result["series"][series_id]["rows_with_reference"], 100)
+            self.assertEqual(result["series"][series_id]["level_admission_rejected"], 10)
 
     def _run_replay_wrapper(self, *, both_pass: bool):
         with tempfile.TemporaryDirectory() as temporary:
@@ -257,6 +280,8 @@ class FormulaV4BuildPipelineTests(unittest.TestCase):
             def fake_run(command, *, cwd, capture_output, text, encoding, errors, check):
                 captured["command"] = list(command)
                 self.assertEqual(Path(cwd).resolve(), ROOT.resolve())
+                self.assertEqual(Path(command[1]).resolve(), (ROOT / "scripts" / "replay_formula_v4.py").resolve())
+                self.assertTrue(Path(command[1]).is_file())
                 self.assertTrue(capture_output)
                 self.assertTrue(text)
                 self.assertFalse(check)
@@ -332,6 +357,54 @@ class FormulaV4BuildPipelineTests(unittest.TestCase):
             self.assertEqual(tuple(requested), REQUIRED_SERIES)
             self.assertTrue(Path(result["report_file"]).is_absolute())
             return result
+
+    def test_replay_wrapper_preserves_subprocess_traceback_when_report_is_missing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            run_dir = Path(temporary) / "run"
+            stop_file = run_dir / "stop.request"
+            snapshot_root = run_dir / "snapshots"
+            snapshot_root.mkdir(parents=True)
+            snapshots = {}
+            for series_id in REQUIRED_SERIES:
+                parquet_path = snapshot_root / f"{series_id}.parquet"
+                parquet_path.write_bytes(f"immutable-{series_id}".encode("ascii"))
+                parquet_hash = hashlib.sha256(parquet_path.read_bytes()).hexdigest()
+                snapshot_manifest = {
+                    "artifact_type": "collector_v4_read_only_snapshot",
+                    "series_id": series_id,
+                    "snapshot_parquet_sha256": parquet_hash,
+                }
+                manifest_path = snapshot_root / f"{series_id}.manifest.json"
+                manifest_path.write_text(json.dumps(snapshot_manifest), encoding="utf-8")
+                snapshots[series_id] = {
+                    "parquet_path": parquet_path,
+                    "manifest_path": manifest_path,
+                }
+
+            traceback_text = "Traceback (most recent call last):\nRuntimeError: replay fixture failure"
+            with patch.object(
+                baseline_worker.subprocess,
+                "run",
+                return_value=SimpleNamespace(
+                    returncode=1,
+                    stdout="replay started",
+                    stderr=traceback_text,
+                ),
+            ):
+                result = baseline_worker._run_formula_v4_profile_replay(
+                    run_dir, stop_file, snapshots
+                )
+
+            self.assertEqual(result["status"], "ERROR")
+            self.assertFalse(result["selection_applied"])
+            self.assertEqual(result["process_exit_code"], 1)
+            self.assertIn("RuntimeError: replay fixture failure", result["error"])
+            self.assertIn("RuntimeError: replay fixture failure", result["stderr_tail"])
+            diagnostics_path = Path(result["diagnostics_file"])
+            self.assertTrue(diagnostics_path.is_file())
+            diagnostics = json.loads(diagnostics_path.read_text(encoding="utf-8"))
+            self.assertEqual(diagnostics["process_exit_code"], 1)
+            self.assertIn("RuntimeError: replay fixture failure", diagnostics["stderr_tail"])
 
     def test_replay_wrapper_applies_only_a_passing_two_graph_pair(self):
         result = self._run_replay_wrapper(both_pass=True)

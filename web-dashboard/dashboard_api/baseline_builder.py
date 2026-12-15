@@ -58,6 +58,7 @@ from dashboard_api.web_dashboard_live_formula_v3 import build_live_formula_v3_sh
 from collector_v4.baseline_source import (
     load_v4_registry, read_graph_revision_token,
     read_paired_model_window_health, formula_v4_minimum_history_days,
+    formula_v4_minimum_source_coverage_ratio,
     _initial_backfill_not_ready_message,
 )
 
@@ -553,6 +554,7 @@ def _info_payload() -> dict[str, Any]:
             "reference_workers": int(formula_cfg.get("reference_workers") or 5),
             "formula_v4_replay_minimum_history_days": formula_v4_minimum_history_days(formula_cfg),
             "formula_v4_history_context_days": int(formula_cfg.get("history_context_days") or 100),
+            "formula_v4_minimum_source_coverage_ratio": formula_v4_minimum_source_coverage_ratio(formula_cfg),
             "formula_v3": formula_cfg,
             "timezone": str(_read_json(PROJECT_ROOT / "history_collector" / "config.json").get("timezone") or "Asia/Tehran"),
         },
@@ -1341,6 +1343,14 @@ def _formula_candidate_compatibility(
         diagnostics.get("collector_v4_source_audit")
         if isinstance(diagnostics.get("collector_v4_source_audit"), dict) else {}
     )
+    try:
+        candidate_minimum_coverage = float(
+            manifest.get("minimum_source_coverage_ratio", 0.98)
+        )
+    except (TypeError, ValueError, OverflowError):
+        candidate_minimum_coverage = 0.98
+    if not math.isfinite(candidate_minimum_coverage) or not 0.0 < candidate_minimum_coverage <= 1.0:
+        candidate_minimum_coverage = 0.98
     provenance = (
         manifest.get("source_provenance")
         if isinstance(manifest.get("source_provenance"), dict) else {}
@@ -1385,10 +1395,10 @@ def _formula_candidate_compatibility(
         ),
         (
             isinstance(manifest.get("source_window_coverage_ratio"), (int, float))
-            and float(manifest["source_window_coverage_ratio"]) >= 0.98
+            and float(manifest["source_window_coverage_ratio"]) >= candidate_minimum_coverage
             and isinstance(source_audit.get("requested_window_slot_coverage_ratio"), (int, float))
-            and float(source_audit["requested_window_slot_coverage_ratio"]) >= 0.98,
-            "Candidate or Live source coverage is below 98%",
+            and float(source_audit["requested_window_slot_coverage_ratio"]) >= candidate_minimum_coverage,
+            f"Candidate or Live source coverage is below {candidate_minimum_coverage:.0%}",
         ),
     )
     for passed, reason in checks:
@@ -1900,9 +1910,7 @@ def _shadow_initial_backfill_gate(series_ids: list[str]) -> dict[str, Any] | Non
     )
     minimum_days = formula_v4_minimum_history_days(formula_config)
     target_days = max(minimum_days, int(formula_config.get("history_context_days") or 100))
-    minimum_coverage = float(formula_config.get("minimum_source_coverage_ratio") or 0.98)
-    if not 0.0 < minimum_coverage <= 1.0:
-        raise BaselineStudioError("Formula V4 minimum_source_coverage_ratio is invalid.")
+    minimum_coverage = formula_v4_minimum_source_coverage_ratio(formula_config)
 
     available_graphs = {
         series_id: registry[series_id]

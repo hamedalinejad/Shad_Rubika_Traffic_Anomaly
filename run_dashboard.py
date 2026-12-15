@@ -64,16 +64,15 @@ def _collector_v4_startup_readiness() -> tuple[bool, list[str]]:
             load_v4_registry,
             read_paired_model_window_health,
             formula_v4_minimum_history_days,
+            formula_v4_minimum_source_coverage_ratio,
             _initial_backfill_not_ready_message,
         )
 
         minimum_days = formula_v4_minimum_history_days(formula)
         target_days = max(minimum_days, int(formula.get("history_context_days") or 100))
-        minimum_coverage = float(formula.get("minimum_source_coverage_ratio") or 0.98)
+        minimum_coverage = formula_v4_minimum_source_coverage_ratio(formula)
         if target_days < minimum_days:
             return False, ["Formula V4 history target is below the derived minimum."]
-        if not 0.0 < minimum_coverage <= 1.0:
-            return False, ["Formula V4 minimum source coverage policy is invalid."]
 
         registry = load_v4_registry(ROOT)
         required = ("SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS")

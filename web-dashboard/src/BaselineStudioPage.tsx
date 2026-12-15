@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchBaselineBuilderInfo,
   fetchBaselineBuilderPreview,
@@ -79,6 +79,7 @@ type BaselineInfo = {
     reference_workers: number;
     formula_v4_replay_minimum_history_days?: number;
     formula_v4_history_context_days?: number;
+    formula_v4_minimum_source_coverage_ratio?: number;
     formula_v3: Record<string, any>;
     timezone: string;
     algorithm: {
@@ -633,7 +634,7 @@ export function BaselineStudioPage() {
             />
             <small>
               {baselineSource === "collector_v4"
-                ? "Minimum: " + (info?.settings.formula_v4_replay_minimum_history_days || 91) + " verified days. Preferred target: 100 days. If 100 days is not ready, both graphs use the same verified minimum window. Source-slot coverage must still be at least 98%; the output window is capped to the verified source span."
+                ? "Minimum: " + (info?.settings.formula_v4_replay_minimum_history_days || 91) + " verified days. Preferred target: 100 days. If 100 days is not ready, both graphs use the same verified minimum window. Source-slot coverage must be at least " + Math.round((info?.settings.formula_v4_minimum_source_coverage_ratio ?? 0.90) * 100) + "%. Missing points are not synthesized; Formula V4 READY checks and the 28-day selection / 7-day Holdout Replay remain mandatory."
                 : "Historical lookback applied independently to every selected panel. Baseline never contacts Grafana."}
             </small>
           </label>
@@ -710,22 +711,31 @@ export function BaselineStudioPage() {
                 {shownManifest.waiting_reason && <small>{shownManifest.waiting_reason}</small>}
                 {Object.entries(shownManifest.collector_v4_initial_backfill_readiness || {}).map(
                   ([seriesId, health]: [string, any]) => (
-                    <small key={seriesId}>
-                      {seriesId}: {String(health.recovery_state || "checking").replace(/_/g, " ")} ·
-                      {" "}coverage {typeof health.required_window_coverage_ratio === "number"
-                        ? (health.required_window_coverage_ratio * 100).toFixed(2) + "%"
-                        : "unknown"} / {typeof health.required_window_minimum_coverage_ratio === "number"
-                          ? (health.required_window_minimum_coverage_ratio * 100).toFixed(2) + "%"
-                          : "98%"} ·
-                      {" "}missing slots {health.required_window_missing_slots ?? "unknown"} ·
-                      {" "}retry due {health.required_window_retry_due_chunks ?? 0} ·
-                      {" "}backoff {health.required_window_retry_backoff_chunks ?? 0} ·
-                      {" "}blocked {health.required_window_blocked_chunks ?? 0} ·
-                      {" "}Collector {health.collector_activity_state || "unknown"}
-                      {health.required_window_next_retry_at_utc
-                        ? " · next retry " + formatTime(health.required_window_next_retry_at_utc)
-                        : ""}
-                    </small>
+                    <Fragment key={seriesId}>
+                      <small>
+                        {seriesId}: {String(health.recovery_state || "checking").replace(/_/g, " ")} ·
+                        {" "}coverage {typeof health.required_window_coverage_ratio === "number"
+                          ? (health.required_window_coverage_ratio * 100).toFixed(2) + "%"
+                          : "unknown"} / {typeof health.required_window_minimum_coverage_ratio === "number"
+                            ? (health.required_window_minimum_coverage_ratio * 100).toFixed(2) + "%"
+                            : Math.round((info?.settings.formula_v4_minimum_source_coverage_ratio ?? 0.90) * 100) + "%"} ·
+                        {" "}missing slots {health.required_window_missing_slots ?? "unknown"} ·
+                        {" "}retry due {health.required_window_retry_due_chunks ?? 0} ·
+                        {" "}backoff {health.required_window_retry_backoff_chunks ?? 0} ·
+                        {" "}blocked {health.required_window_blocked_chunks ?? 0} ·
+                        {" "}Collector {health.collector_activity_state || "unknown"}
+                        {health.required_window_next_retry_at_utc
+                          ? " · next retry " + formatTime(health.required_window_next_retry_at_utc)
+                          : ""}
+                      </small>
+                      {health.required_window_database_audit && (
+                        <small>
+                          SQLite stores: Hot {Number(health.required_window_database_audit.hot?.raw_rows || 0).toLocaleString()} rows ·
+                          {" "}Cold {Number(health.required_window_database_audit.cold?.raw_rows || 0).toLocaleString()} rows ·
+                          {" "}Cold DB {health.required_window_database_audit.cold?.path || "path unavailable"}
+                        </small>
+                      )}
+                    </Fragment>
                   ),
                 )}
                 <small>
@@ -758,12 +768,42 @@ export function BaselineStudioPage() {
                 <span>
                   {shownManifest.formula_v4_profile_replay.selection_applied
                     ? "Both Traffic and Sessions passed Replay; selected profiles were saved with a configuration backup."
-                    : "Profile selection was not accepted. The previous profile configuration was preserved; visual Baseline preparation continues without changing it."}
+                    : String(shownManifest.formula_v4_profile_replay.status || "").toUpperCase() === "ERROR"
+                      ? "The Replay process crashed before producing a valid report. The existing profile configuration was preserved; inspect the exact traceback below."
+                      : "Replay completed, but the paired profile did not pass all acceptance gates. The existing profile configuration was preserved; visual Baseline preparation continues independently."}
                 </span>
                 <small>
                   28-day selection · 7-day Holdout · {shownManifest.formula_v4_profile_replay.minimum_history_days || 91}-day minimum history
+                  {" · "}Exit {shownManifest.formula_v4_profile_replay.process_exit_code ?? "—"}
+                  {typeof shownManifest.formula_v4_profile_replay.duration_seconds === "number"
+                    ? " · " + shownManifest.formula_v4_profile_replay.duration_seconds.toFixed(1) + "s"
+                    : ""}
                   {" · "}Report: {shownManifest.formula_v4_profile_replay.report_file || "unavailable"}
                 </small>
+                {shownManifest.formula_v4_profile_replay.error && (
+                  <small role="alert" style={{ color: "var(--red)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+                    REPLAY ERROR · {String(shownManifest.formula_v4_profile_replay.error).slice(-6000)}
+                  </small>
+                )}
+                {shownManifest.formula_v4_profile_replay.stderr_tail && (
+                  <details>
+                    <summary>Formula V4 Replay stderr</summary>
+                    <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 260, overflow: "auto", fontSize: 10 }}>
+                      {String(shownManifest.formula_v4_profile_replay.stderr_tail).slice(-6000)}
+                    </pre>
+                  </details>
+                )}
+                {shownManifest.formula_v4_profile_replay.stdout_tail && (
+                  <details>
+                    <summary>Formula V4 Replay stdout</summary>
+                    <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 260, overflow: "auto", fontSize: 10 }}>
+                      {String(shownManifest.formula_v4_profile_replay.stdout_tail).slice(-6000)}
+                    </pre>
+                  </details>
+                )}
+                {shownManifest.formula_v4_profile_replay.diagnostics_file && (
+                  <small>Launcher diagnostics: {shownManifest.formula_v4_profile_replay.diagnostics_file}</small>
+                )}
                 {Object.entries(shownManifest.formula_v4_profile_replay.series || {}).map(([seriesId, result]: [string, any]) => (
                   <small key={seriesId}>
                     {seriesId}: {result.decision || result.status || "—"} · selected Level {result.selected_level_window_hours ?? "—"}h ·
@@ -780,15 +820,27 @@ export function BaselineStudioPage() {
                 <strong>Formula V4 visual Baseline preparation · {shownManifest.formula_v4_live_preparation.status || "UNKNOWN"}</strong>
                 <span>
                   {shownManifest.formula_v4_preparation_status === "READY_FOR_VISUALS"
-                    ? "Both complete historical Expected curves and durable Checkpoints are prepared. Calibration/alert readiness is shown separately."
+                    ? "Expected curves for the latest six-hour operator view and durable Checkpoints are prepared. This is visual readiness only; calibrated bands and alert readiness are shown separately."
                     : "Visual Baseline preparation is incomplete; inspect each graph status before using the curves."}
                 </span>
                 {Object.entries(shownManifest.formula_v4_live_preparation.series || {}).map(([seriesId, result]: [string, any]) => (
                   <small key={seriesId}>
-                    {seriesId}: {result.status || "—"} · {result.visual_points ?? 0}/{result.requested_points ?? 0} visual points · {result.ready_points ?? 0} calibrated READY ·
+                    {seriesId}: {result.status || "—"} · {result.visual_points ?? 0}/{result.requested_points ?? 0} visual points ·
+                    {" "}{result.ready_points ?? 0} calibrated READY · {result.calibrated_band_points ?? 0} calibrated-band points ·
                     {" "}Feed {result.source_feed_status || "UNKNOWN"} · {result.requested_view_feed_scope || "UNKNOWN"} ·
                     {" "}Checkpoint {result.checkpoint_persisted ? "saved" : "missing"} · Cache {result.cache_persisted ? "saved" : "missing"}
                   </small>
+                ))}
+                {Object.entries(shownManifest.formula_v4_live_preparation.series || {}).map(([seriesId, result]: [string, any]) => (
+                  <small key={seriesId + "-model-diagnostics"}>
+                    {seriesId} model diagnostics · Reference {result.rows_with_reference ?? "—"} · Level {result.rows_with_level ?? "—"} ·
+                    {" "}Calibration warmup {result.rows_calibration_warmup ?? "—"} · Insufficient reference {result.rows_insufficient_reference ?? "—"} ·
+                    {" "}Insufficient Level {result.rows_insufficient_level ?? "—"} · Level candidates {result.level_candidates ?? "—"} ·
+                    {" "}Admission rejected {result.level_admission_rejected ?? "—"} · Effective calibration N median {result.calibration_effective_n_median ?? "—"}
+                  </small>
+                ))}
+                {Object.entries(shownManifest.formula_v4_live_preparation.series || {}).map(([seriesId, result]: [string, any]) => (
+                  result.reason ? <small key={seriesId + "-visual-reason"}> {seriesId} visual status detail · {result.reason}</small> : null
                 ))}
               </div>
             )}
