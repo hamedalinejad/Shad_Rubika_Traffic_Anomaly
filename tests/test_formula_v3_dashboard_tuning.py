@@ -182,6 +182,44 @@ class FormulaV3DashboardTuningTests(unittest.TestCase):
         self.assertIn('"lookback_minutes": 14', live)
         self.assertIn('"minimum_history_steps": 5', live)
 
+    def test_sessions_impulse_line_is_smoothed_for_display_only_and_preserves_strong_events(self):
+        chart = (ROOT / "web-dashboard" / "src" / "FormulaV3AnalysisChart.tsx").read_text(encoding="utf-8")
+
+        self.assertIn("const IMPULSE_DISPLAY_ALPHA = 0.45", chart)
+        self.assertIn("const IMPULSE_DISPLAY_PEAK_THRESHOLD = 5", chart)
+        self.assertIn("const IMPULSE_DISPLAY_MAX_GAP_MS = 180_000", chart)
+        self.assertIn("smoothImpulseForDisplay(chartRows)", chart)
+        self.assertIn("row.point.spike_detected === true", chart)
+        self.assertIn("Math.abs(raw) >= IMPULSE_DISPLAY_PEAK_THRESHOLD", chart)
+        self.assertIn("selected?.spike_score", chart)
+        self.assertIn("const spikeRows = chartRows.filter((row) => row.point.spike_detected === true)", chart)
+        self.assertIn("spikeUp.setData(chartInput.spikeUp)", chart)
+        self.assertIn("spikeDown.setData(chartInput.spikeDown)", chart)
+
+    def test_chart_time_presets_and_edge_pan_request_a_new_collector_window(self):
+        page = (ROOT / "web-dashboard" / "src" / "SourceDashboardPage.tsx").read_text(encoding="utf-8")
+        chart = (ROOT / "web-dashboard" / "src" / "FormulaV3AnalysisChart.tsx").read_text(encoding="utf-8")
+        api = (ROOT / "web-dashboard" / "dashboard_api" / "phase_d_api.py").read_text(encoding="utf-8")
+        live = (ROOT / "web-dashboard" / "dashboard_api" / "web_dashboard_live_formula_v3.py").read_text(encoding="utf-8")
+
+        self.assertIn("onRequestWindowHours(requestedHours)", chart)
+        self.assertIn("onNavigateWindow(direction)", chart)
+        self.assertIn("range.from <= 0.5", chart)
+        self.assertIn("range.to >= maxIndex - 0.5", chart)
+        self.assertIn("requestedWindowHours={dashboardType === \"shad-rubika\" ? Number(rangeHours) : undefined}", page)
+        self.assertIn("chartRangeKey={dashboardType === \"shad-rubika\" ? chartRangeKey : undefined}", page)
+        self.assertIn('setRangeHours(event.target.value)', page)
+        self.assertNotIn('setRangeHours(event.target.value); setRangeEndMs(null)', page)
+        self.assertIn("requestedWindowHours === requestedHours", chart)
+        self.assertIn('title="Fit the complete selected source window in the chart"', chart)
+        self.assertIn('option value="48">Last 2 days', page)
+        self.assertIn('option value="72">Last 3 days', page)
+        self.assertIn("{rangeWindowLabel} SOURCE WINDOW", page)
+        self.assertIn("to_ms - from_ms > 7 * 86_400_000", api)
+        self.assertIn("lower_ms = min(timestamps) - _HISTORY_MS", live)
+        self.assertIn("upper_ms = max(_slot(timestamp) for timestamp in timestamps) + _GRID_MS // 2", live)
+        self.assertIn("_CACHE_TAIL_ROWS = 6_000", live)
+
     def test_drag_selection_uses_plot_width_not_the_price_scale_width(self):
         source = (ROOT / "web-dashboard" / "src" / "FormulaV3AnalysisChart.tsx").read_text(encoding="utf-8")
         self.assertGreaterEqual(source.count("timeScale().width()"), 2)

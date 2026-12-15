@@ -391,7 +391,21 @@ function statusText(series: DcnSeries): string {
   return series.status.replace(/_/g, " ");
 }
 
-function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
+function PanelCard({
+  panel,
+  search,
+  requestedWindowHours,
+  chartRangeKey,
+  onRequestWindowHours,
+  onNavigateWindow,
+}: {
+  panel: DcnPanel;
+  search: string;
+  requestedWindowHours?: number;
+  chartRangeKey?: string;
+  onRequestWindowHours?: (hours: number) => void;
+  onNavigateWindow?: (direction: -1 | 1) => void;
+}) {
   const visible = panel.series.filter((item) => {
     const q = search.trim().toLowerCase();
     return !q || [item.label, item.series_id, item.itemid].some((value) => String(value || "").toLowerCase().includes(q));
@@ -743,7 +757,14 @@ function QueryAnalytics({ panels, search, historical = false, chartRangeKey = "d
                               : "PREVIEW NOT AVAILABLE"}
                     </span>
                   </div>
-                  <FormulaV3AnalysisChart series={series} mode={baselineSource === "formula_v3_frozen_reference" ? "frozen" : "live"} />
+                  <FormulaV3AnalysisChart
+                    series={series}
+                    mode={baselineSource === "formula_v3_frozen_reference" ? "frozen" : "live"}
+                    requestedWindowHours={requestedWindowHours}
+                    chartRangeKey={chartRangeKey}
+                    onRequestWindowHours={onRequestWindowHours}
+                    onNavigateWindow={onNavigateWindow}
+                  />
                   <small style={{ color: "var(--muted)", fontSize: 9 }}>Read-only comparison · model points are calculated for the selected historical window from Collector V4. Formula v3 does not change active Baseline, alerts, Core decisions or Collector behavior.</small>
                 </section>
                 {hasThresholdInput && !hasBaselineMedian && (
@@ -830,6 +851,34 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
   const refreshCallback = useRef<((options?: { includeShadow?: boolean }) => Promise<void>) | null>(null);
   const formulaV3ItemsRef = useRef<Record<string, any>>({});
   const componentMounted = useRef(true);
+
+  const requestShadWindowHours = useCallback((hours: number) => {
+    if (!Number.isFinite(hours)) return;
+    const boundedHours = Math.max(0.25, Math.min(168, hours));
+    setRangeHours(String(boundedHours));
+  }, []);
+
+  const navigateShadWindow = useCallback((direction: -1 | 1) => {
+    const durationMs = Number(rangeHours) * 60 * 60 * 1000;
+    if (!Number.isFinite(durationMs) || durationMs <= 0) return;
+    const currentEnd = rangeEndMs ?? Date.now();
+    let nextEnd = currentEnd + direction * durationMs;
+    if (direction < 0 && historyOverview) {
+      nextEnd = Math.max(nextEnd, historyOverview.window_start_ms + durationMs);
+    }
+    setRangeEndMs(direction > 0 && nextEnd >= Date.now() - 30_000 ? null : nextEnd);
+  }, [rangeHours, rangeEndMs, historyOverview]);
+
+  const chartRangeKey = dashboardType === "shad-rubika"
+    ? `${rangeHours}:${rangeEndMs ?? "latest"}`
+    : "live";
+  const rangeWindowLabel = (() => {
+    const hours = Number(rangeHours);
+    if (!Number.isFinite(hours) || hours <= 0) return "SELECTED";
+    if (hours < 1) return `${Math.round(hours * 60)}-MINUTE`;
+    if (hours >= 24) return `${hours / 24}-DAY`;
+    return `${hours}-HOUR`;
+  })();
 
   useEffect(() => {
     componentMounted.current = true;
@@ -1087,16 +1136,18 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
           {dashboardType === "shad-rubika" ? (
             <div className="shad-history-toolbar" role="group" aria-label="Historical chart navigation">
               <Clock3 size={15} />
-              <select aria-label="Historical time window" value={rangeHours} onChange={(event) => { setRangeHours(event.target.value); setRangeEndMs(null); }}>
+              <select aria-label="Historical time window" value={rangeHours} onChange={(event) => setRangeHours(event.target.value)}>
                 <option value="0.25">Last 15 minutes</option>
                 <option value="1">Last 1 hour</option>
                 <option value="6">Last 6 hours</option>
                 <option value="12">Last 12 hours</option>
                 <option value="24">Last 24 hours</option>
+                <option value="48">Last 2 days</option>
+                <option value="72">Last 3 days</option>
                 <option value="168">Last 7 days</option>
               </select>
-              <button type="button" onClick={() => setRangeEndMs((value) => (value ?? Date.now()) - Number(rangeHours) * 3600000)} title="Move to the previous time window" aria-label="Previous time window"><ChevronLeft size={16} /> Earlier</button>
-              <button type="button" onClick={() => setRangeEndMs((value) => { const next = (value ?? Date.now()) + Number(rangeHours) * 3600000; return next >= Date.now() - 30000 ? null : next; })} disabled={rangeEndMs === null} title="Move to the next time window" aria-label="Next time window">Later <ChevronRight size={16} /></button>
+              <button type="button" onClick={() => navigateShadWindow(-1)} title="Move to the previous time window" aria-label="Previous time window"><ChevronLeft size={16} /> Earlier</button>
+              <button type="button" onClick={() => navigateShadWindow(1)} disabled={rangeEndMs === null} title="Move to the next time window" aria-label="Next time window">Later <ChevronRight size={16} /></button>
               <button type="button" onClick={() => setRangeEndMs(null)} disabled={rangeEndMs === null} title="Return to the latest data">Latest</button>
             </div>
           ) : (
@@ -1110,14 +1161,14 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
           <button type="button" onClick={() => void refresh({ includeShadow: true })} disabled={loading}><RefreshCw size={14} /> {loading ? "Refreshing…" : "Refresh"}</button>
         </div>
         {dashboardType === "shad-rubika" && (
-          <p className="dcn-source-note">Historical source: Collector V4 Hot + Cold SQLite · {rangeEndMs === null ? "Latest" : "Historical"} {rangeHours === "168" ? "7-day" : rangeHours + "-hour"} window · {timeLabel((rangeEndMs ?? Date.now()) - Number(rangeHours) * 3600000)} — {timeLabel(rangeEndMs ?? Date.now())} Iran · use Earlier / Later to navigate retained history.</p>
+          <p className="dcn-source-note">Historical source: Collector V4 Hot + Cold SQLite · {rangeEndMs === null ? "Latest" : "Historical"} {rangeWindowLabel.toLowerCase()} window · {timeLabel((rangeEndMs ?? Date.now()) - Number(rangeHours) * 3600000)} — {timeLabel(rangeEndMs ?? Date.now())} Iran · use Earlier / Later or the chart edge arrows to navigate retained history.</p>
         )}
         {dashboardType === "shad-rubika" && shadSlotAlignment && (
           <p className="dcn-source-note">SERIES SLOT ALIGNMENT · Sessions {shadSlotAlignment.sessions.toLocaleString("en-US")} slots · Traffic {shadSlotAlignment.traffic.toLocaleString("en-US")} slots · shared {shadSlotAlignment.common.toLocaleString("en-US")} · Sessions-only {shadSlotAlignment.sessionsOnly.toLocaleString("en-US")} · Traffic-only {shadSlotAlignment.trafficOnly.toLocaleString("en-US")}. Formula V3 matches observations by canonical 2-minute slot.</p>
         )}
         {dashboardType === "shad-rubika" && shadWindowCoverage && (
           <p className="dcn-source-note">
-            SIX-HOUR WINDOW · Sessions {shadWindowCoverage.sessions?.observedSlots ?? "—"}/{shadWindowCoverage.sessions?.expectedSlots ?? "—"} source slots · {shadWindowCoverage.sessions?.readyPoints ?? "—"}/{shadWindowCoverage.sessions?.requestedPoints ?? "—"} Formula READY · Traffic {shadWindowCoverage.traffic?.observedSlots ?? "—"}/{shadWindowCoverage.traffic?.expectedSlots ?? "—"} source slots · {shadWindowCoverage.traffic?.readyPoints ?? "—"}/{shadWindowCoverage.traffic?.requestedPoints ?? "—"} Formula READY. The raw observed line remains visible even when an individual model point is not READY.
+            {rangeWindowLabel} SOURCE WINDOW · Sessions {shadWindowCoverage.sessions?.observedSlots ?? "—"}/{shadWindowCoverage.sessions?.expectedSlots ?? "—"} source slots · {shadWindowCoverage.sessions?.readyPoints ?? "—"}/{shadWindowCoverage.sessions?.requestedPoints ?? "—"} Formula READY · Traffic {shadWindowCoverage.traffic?.observedSlots ?? "—"}/{shadWindowCoverage.traffic?.expectedSlots ?? "—"} source slots · {shadWindowCoverage.traffic?.readyPoints ?? "—"}/{shadWindowCoverage.traffic?.requestedPoints ?? "—"} Formula READY. The raw observed line remains visible even when an individual model point is not READY.
           </p>
         )}
         {error && <p role="alert" aria-live="polite" style={{ color: "var(--red)", fontSize: 12 }}>
@@ -1150,7 +1201,17 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       </div>
       {data && data.panels.length > 0 ? (
         <div className="dcn-panel-grid">
-          {filteredPanels.map((panel) => <PanelCard key={panel.panel_id} panel={panel} search={search} />)}
+          {filteredPanels.map((panel) => (
+            <PanelCard
+              key={panel.panel_id}
+              panel={panel}
+              search={search}
+              requestedWindowHours={dashboardType === "shad-rubika" ? Number(rangeHours) : undefined}
+              chartRangeKey={dashboardType === "shad-rubika" ? chartRangeKey : undefined}
+              onRequestWindowHours={dashboardType === "shad-rubika" ? requestShadWindowHours : undefined}
+              onNavigateWindow={dashboardType === "shad-rubika" ? navigateShadWindow : undefined}
+            />
+          ))}
           {filteredPanels.length === 0 && <div className="dcn-empty-chart">No panels or signals match this filter.</div>}
         </div>
       ) : loading ? (
@@ -1160,7 +1221,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       ) : (
         <div className="dcn-empty-chart">The source dashboard contains no panels to display.</div>
       )}
-      <QueryAnalytics panels={filteredPanels} search={search} historical={dashboardType === "shad-rubika" && rangeEndMs !== null} chartRangeKey={dashboardType === "shad-rubika" ? rangeHours + ":" + (rangeEndMs ?? "latest") : "live"} />
+      <QueryAnalytics panels={filteredPanels} search={search} historical={dashboardType === "shad-rubika" && rangeEndMs !== null} chartRangeKey={chartRangeKey} />
     </div>
   );
 }

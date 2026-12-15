@@ -83,7 +83,14 @@ type BuildMeta = {
   ready_coverage_ratio?: number | null;
   total_build_seconds?: number | null;
 };
-type Props = { series: SeriesInput; mode?: "live" | "frozen" };
+type Props = {
+  series: SeriesInput;
+  mode?: "live" | "frozen";
+  requestedWindowHours?: number;
+  chartRangeKey?: string;
+  onRequestWindowHours?: (hours: number) => void;
+  onNavigateWindow?: (direction: -1 | 1) => void;
+};
 type BandPoint = {
   time: UTCTimestamp;
   timestamp_ms: number;
@@ -146,6 +153,70 @@ function toChartTime(timestampMs: number): UTCTimestamp {
 }
 function finite(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
+}
+
+const IMPULSE_DISPLAY_ALPHA = 0.45;
+const IMPULSE_DISPLAY_PEAK_THRESHOLD = 5;
+const IMPULSE_DISPLAY_MAX_GAP_MS = 180_000;
+
+/**
+ * Display-only smoothing for the Sessions impulse line.
+ * Raw model scores and event flags remain untouched and are still used by
+ * tooltips, diagnostics and the main-chart event markers.
+ */
+type ImpulseDisplayPoint =
+  | { time: UTCTimestamp; value: number }
+  | { time: UTCTimestamp };
+
+function smoothImpulseForDisplay(
+  rows: Array<{ point: ModelPoint; time: UTCTimestamp }>,
+): ImpulseDisplayPoint[] {
+  const output: ImpulseDisplayPoint[] = [];
+  let previousSmoothed: number | null = null;
+  let previousTimestamp: number | null = null;
+
+  for (const row of rows) {
+    const raw = row.point.spike_score;
+    if (!finite(raw)) {
+      previousSmoothed = null;
+      previousTimestamp = null;
+      // Preserve a visual break rather than drawing a continuous line across
+      // missing model timestamps or source gaps.
+      output.push({ time: row.time });
+      continue;
+    }
+
+    const timestamp = row.point.timestamp_ms;
+    const preservePeak = row.point.spike_detected === true ||
+      Math.abs(raw) >= IMPULSE_DISPLAY_PEAK_THRESHOLD;
+    const continuous = previousTimestamp !== null &&
+      timestamp > previousTimestamp &&
+      timestamp - previousTimestamp <= IMPULSE_DISPLAY_MAX_GAP_MS;
+
+    let displayed = raw;
+    if (preservePeak) {
+      // Keep every detector-confirmed event / strong score exact. Reset the
+      // smoother so the peak cannot smear into following normal samples.
+      previousSmoothed = null;
+      previousTimestamp = timestamp;
+    } else if (previousSmoothed === null || !continuous) {
+      displayed = raw;
+      previousSmoothed = raw;
+      previousTimestamp = timestamp;
+    } else {
+      displayed = IMPULSE_DISPLAY_ALPHA * raw +
+        (1 - IMPULSE_DISPLAY_ALPHA) * previousSmoothed;
+      previousSmoothed = displayed;
+      previousTimestamp = timestamp;
+    }
+
+    output.push({
+      time: row.time,
+      value: Math.max(-8, Math.min(8, displayed)),
+    });
+  }
+
+  return output;
 }
 function formatDurationHours(value: number): string {
   const minutes = Math.round(value * 60);
@@ -437,7 +508,14 @@ function buildSegmentStats(points: ModelPoint[], actualByTime: Map<number, numbe
   }).filter((segment) => segment.count > 0);
 }
 
-export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
+export function FormulaV3AnalysisChart({
+  series,
+  mode = "live",
+  requestedWindowHours,
+  chartRangeKey,
+  onRequestWindowHours,
+  onNavigateWindow,
+}: Props) {
   const frozenMode = mode === "frozen";
   // Keep the chart's input arrays stable during crosshair/selection state updates.
   // Without memoization, every pointer move recreated chartInput and resetData() ran
@@ -473,6 +551,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       ? (series.formula_v3_meta?.diagnostics as Record<string, unknown> | undefined) || {}
       : (series.formula_v3_live_meta?.diagnostics as Record<string, unknown> | undefined) || {};
   const isSessionsSeries = series.series_id === "SHAD_RUBIKA_SESSIONS";
+  const isShadRubikaSeries = isSessionsSeries || series.series_id === "SHAD_RUBIKA_TRAFFIC";
   const levelParameters = diagnostics.effective_level_parameters as Record<string, unknown> | undefined;
   const levelProfileText = levelParameters &&
     finite(levelParameters.window_hours) &&
@@ -540,11 +619,9 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       time,
       value: Math.max(-8, Math.min(8, point.z as number)),
     })),
-    spikeScore: isSessionsSeries ? chartRows.filter((row) => finite(row.point.spike_score))
-      .map(({ point, time }) => ({
-        time,
-        value: Math.max(-8, Math.min(8, point.spike_score as number)),
-      })) : [],
+    spikeScore: isSessionsSeries
+      ? smoothImpulseForDisplay(chartRows)
+      : [],
     spikeUp: isSessionsSeries ? chartRows.filter((row) =>
       row.point.spike_detected === true && row.point.spike_direction === "UP" && finite(row.actual)
     ).map(({ actual, time }) => ({ time, value: actual as number })) : [],
@@ -605,6 +682,20 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const [hasPreviousRange, setHasPreviousRange] = useState(false);
   const dragStartRef = useRef<{ time: UTCTimestamp; x: number } | null>(null);
   const previousRangeRef = useRef<{ from: Time; to: Time } | null>(null);
+
+  useEffect(() => {
+    if (typeof requestedWindowHours === "number" && Number.isFinite(requestedWindowHours) && requestedWindowHours > 0) {
+      setRangePreset(String(requestedWindowHours * 60 * 60 * 1000));
+    }
+    // A changed source-window key means new timestamps are about to arrive.
+    // Fit the complete newly fetched interval instead of restoring the old
+    // six-hour viewport over a twelve-hour (or historical) data request.
+    if (chartRangeKey) {
+      fitModeRef.current = true;
+      previousRangeRef.current = null;
+      setHasPreviousRange(false);
+    }
+  }, [requestedWindowHours, chartRangeKey]);
 
   useEffect(() => {
     dataByTimeRef.current = new Map(chartRows.map(({ point }) => [Number(toChartTime(point.timestamp_ms)), point]));
@@ -1226,7 +1317,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   // charts stay synchronized through their visible-logical-range subscriptions.
   const zoomTime = (direction: 1 | -1) => {
     const main = mainChartRef.current;
-    const dataLength = chartInput.expected.length;
+    const dataLength = chartRows.length;
     if (!main || dataLength < 2) return;
     const timeScale = main.timeScale();
     const range = timeScale.getVisibleLogicalRange();
@@ -1248,13 +1339,20 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
 
   const panTime = (direction: -1 | 1) => {
     const main = mainChartRef.current;
-    const dataLength = chartInput.expected.length;
+    const dataLength = chartRows.length;
     if (!main || dataLength < 2) return;
     const timeScale = main.timeScale();
     const range = timeScale.getVisibleLogicalRange();
     if (!range) return;
     const maxIndex = dataLength - 1;
     const span = Math.min(maxIndex, Math.max(1, range.to - range.from));
+    const atEarlierEdge = direction < 0 && range.from <= 0.5;
+    const atLaterEdge = direction > 0 && range.to >= maxIndex - 0.5;
+    if ((atEarlierEdge || atLaterEdge) && onNavigateWindow && isShadRubikaSeries) {
+      fitModeRef.current = true;
+      onNavigateWindow(direction);
+      return;
+    }
     const shift = Math.max(1, span * 0.25) * direction;
     const nextFrom = Math.max(0, Math.min(maxIndex - span, range.from + shift));
     const nextTo = nextFrom + span;
@@ -1311,6 +1409,27 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     main.timeScale().setVisibleRange({ from, to: last });
   };
 
+  const requestOrApplyDuration = (durationMs: number | null) => {
+    if (
+      durationMs !== null &&
+      isShadRubikaSeries &&
+      onRequestWindowHours
+    ) {
+      const requestedHours = durationMs / (60 * 60 * 1000);
+      if (requestedWindowHours === requestedHours) {
+        // The source window is already loaded: this click should refit the
+        // existing points, not issue a redundant request.
+        applyDuration(durationMs);
+        return;
+      }
+      setRangePreset(String(durationMs));
+      fitModeRef.current = true;
+      onRequestWindowHours(requestedHours);
+      return;
+    }
+    applyDuration(durationMs);
+  };
+
   const modelRows = points.length;
   const historyDays = typeof diagnostics.history_context_days === "number" ? Number(diagnostics.history_context_days) : 84;
   const historyRows = typeof diagnostics.historical_context_rows === "number"
@@ -1342,13 +1461,15 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       <div className="formula-v3-analysis-controls" role="toolbar" aria-label="Formula V3 chart controls">
         <div className="formula-v3-control-group" role="group" aria-label="Time range">
           <span className="formula-v3-control-label">RANGE</span>
-          <button type="button" className={rangePreset === "900000" ? "is-active" : ""} aria-pressed={rangePreset === "900000"} title="Show the last 15 minutes" onClick={() => applyDuration(15 * 60_000)}>15m</button>
-          <button type="button" className={rangePreset === "3600000" ? "is-active" : ""} aria-pressed={rangePreset === "3600000"} title="Show the last hour" onClick={() => applyDuration(60 * 60_000)}>1h</button>
-          <button type="button" className={rangePreset === "21600000" ? "is-active" : ""} aria-pressed={rangePreset === "21600000"} title="Show the last 6 hours" onClick={() => applyDuration(6 * 60 * 60_000)}>6h</button>
-          <button type="button" className={rangePreset === "43200000" ? "is-active" : ""} aria-pressed={rangePreset === "43200000"} title="Show the last 12 hours" onClick={() => applyDuration(12 * 60 * 60_000)}>12h</button>
-          <button type="button" className={rangePreset === "86400000" ? "is-active" : ""} aria-pressed={rangePreset === "86400000"} title="Show the last 24 hours" onClick={() => applyDuration(24 * 60 * 60_000)}>24h</button>
-          <button type="button" className={rangePreset === "604800000" ? "is-active" : ""} aria-pressed={rangePreset === "604800000"} title="Show the last 7 days" onClick={() => applyDuration(7 * 24 * 60 * 60_000)}>7d</button>
-          <button type="button" className={rangePreset === "fit" ? "is-active" : ""} aria-pressed={rangePreset === "fit"} title="Fit all available data in the chart" onClick={() => applyDuration(null)}>Fit all</button>
+          <button type="button" className={rangePreset === "900000" ? "is-active" : ""} aria-pressed={rangePreset === "900000"} title="Show the last 15 minutes" onClick={() => requestOrApplyDuration(15 * 60_000)}>15m</button>
+          <button type="button" className={rangePreset === "3600000" ? "is-active" : ""} aria-pressed={rangePreset === "3600000"} title="Show the last hour" onClick={() => requestOrApplyDuration(60 * 60_000)}>1h</button>
+          <button type="button" className={rangePreset === "21600000" ? "is-active" : ""} aria-pressed={rangePreset === "21600000"} title="Show the last 6 hours" onClick={() => requestOrApplyDuration(6 * 60 * 60_000)}>6h</button>
+          <button type="button" className={rangePreset === "43200000" ? "is-active" : ""} aria-pressed={rangePreset === "43200000"} title="Show the last 12 hours" onClick={() => requestOrApplyDuration(12 * 60 * 60_000)}>12h</button>
+          <button type="button" className={rangePreset === "86400000" ? "is-active" : ""} aria-pressed={rangePreset === "86400000"} title="Show the last 24 hours" onClick={() => requestOrApplyDuration(24 * 60 * 60_000)}>24h</button>
+          <button type="button" className={rangePreset === "172800000" ? "is-active" : ""} aria-pressed={rangePreset === "172800000"} title="Show the last 2 days" onClick={() => requestOrApplyDuration(2 * 24 * 60 * 60_000)}>2d</button>
+          <button type="button" className={rangePreset === "259200000" ? "is-active" : ""} aria-pressed={rangePreset === "259200000"} title="Show the last 3 days" onClick={() => requestOrApplyDuration(3 * 24 * 60 * 60_000)}>3d</button>
+          <button type="button" className={rangePreset === "604800000" ? "is-active" : ""} aria-pressed={rangePreset === "604800000"} title="Show the last 7 days" onClick={() => requestOrApplyDuration(7 * 24 * 60 * 60_000)}>7d</button>
+          <button type="button" className={rangePreset === "fit" ? "is-active" : ""} aria-pressed={rangePreset === "fit"} title="Fit the complete selected source window in the chart" onClick={() => applyDuration(null)}>Fit window</button>
         </div>
 
         <div className="formula-v3-control-group" role="group" aria-label="Chart navigation">
@@ -1415,13 +1536,13 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
           <div className="formula-v3-z-heading">
             <strong>{isSessionsSeries ? "BASELINE Z-SCORE + SESSION IMPULSE" : "WALK-FORWARD Z-SCORE"}</strong>
             <span>{isSessionsSeries
-              ? "Purple · historical Baseline Z (m50/m80 apply here)  |  Amber · short-term impulse score (independent local scale)"
+              ? "Purple · historical Baseline Z  |  Amber · smoothed impulse display; raw score and event status remain in details"
               : "Dynamic ±m50 / ±effective m80 limits match the bands above; ±3σ remains a separate guardrail"}</span>
           </div>
           <div className="formula-v3-z-legend" aria-label="Z-score reference limits">
             <span><i className="z-m50" /> ±m50 · calibrated 50%</span>
             <span><i className="z-m80" /> ±effective m80 · outer band</span>
-            <span><i className="z-guardrail" /> {isSessionsSeries ? "±3 · baseline Z guardrail" : "±3σ · guardrail only"}</span>
+            <span><i className="z-guardrail" /> {isSessionsSeries ? "±3 · Baseline Z guardrail / impulse threshold" : "±3σ · guardrail only"}</span>
             <span><i className="z-center" /> 0 · expected level</span>
             {isSessionsSeries && <span><i className="z-spike" /> Short-term impulse · ±3 local threshold</span>}
           </div>
