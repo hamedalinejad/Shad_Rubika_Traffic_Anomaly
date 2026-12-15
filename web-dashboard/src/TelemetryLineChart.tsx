@@ -41,15 +41,21 @@ type TelemetryProps = {
   label: string;
   onNavigateWindow?: (direction: -1 | 1) => void;
   canNavigateLater?: boolean;
+  windowFromMs?: number | null;
+  windowToMs?: number | null;
 };
-export function TelemetryLineChart({series,bands,thresholds,label,onNavigateWindow,canNavigateLater=false}:TelemetryProps) {
+export function TelemetryLineChart({series,bands,thresholds,label,onNavigateWindow,canNavigateLater=false,windowFromMs,windowToMs}:TelemetryProps) {
   const host=useRef<HTMLDivElement>(null), chartRef=useRef<IChartApi|null>(null);
   const visibleRangeRef=useRef<{from:Time;to:Time}|null>(null);
   const [hover,setHover]=useState<{time:number;rows:Array<{label:string;value?:number;color:string;unit?:string}>}|null>(null);
   const [logScale,setLogScale]=useState(false);
   const logScaleRef=useRef(false);
   const baselineVisible = bands.outer || bands.inner || bands.median || thresholds.abovePercent !== null || thresholds.belowPercent !== null;
-  const allTimes=useMemo(()=>series.flatMap(s=>[...s.points,...(baselineVisible?s.baseline:[])].map(p=>p.timestamp_ms)).filter(Number.isFinite).sort((a,b)=>a-b),[series,baselineVisible]);
+  const allTimes=useMemo(()=>[
+    ...series.flatMap(s=>[...s.points,...(baselineVisible?s.baseline:[])].map(p=>p.timestamp_ms)),
+    ...(typeof windowFromMs === "number" && Number.isFinite(windowFromMs) ? [windowFromMs] : []),
+    ...(typeof windowToMs === "number" && Number.isFinite(windowToMs) ? [windowToMs] : []),
+  ].filter(Number.isFinite).sort((a,b)=>a-b),[series,baselineVisible,windowFromMs,windowToMs]);
   const span=allTimes.length>1?allTimes[allTimes.length-1]-allTimes[0]:0;
   const plottedValues = series.flatMap(item => [
     ...item.points.map(point => point.value),
@@ -74,6 +80,15 @@ export function TelemetryLineChart({series,bands,thresholds,label,onNavigateWind
       const typical=deltas.length?deltas[Math.floor((deltas.length-1)/2)]:120000;
       const out:Array<any>=[];
       ordered.forEach((p,i)=>{if(i&&p.timestamp_ms-ordered[i-1].timestamp_ms>Math.max(120000,typical*1.5)){const missing=Math.floor((ordered[i-1].timestamp_ms+p.timestamp_ms)/2000);out.push({time:missing as Time});}out.push({time:Math.floor(p.timestamp_ms/1000) as Time,value:p.value});});
+      // Explicit whitespace anchors preserve the full requested source window.
+      // Without them fitContent() compresses a 24h request to the last 5–6h if
+      // the earlier portion contains no eligible samples. No values are filled.
+      const firstSecond=Math.floor(ordered[0].timestamp_ms/1000);
+      const lastSecond=Math.floor(ordered[ordered.length-1].timestamp_ms/1000);
+      const fromSecond=typeof windowFromMs === "number" && Number.isFinite(windowFromMs)?Math.floor(windowFromMs/1000):firstSecond;
+      const toSecond=typeof windowToMs === "number" && Number.isFinite(windowToMs)?Math.floor(windowToMs/1000):lastSecond;
+      if(fromSecond<firstSecond)out.unshift({time:fromSecond as Time});
+      if(toSecond>lastSecond)out.push({time:toSecond as Time});
       return out;
     };
     const add=(title:string,color:string,rows:Array<{timestamp_ms:number;value:number}>,width:1|2,style=LineStyle.Solid,showLastValue=false,unit?:string)=>{
@@ -109,7 +124,7 @@ export function TelemetryLineChart({series,bands,thresholds,label,onNavigateWind
     chart.subscribeCrosshairMove(cross);
     const ro=new ResizeObserver(()=>{if(host.current)chart.resize(host.current.clientWidth,310);});ro.observe(host.current);
     return()=>{const range=chart.timeScale().getVisibleRange();if(range)visibleRangeRef.current=range;ro.disconnect();chart.unsubscribeCrosshairMove(cross);chart.remove();chartRef.current=null;};
-  },[series,bands,thresholds,allTimes]);
+  },[series,bands,thresholds,allTimes,windowFromMs,windowToMs]);
   const toggleLogScale = () => {
     if (!canUseLogScale) return;
     const next = !logScaleRef.current;

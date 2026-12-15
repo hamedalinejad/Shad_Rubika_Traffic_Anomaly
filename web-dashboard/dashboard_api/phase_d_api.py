@@ -1613,7 +1613,7 @@ def api_source_dashboard(
     to_ms: int | None = None,
     *,
     follow_latest: bool = False,
-    window_hours: float = 6.0,
+    window_hours: float = 24.0,
 ) -> dict[str, Any]:
     """Reconstruct source dashboards; Shad/Rubika V4 series use the authoritative Hot/Cold stores."""
     definitions = {
@@ -1655,7 +1655,7 @@ def api_source_dashboard(
     if is_shad_rubika:
         # The dashboard follows the newest eligible Collector V4 source
         # timestamp, not the wall-clock time or the time this process started.
-        # This keeps the last six hours visible after downtime/restarts.
+        # This keeps the requested 24-hour default visible after downtime/restarts.
         try:
             from collector_v4.baseline_source import (
                 load_v4_registry,
@@ -1693,7 +1693,7 @@ def api_source_dashboard(
                 to_ms = latest_data_timestamp_ms if latest_data_timestamp_ms is not None else now_ms
                 from_ms = to_ms - duration_ms
             else:
-                from_ms = int(from_ms) if from_ms is not None else now_ms - 6 * 60 * 60 * 1000
+                from_ms = int(from_ms) if from_ms is not None else now_ms - 24 * 60 * 60 * 1000
                 to_ms = int(to_ms) if to_ms is not None else now_ms
         except (TypeError, ValueError, OverflowError):
             return {"status": "error", "error": "from_ms, to_ms and window_hours must be valid time values", "panels": []}

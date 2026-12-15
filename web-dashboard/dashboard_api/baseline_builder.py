@@ -1324,14 +1324,14 @@ def _read_shadow_artifact_tail(artifact: Path, *, expected_is_log1p: bool) -> di
 
 
 def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Return causal live Formula v3 curves, with historical artifact fallback.
+    """Return only the current causal Formula V3 recomputation for requested slots.
 
-    The newest matching completed Studio artifact is preferred for its own Series
-    when timestamps overlap. The causal live Collector V4 model is a fallback only
-    when no saved artifact overlaps. Every response identifies the exact source.
-
-    This endpoint never reads or changes Core's active Baseline pointers and never
-    writes to Collector or Core state.
+    Completed Baseline Studio artifacts remain immutable records in Studio, but
+    are deliberately not merged into this operational dashboard response. The
+    dashboard must recalculate historical timestamps from the current Formula
+    V3 configuration and authoritative Collector V4 Hot/Cold observations.
+    This endpoint never reads or changes Core's active Baseline pointers and
+    never writes to Collector or Core state.
     """
     requested = payload.get("series_timestamps")
     if not isinstance(requested, dict) or not requested:
@@ -1348,7 +1348,9 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(raw_timestamps, list) or not raw_timestamps:
             continue
         if len(raw_timestamps) > 10000:
-            raise BaselineStudioError(f"Too many timestamps requested for {series_id}; the maximum is 10,000 per Series.")
+            raise BaselineStudioError(
+                f"Too many timestamps requested for {series_id}; the maximum is 10,000 per Series."
+            )
         total_requested_timestamps += len(raw_timestamps)
         if total_requested_timestamps > 50000:
             raise BaselineStudioError("At most 50,000 timestamps may be requested per Shadow refresh.")
@@ -1366,13 +1368,16 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             seen.add(value)
             values.append(value)
         if values:
-            normalized[series_id] = values
-    if not normalized:
-        return {"ok": True, "mode": "shadow_only", "items": {}}
+            normalized[series_id] = sorted(values)
 
-    # Prefer a causal calculation over the immutable historical artifact. The
-    # live evaluator reads only Collector V4 Hot/Cold SQLite observations up to each requested
-    # timestamp and keeps its derived tail in a separate, restart-safe cache.
+    if not normalized:
+        return {
+            "ok": True,
+            "mode": "live_formula_v3",
+            "source_policy": "collector_v4_sqlite_recomputed_current_config",
+            "items": {},
+        }
+
     try:
         live_items = build_live_formula_v3_shadow(normalized, PROJECT_ROOT)
     except Exception as exc:
@@ -1380,350 +1385,48 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             series_id: {
                 "status": "live_engine_error",
                 "reason": f"{type(exc).__name__}: {exc}",
+                "source": "collector_v4_sqlite_recomputed",
                 "points": [],
             }
             for series_id in normalized
         }
 
-    # A model row is not automatically usable just because it exists:
-    # INSUFFICIENT_REFERENCE / INSUFFICIENT_LEVEL / CALIBRATION_WARMUP rows
-    # must not suppress a READY historical preview artifact for the same
-    # requested timestamps.
-    live_ready = {
-        series_id for series_id, item in live_items.items()
-        if isinstance(item, dict) and any(
-            isinstance(point, dict) and str(point.get("status") or "").upper() == "READY"
-            for point in (item.get("points") or [])
-        )
-    }
-    # Prefer the latest completed Studio artifact when it overlaps the live
-    # window. Otherwise the dashboard can silently show a separately
-    # recomputed live model instead of the exact candidate the user built.
-    registry_config = _read_json(COLLECTOR_CONFIG_PATH)
-    registered_folders = {
-        str(row.get("series_id") or "").strip(): str(
-            row.get("baseline_folder") or ""
-        ).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
-        for row in (registry_config.get("series") or [])
-        if isinstance(row, dict) and row.get("series_id") and row.get("baseline_folder")
-    }
-    unresolved = set(normalized)
-    selected: dict[str, tuple[Path, dict[str, Any], str, str, dict[int, dict[str, Any]]]] = {}
-    stale_selected: dict[str, tuple[Path, dict[str, Any], str, str, dict[int, dict[str, Any]]]] = {}
-    artifact_candidates: set[str] = set()
-    artifact_errors: dict[str, str] = {}
-    for run_dir in _iter_runs(_reports_root()):
-        if not unresolved:
-            break
-        try:
-            manifest = _read_json(run_dir / "manifest.json")
-        except BaselineStudioError:
-            continue
-        if str(manifest.get("status") or "").upper() not in {"COMPLETED", "COMPLETED_WITH_ERRORS", "STOPPED"}:
-            continue
-        for panel in manifest.get("panels") or []:
-            if not isinstance(panel, dict) or str(panel.get("status") or "").upper() != "COMPLETED":
-                continue
-            series_id = str(panel.get("series_id") or "").strip()
-            if series_id not in unresolved:
-                continue
-            folder = str(panel.get("panel_folder") or "").strip()
-            if not _FOLDER_RE.fullmatch(folder):
-                continue
-            # Enforce exact Series -> Registry folder ownership before reading
-            # an artifact. This blocks stale or cross-panel CSV selection.
-            expected_folder = registered_folders.get(series_id)
-            if not expected_folder or folder.casefold() != expected_folder.casefold():
-                continue
-            try:
-                artifact = _resolve_formula_artifact(panel)
-            except BaselineStudioError as exc:
-                artifact_errors.setdefault(series_id, str(exc))
-                unresolved.remove(series_id)
-                continue
-            artifact_candidates.add(series_id)
-            model_meta = panel.get("formula_v3") or panel.get("experimental_v3_preview") or {}
-            try:
-                expected_is_log1p = int(model_meta.get("artifact_schema_version") or 1) < 2
-            except (TypeError, ValueError):
-                expected_is_log1p = True
-            try:
-                rows_by_timestamp = _read_shadow_artifact_tail(artifact, expected_is_log1p=expected_is_log1p)
-            except BaselineStudioError as exc:
-                artifact_errors.setdefault(series_id, str(exc))
-                unresolved.remove(series_id)
-                continue
-            except (OSError, csv.Error, UnicodeError) as exc:
-                artifact_errors.setdefault(series_id, f"Cannot read Formula v3 artifact: {exc}")
-                unresolved.remove(series_id)
-                continue
-            artifact_match = (
-                artifact, panel, run_dir.parent.name, run_dir.name, rows_by_timestamp
-            )
-            # Saved Formula V3 artifacts are indexed by canonical two-minute
-            # Baseline slots, while Grafana/Collector timestamps retain their
-            # exact source milliseconds. Match on the same nearest :01/:03
-            # slot used by both offline and live Formula V3; exact source-time
-            # equality incorrectly hides valid completed builds for delayed
-            # samples (for example 05:17:10 -> 05:17:00).
-            requested_slots = {
-                _formula_v3_slot(timestamp)
-                for timestamp in normalized[series_id]
-            }
-            if any(slot in rows_by_timestamp for slot in requested_slots):
-                selected[series_id] = artifact_match
-            else:
-                # Keep the newest saved candidate visible as a historical chart;
-                # never silently substitute an older build for the current one.
-                stale_selected[series_id] = artifact_match
-            unresolved.remove(series_id)
-
     items: dict[str, Any] = {}
+    has_ready = False
     for series_id, timestamps in normalized.items():
-        match = selected.get(series_id)
-        if match is None:
-            stale_match = stale_selected.get(series_id)
-            if stale_match is not None:
-                stale_artifact, stale_panel, stale_date, stale_run_id, stale_rows = stale_match
-                historical_points = sorted(stale_rows.values(), key=lambda point: int(point.get("timestamp_ms") or 0))
-                historical_ready = sum(1 for point in historical_points if str(point.get("status") or "").upper() == "READY")
-                live_item = live_items.get(series_id)
-                historical_metrics = {
-                    "ready_slots": int(stale_panel.get("baseline_ready_slots") or historical_ready),
-                    "observed_slots": int(stale_panel.get("baseline_observed_slots") or stale_panel.get("baseline_rows") or len(historical_points)),
-                    "ready_coverage_ratio": stale_panel.get("baseline_ready_coverage_ratio"),
-                    "total_build_seconds": stale_panel.get("baseline_total_seconds"),
-                    "window_start": stale_panel.get("baseline_window_start"),
-                    "window_end": stale_panel.get("baseline_window_end"),
-                }
-                if isinstance(live_item, dict) and live_item.get("points"):
-                    items[series_id] = {
-                        **live_item,
-                        "historical_artifact_points": historical_points,
-                        "historical_artifact_source": "historical_artifact",
-                        "historical_artifact_id": f"{stale_date}/{stale_run_id}",
-                        "historical_artifact": str(stale_artifact.relative_to(PROJECT_ROOT)),
-                        "live_formula_v3": live_item.get("formula_v3") or {},
-                        "formula_v3": stale_panel.get("formula_v3") or stale_panel.get("experimental_v3_preview") or {},
-                        "historical_build_metrics": historical_metrics,
-                    }
-                else:
-                    items[series_id] = {
-                        **(live_item if isinstance(live_item, dict) else {}),
-                        "status": "shadow_no_overlap",
-                        "reason": "The newest saved Formula v3 build is available as a historical artifact, but its timestamps do not overlap current live telemetry.",
-                        "source": "historical_artifact",
-                        "baseline_id": f"{stale_date}/{stale_run_id}",
-                        "artifact": str(stale_artifact.relative_to(PROJECT_ROOT)),
-                        "formula_v3": stale_panel.get("formula_v3") or stale_panel.get("experimental_v3_preview") or {},
-                        "historical_artifact_points": historical_points,
-                        "historical_artifact_source": "historical_artifact",
-                        "historical_artifact_id": f"{stale_date}/{stale_run_id}",
-                        "historical_build_metrics": historical_metrics,
-                        "frozen_reference_points": (live_item or {}).get("frozen_reference_points") or [],
-                        "frozen_reference_meta": (live_item or {}).get("frozen_reference_meta") or {
-                            "mode": "frozen_historical_v3_test_only",
-                            "status": "unavailable",
-                            "reason": "No frozen V3 diagnostics were returned by the live evaluator.",
-                            "not_operational_ready": True,
-                        },
-                        "points": (live_item or {}).get("points") or [],
-                    }
-                continue
-            # No saved artifact exists: fall back to the causal live model and
-            # preserve its warm-up/error diagnostics.
-            live_item = live_items.get(series_id)
-            if isinstance(live_item, dict) and live_item.get("points"):
-                items[series_id] = live_item
-                continue
-            live_status = str((live_item or {}).get("status") or "").strip()
-            live_reason = str((live_item or {}).get("reason") or "").strip()
-            if series_id in artifact_errors:
-                status = "shadow_error"
-                reason = artifact_errors[series_id]
-            elif live_status in {"live_shadow_error", "live_engine_error"}:
-                # Do not replace an actionable Collector V4 / SQLite / model
-                # error with the generic "no artifact" message. In particular,
-                # this keeps a Sessions source-read failure visible in the UI.
-                status = "shadow_error"
-                reason = live_reason or live_status
-            elif live_reason and live_status:
-                # Preserve explicit live warm-up and no-usable-history
-                # diagnostics instead of relabeling them as an artifact miss.
-                status = live_status
-                reason = live_reason
-            elif series_id in artifact_candidates:
-                status = "shadow_no_overlap"
-                reason = "Completed Formula v3 artifacts exist, but none overlap the recent live timestamps."
-            else:
-                status = "shadow_unavailable"
-                reason = "No completed Formula v3 preview artifact exists for this Series."
-            items[series_id] = {
-                **(live_item if isinstance(live_item, dict) else {}),
-                "status": status,
-                "reason": reason,
-                "frozen_reference_points": (live_item or {}).get("frozen_reference_points") or [],
-                "frozen_reference_meta": (live_item or {}).get("frozen_reference_meta") or {
-                    "mode": "frozen_historical_v3_test_only",
-                    "status": "unavailable",
-                    "reason": reason,
-                    "not_operational_ready": True,
-                },
-                "points": (live_item or {}).get("points") or [],
+        live_item = live_items.get(series_id)
+        if not isinstance(live_item, dict):
+            live_item = {
+                "status": "shadow_unavailable",
+                "reason": "The live Formula V3 evaluator did not return this registered Series.",
+                "source": "collector_v4_sqlite_recomputed",
+                "points": [],
             }
-            continue
-        artifact, panel, run_date, run_id, rows_by_timestamp = match
-        live_item = live_items.get(series_id) if isinstance(live_items.get(series_id), dict) else {}
-        live_points_by_timestamp = {
-            int(point["timestamp_ms"]): point
-            for point in (live_item.get("points") or [])
-            if isinstance(point, dict)
-            and point.get("timestamp_ms") is not None
-        }
+        item = dict(live_item)
+        points = item.get("points") if isinstance(item.get("points"), list) else []
+        # Never backfill missing current points from an older immutable CSV.
+        # A missing/invalid point remains missing or warm-up and is visible as
+        # such in the diagnostics rather than silently displaying stale math.
+        has_ready = has_ready or any(
+            isinstance(point, dict)
+            and str(point.get("status") or "").upper() == "READY"
+            for point in points
+        )
+        item.pop("historical_artifact_points", None)
+        item.pop("historical_artifact_source", None)
+        item.pop("historical_artifact_id", None)
+        item.pop("historical_build_metrics", None)
+        item["dashboard_model_source"] = "collector_v4_sqlite_recomputed_current_config"
+        item["requested_timestamp_count"] = len(timestamps)
+        items[series_id] = item
 
-        # A dashboard refresh may straddle the saved artifact's final timestamp.
-        # Keep the immutable artifact result wherever it has a READY prediction,
-        # but continue the same Formula v3 model from historical raw values in Collector V4
-        # for timestamps outside that file (or where the saved point is not READY).
-        # Returning only the intersecting CSV rows silently dropped the newest
-        # live samples whenever even one older timestamp overlapped the artifact.
-        points: list[dict[str, Any]] = []
-        artifact_matched_rows = 0
-        live_continuation_rows = 0
-        for timestamp in timestamps:
-            artifact_point = rows_by_timestamp.get(_formula_v3_slot(timestamp))
-            live_point = live_points_by_timestamp.get(timestamp)
-            artifact_ready = (
-                isinstance(artifact_point, dict)
-                and str(artifact_point.get("status") or "").upper() == "READY"
-                and isinstance(artifact_point.get("expected"), (int, float))
-                and math.isfinite(float(artifact_point["expected"]))
-            )
-            if artifact_ready:
-                selected_point = artifact_point
-                artifact_matched_rows += 1
-            elif live_point is not None:
-                selected_point = live_point
-                live_continuation_rows += 1
-            elif artifact_point is not None:
-                selected_point = artifact_point
-                artifact_matched_rows += 1
-            else:
-                continue
-            point_copy = dict(selected_point)
-            point_copy["timestamp_ms"] = timestamp
-            points.append(point_copy)
+    return {
+        "ok": True,
+        "mode": "live_formula_v3" if has_ready else "shadow_only",
+        "source_policy": "collector_v4_sqlite_recomputed_current_config",
+        "items": items,
+    }
 
-        ready_point_count = sum(
-            1 for point in points
-            if isinstance(point, dict) and str(point.get("status") or "").upper() == "READY"
-        )
-        has_ready_point = ready_point_count > 0
-        requested_point_count = len(timestamps)
-        matched_point_count = len(points)
-        ready_coverage_ratio = (
-            ready_point_count / requested_point_count if requested_point_count else 0.0
-        )
-        matched_coverage_ratio = (
-            matched_point_count / requested_point_count if requested_point_count else 0.0
-        )
-        fully_ready = (
-            requested_point_count > 0
-            and ready_point_count >= requested_point_count
-            and matched_point_count >= requested_point_count
-        )
-        window_status = (
-            "shadow_ready" if fully_ready
-            else "shadow_partial_ready" if has_ready_point
-            else "shadow_warmup" if points
-            else "shadow_no_overlap"
-        )
-        needs_historical_context = (
-            not has_ready_point and int(panel.get("baseline_ready_slots") or 0) > 0
-        )
-        historical_points_for_display = (
-            sorted(rows_by_timestamp.values(), key=lambda point: int(point.get("timestamp_ms") or 0))
-            if needs_historical_context else []
-        )
-        items[series_id] = {
-            "status": window_status,
-            "reason": (
-                None if fully_ready
-                else (
-                    f"The selected Formula v3 window is partially READY: {ready_point_count:,}/{requested_point_count:,} requested timestamps are READY ({matched_point_count:,} matched)."
-                    if has_ready_point else
-                    "The saved Formula v3 build contains "
-                    + f"{int(panel.get('baseline_ready_slots') or 0):,} READY rows overall, "
-                    + f"but none of the {len(points):,} timestamps matched in the current live window are READY. "
-                    + "This is a live-window overlap/warm-up condition, not a failed build."
-                )
-                if points and int(panel.get("baseline_ready_slots") or 0) > 0
-                else "The matching Formula v3 artifact has no READY samples in the requested live window."
-                if points else "No requested live timestamps overlap this Formula v3 artifact."
-            ),
-            "source": (
-                "saved_artifact_live_continuation" if live_continuation_rows and artifact_matched_rows
-                else (live_item.get("source") or "collector_v4_sqlite_recomputed") if live_continuation_rows
-                else "historical_artifact"
-            ),
-            "baseline_id": f"{run_date}/{run_id}",
-            "run_date": run_date,
-            "run_id": run_id,
-            "panel_folder": str(panel.get("panel_folder") or ""),
-            "panel_title": panel.get("panel_title"),
-            "artifact": str(artifact.relative_to(PROJECT_ROOT)),
-            "available_rows": int(panel.get("baseline_rows") or 0),
-            "matched_rows": len(points),
-            "artifact_matched_rows": artifact_matched_rows,
-            "live_continuation_rows": live_continuation_rows,
-            "historical_context_rows": int(live_item.get("historical_context_rows") or 0),
-            "collector_v4_rows": int(live_item.get("collector_v4_rows") or 0),
-            "formula_v3": panel.get("formula_v3") or panel.get("experimental_v3_preview") or {},
-            "live_formula_v3": live_item.get("formula_v3") or {},
-            "historical_artifact_points": historical_points_for_display,
-            "historical_artifact_source": "historical_artifact" if needs_historical_context else None,
-            "historical_artifact_id": f"{run_date}/{run_id}" if needs_historical_context else None,
-            "historical_build_metrics": {
-                "ready_slots": int(panel.get("baseline_ready_slots") or 0),
-                "observed_slots": int(panel.get("baseline_observed_slots") or panel.get("baseline_rows") or 0),
-                "ready_coverage_ratio": panel.get("baseline_ready_coverage_ratio"),
-                "window_start": panel.get("baseline_window_start"),
-                "window_end": panel.get("baseline_window_end"),
-            } if needs_historical_context else None,
-            "frozen_reference_points": live_item.get("frozen_reference_points") or [],
-            "frozen_reference_meta": live_item.get("frozen_reference_meta") or {
-                "mode": "frozen_historical_v3_test_only",
-                "status": "unavailable",
-                "reason": "The live shadow evaluator did not return a frozen historical reference.",
-                "not_operational_ready": True,
-            },
-            "build_metrics": {
-                "ready_slots": int(panel.get("baseline_ready_slots") or 0),
-                "observed_slots": int(panel.get("baseline_observed_slots") or 0),
-                "ready_coverage_ratio": panel.get("baseline_ready_coverage_ratio"),
-                "window_requested_points": requested_point_count,
-                "window_matched_points": matched_point_count,
-                "window_ready_points": ready_point_count,
-                "window_matched_coverage_ratio": round(matched_coverage_ratio, 6),
-                "window_ready_coverage_ratio": round(ready_coverage_ratio, 6),
-                "artifact_ready_outside_live_window": bool(
-                    int(panel.get("baseline_ready_slots") or 0) > 0 and not has_ready_point
-                ),
-                "compute_seconds": panel.get("baseline_compute_seconds"),
-                "total_build_seconds": panel.get("baseline_total_seconds"),
-                "window_start": panel.get("baseline_window_start"),
-                "window_end": panel.get("baseline_window_end"),
-            },
-            "points": points,
-        }
-    selected_sources = {str(item.get("source") or "") for item in items.values() if isinstance(item, dict)}
-    mode = (
-        "saved_formula_v3_candidate"
-        if {"historical_artifact", "saved_artifact_live_continuation"} & selected_sources
-        else "live_formula_v3" if live_ready
-        else "shadow_only"
-    )
-    return {"ok": True, "mode": mode, "items": items}
 
 def handle_baseline_builder_get(handler, path: str, parsed, services: dict | None = None) -> bool:
     if path == "/api/baselines/builder/info":

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import re
 import unittest
 
 import numpy as np
@@ -14,29 +13,16 @@ from src.baseline_v3_model import build_formula_v3_walk_forward
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def built_asset_path(kind: str) -> Path:
-    html = (ROOT / "web-dashboard" / "dist" / "index.html").read_text(encoding="utf-8")
-    if kind == "js":
-        match = re.search(r'<script[^>]+src="([^"]+\.js)"', html)
-    elif kind == "css":
-        match = re.search(r'<link[^>]+href="([^"]+\.css)"', html)
-    else:
-        raise ValueError(f"Unsupported built asset type: {kind}")
-    if not match:
-        raise AssertionError(f"Could not find the generated {kind.upper()} asset in dist/index.html")
-    relative = match.group(1).lstrip("/")
-    return ROOT / "web-dashboard" / "dist" / relative
-
 
 class FormulaV3DashboardTuningTests(unittest.TestCase):
-    def test_only_sessions_level_timing_is_accelerated_and_traffic_profile_is_unchanged(self):
+    def test_sessions_restores_last_stable_profile_and_traffic_remains_unchanged(self):
         config = json.loads((ROOT / "config" / "baseline.json").read_text(encoding="utf-8"))
         overrides = config["algorithm"]["formula_v3"]["series_overrides"]
         sessions = overrides["SHAD_RUBIKA_SESSIONS"]
         traffic = overrides["SHAD_RUBIKA_TRAFFIC"]
 
-        self.assertEqual(sessions["level_window_hours"], 0.75)
-        self.assertEqual(sessions["level_exclusion_hours"], 0.125)
+        self.assertEqual(sessions["level_window_hours"], 1)
+        self.assertEqual(sessions["level_exclusion_hours"], 0.25)
         self.assertEqual(sessions["minimum_level_samples"], 20)
         self.assertEqual(sessions["outer_band_multiplier"], 1.10)
         self.assertEqual(traffic["outer_band_multiplier"], 1.10)
@@ -44,20 +30,20 @@ class FormulaV3DashboardTuningTests(unittest.TestCase):
         self.assertEqual(traffic["level_exclusion_hours"], 0.25)
         self.assertEqual(traffic["minimum_level_samples"], 20)
 
-    def test_sessions_level_window_is_faster_but_outer_band_multiplier_is_unchanged(self):
+    def test_sessions_level_window_and_exclusion_match_last_stable_profile(self):
         config = json.loads((ROOT / "config" / "baseline.json").read_text(encoding="utf-8"))
         sessions = config["algorithm"]["formula_v3"]["series_overrides"]["SHAD_RUBIKA_SESSIONS"]
         traffic = config["algorithm"]["formula_v3"]["series_overrides"]["SHAD_RUBIKA_TRAFFIC"]
 
-        self.assertEqual(sessions["level_window_hours"], 0.75)
-        self.assertEqual(sessions["level_exclusion_hours"], 0.125)
+        self.assertEqual(sessions["level_window_hours"], 1)
+        self.assertEqual(sessions["level_exclusion_hours"], 0.25)
         self.assertEqual(sessions["minimum_level_samples"], 20)
         self.assertEqual(sessions["outer_band_multiplier"], 1.10)
         self.assertEqual(traffic["level_window_hours"], 1)
         self.assertEqual(traffic["level_exclusion_hours"], 0.25)
         self.assertEqual(traffic["outer_band_multiplier"], 1.10)
 
-    def test_sessions_level_tracks_a_sustained_shift_faster_without_raising_band_multiplier(self):
+    def test_sessions_restored_level_profile_has_expected_causal_response(self):
         grid_ms = 120_000
         count = 90 * 86_400_000 // grid_ms
         timestamps = 60_000 + np.arange(count, dtype=np.int64) * grid_ms
@@ -77,34 +63,23 @@ class FormulaV3DashboardTuningTests(unittest.TestCase):
             "baseline_slot_timestamp_ms": timestamps,
             "value": np.expm1(log_values),
         })
-
         current_config = json.loads((ROOT / "config" / "baseline.json").read_text(encoding="utf-8"))["algorithm"]["formula_v3"]
-        previous_config = dict(current_config)
-        previous_config["series_overrides"] = {
-            **current_config.get("series_overrides", {}),
-            "SHAD_RUBIKA_SESSIONS": {
-                "level_window_hours": 1.0,
-                "level_exclusion_hours": 0.25,
-                "minimum_level_samples": 20,
-                "outer_band_multiplier": 1.10,
-            },
-        }
-        previous, _ = build_formula_v3_walk_forward(frame, config=previous_config)
-        current, metadata = build_formula_v3_walk_forward(frame, config=current_config)
+        output, metadata = build_formula_v3_walk_forward(frame, config=current_config)
+        level = output["level"].to_numpy(dtype=np.float64)
+        before = float(np.nanmedian(level[shift_index - 30:shift_index - 5]))
+        after = float(np.nanmedian(level[shift_index + 180:shift_index + 240]))
+        target = before + (after - before) * 0.5
+        crossed = np.flatnonzero(level[shift_index:] >= target)
+        response_minutes = int(crossed[0]) * 2 if len(crossed) else None
 
-        def half_response_minutes(output):
-            level = output["level"].to_numpy(dtype=np.float64)
-            before = float(np.nanmedian(level[shift_index - 30:shift_index - 5]))
-            after = float(np.nanmedian(level[shift_index + 180:shift_index + 240]))
-            target = before + (after - before) * 0.5
-            crossed = np.flatnonzero(level[shift_index:] >= target)
-            return int(crossed[0]) * 2 if len(crossed) else None
-
-        previous_minutes = half_response_minutes(previous)
-        current_minutes = half_response_minutes(current)
-        self.assertIsNotNone(previous_minutes)
-        self.assertIsNotNone(current_minutes)
-        self.assertLessEqual(current_minutes, previous_minutes - 10)
+        self.assertIsNotNone(response_minutes)
+        self.assertGreaterEqual(response_minutes, 35)
+        self.assertLessEqual(response_minutes, 55)
+        self.assertEqual(metadata["diagnostics"]["effective_level_parameters"], {
+            "window_hours": 1.0,
+            "exclusion_hours": 0.25,
+            "minimum_samples": 20,
+        })
         self.assertEqual(metadata["diagnostics"]["outer_band_multiplier"], 1.10)
 
     def test_110_percent_multiplier_changes_only_effective_outer_band(self):
@@ -214,12 +189,12 @@ class FormulaV3DashboardTuningTests(unittest.TestCase):
         self.assertIn('className="formula-v3-control-group"', source)
 
 
-    def test_six_hour_live_window_is_requested_and_raw_points_are_not_hidden_by_model_warmup(self):
+    def test_24_hour_live_window_and_full_requested_chart_range_are_preserved(self):
         page = (ROOT / "web-dashboard" / "src" / "SourceDashboardPage.tsx").read_text(encoding="utf-8")
         api = (ROOT / "web-dashboard" / "dashboard_api" / "phase_d_api.py").read_text(encoding="utf-8")
         chart = (ROOT / "web-dashboard" / "src" / "FormulaV3AnalysisChart.tsx").read_text(encoding="utf-8")
 
-        self.assertIn('useState("6")', page)
+        self.assertIn('useState("24")', page)
         self.assertIn("followLatest: true, windowHours: Number(rangeHours)", page)
         self.assertIn("rangeEndMs !== null ? rangeFromMs : undefined", page)
         self.assertIn("rangeEndMs !== null ? rangeToMs : undefined", page)
@@ -227,10 +202,25 @@ class FormulaV3DashboardTuningTests(unittest.TestCase):
         self.assertIn("anchor_timestamp_ms", api)
         self.assertIn("lower_ms=from_ms, upper_ms=to_ms", api)
         self.assertIn("...liveByTime.keys()", chart)
-        self.assertIn("observed: chartRows.filter((row) => finite(row.actual))", chart)
-        self.assertIn("livePoints.length === 0 &&", chart)
-        self.assertIn("!hasLiveObservations && historicalPoints.length > 0", chart)
-        self.assertIn('frozenMode ? row.point.status === "FROZEN_TEST" : row.point.status === "READY"', chart)
+        self.assertIn("() => frozenMode ? frozenPoints : livePoints", chart)
+        self.assertNotIn("useHistoricalArtifact", chart)
+        self.assertNotIn("historicalPoints", chart)
+        self.assertIn("windowFromMs", chart)
+        self.assertIn("windowToMs", chart)
+        self.assertIn("withWindowWhitespace", chart)
+
+    def test_full_shadow_refresh_clears_previous_window_points_when_no_source_rows_exist(self):
+        page = (ROOT / "web-dashboard" / "src" / "SourceDashboardPage.tsx").read_text(encoding="utf-8")
+        self.assertIn("let formulaV3Items: Record<string, any> = includeShadow ? {} : formulaV3ItemsRef.current", page)
+        self.assertIn("if (includeShadow) formulaV3ItemsRef.current = {}", page)
+        self.assertIn("const currentTimestamps = new Set((series.points || []).map((point) => Number(point.timestamp_ms)))", page)
+
+    def test_frozen_saved_reference_is_never_auto_selected_when_live_model_is_warming(self):
+        page = (ROOT / "web-dashboard" / "src" / "SourceDashboardPage.tsx").read_text(encoding="utf-8")
+        self.assertIn("const hasCurrentLivePoints = strictPoints.length > 0", page)
+        self.assertIn('(hasCurrentLivePoints ? "formula_v3_candidate" : "core_active")', page)
+        self.assertNotIn('hasFrozenTest ? "formula_v3_frozen_reference"', page)
+        self.assertIn('>Frozen V3 test</button>', page)
 
     def test_sessions_have_separate_short_term_impulse_signal_without_replacing_baseline_z(self):
         live = (ROOT / "web-dashboard" / "dashboard_api" / "web_dashboard_live_formula_v3.py").read_text(encoding="utf-8")
@@ -238,7 +228,7 @@ class FormulaV3DashboardTuningTests(unittest.TestCase):
         helper = (ROOT / "src" / "session_spike.py").read_text(encoding="utf-8")
 
         self.assertIn('series_id == "SHAD_RUBIKA_SESSIONS"', live)
-        self.assertIn("_CACHE_MODEL_REVISION = 18", live)
+        self.assertIn("_CACHE_MODEL_REVISION = 19", live)
         self.assertIn("compute_session_spike_signal", live)
         self.assertIn("spike_detected", live)
         self.assertIn('const isSessionsSeries = series.series_id === "SHAD_RUBIKA_SESSIONS"', chart)
@@ -259,10 +249,9 @@ class FormulaV3DashboardTuningTests(unittest.TestCase):
         self.assertIn("const IMPULSE_DISPLAY_MAX_GAP_MS = 180_000", chart)
         self.assertIn("smoothImpulseForDisplay(chartRows)", chart)
         self.assertIn("row.point.spike_detected === true", chart)
-        self.assertIn("row.point.spike_recovery === true", chart)
         self.assertIn("Math.abs(raw) >= IMPULSE_DISPLAY_PEAK_THRESHOLD", chart)
-        self.assertIn("spike_recovery_ratio", chart)
-        self.assertIn("NORMAL RECOVERY", chart)
+        self.assertIn("IMPULSE_DISPLAY_ALPHA * raw", chart)
+        self.assertNotIn("spike_recovery", chart)
         self.assertIn("selected?.spike_score", chart)
         self.assertIn("const spikeRows = chartRows.filter((row) => row.point.spike_detected === true)", chart)
         self.assertIn("spikeUp.setData(chartInput.spikeUp)", chart)
@@ -318,11 +307,39 @@ class FormulaV3DashboardTuningTests(unittest.TestCase):
         self.assertIn("lower_ms = min(timestamps) - _HISTORY_MS", live)
         self.assertIn("upper_ms = max(_slot(timestamp) for timestamp in timestamps) + _GRID_MS // 2", live)
         self.assertIn("_CACHE_TAIL_ROWS = 6_000", live)
+        self.assertIn('const [rangeHours, setRangeHours] = useState("24")', page)
+        self.assertIn("options.windowHours ?? 24", client)
+        self.assertIn('query.get("window_hours") or ["24"]', route)
+        self.assertIn("window_hours: float = 24.0", api)
+        self.assertIn("windowFromMs={windowFromMs}", page)
+        self.assertIn("windowToMs={windowToMs}", page)
+        self.assertIn("withWindowWhitespace", chart)
+        self.assertIn('series.formula_v3_source === "collector_v4_revision_cache"', page)
+        self.assertNotIn('series.formula_v3_source === "saved_artifact_live_continuation"', page)
+        self.assertIn("windowFromMs", telemetry)
+        self.assertIn("out.unshift({time:fromSecond as Time})", telemetry)
+        self.assertIn("const requestId = ++requestSequence.current", page)
 
     def test_drag_selection_uses_plot_width_not_the_price_scale_width(self):
         source = (ROOT / "web-dashboard" / "src" / "FormulaV3AnalysisChart.tsx").read_text(encoding="utf-8")
         self.assertGreaterEqual(source.count("timeScale().width()"), 2)
 
-    def test_dist_references_existing_generated_assets(self):
-        self.assertTrue(built_asset_path("js").is_file())
-        self.assertTrue(built_asset_path("css").is_file())
+    def test_frontend_build_pipeline_and_server_asset_packaging_are_configured(self):
+        package = json.loads((ROOT / "web-dashboard" / "package.json").read_text(encoding="utf-8"))
+        copy_server = (ROOT / "web-dashboard" / "copy-server.cjs").read_text(encoding="utf-8")
+        self.assertIn("tsc -b && vite build && node copy-server.cjs", package["scripts"]["build"])
+        self.assertIn('"grafana-rubika.json"', copy_server)
+        self.assertIn('"grafana-mci-dcn.json"', copy_server)
+        self.assertIn('"grafana-mci-wan.json"', copy_server)
+        self.assertIn('"grafana-keyhan-users.json"', copy_server)
+        for name in (
+            "grafana-rubika.json",
+            "grafana-mci-dcn.json",
+            "grafana-mci-wan.json",
+            "grafana-keyhan-users.json",
+        ):
+            with self.subTest(name=name):
+                payload = json.loads((ROOT / "Other-Data" / name).read_text(encoding="utf-8"))
+                elements = payload.get("spec", {}).get("elements")
+                self.assertIsInstance(elements, (dict, list))
+                self.assertTrue(elements)

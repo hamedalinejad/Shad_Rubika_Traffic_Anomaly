@@ -141,7 +141,7 @@ export async function fetchSourceDashboard(
   if (toMs !== undefined) qs.set("to_ms", String(toMs));
   if (options.followLatest) {
     qs.set("follow_latest", "1");
-    qs.set("window_hours", String(options.windowHours ?? 6));
+    qs.set("window_hours", String(options.windowHours ?? 24));
   }
   return fetchJson("/api/source-dashboard?" + qs.toString());
 }

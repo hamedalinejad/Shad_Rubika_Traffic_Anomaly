@@ -39,12 +39,8 @@ type FormulaV3Point = {
   upper_80: number | null;
   z: number | null;
   spike_score?: number | null;
-  spike_detected_raw?: boolean;
   spike_detected?: boolean;
-  spike_raw_direction?: string;
   spike_direction?: string;
-  spike_recovery?: boolean;
-  spike_recovery_ratio?: number | null;
   spike_step_log1p?: number | null;
   spike_reference_step_log1p?: number | null;
   spike_deviation_log1p?: number | null;
@@ -224,12 +220,16 @@ function Chart({
   thresholds = { abovePercent: null, belowPercent: null },
   onNavigateWindow,
   canNavigateLater = false,
+  windowFromMs,
+  windowToMs,
 }: {
   series: DcnSeries[];
   bands?: BandVisibility;
   thresholds?: BaselineThresholds;
   onNavigateWindow?: (direction: -1 | 1) => void;
   canNavigateLater?: boolean;
+  windowFromMs?: number | null;
+  windowToMs?: number | null;
 }) {
   const drawable = series.filter((item) =>
     item.points.some((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value)) ||
@@ -267,6 +267,8 @@ function Chart({
     label={itemLabelForChart(drawable)}
     onNavigateWindow={onNavigateWindow}
     canNavigateLater={canNavigateLater}
+    windowFromMs={windowFromMs}
+    windowToMs={windowToMs}
   />;
 }
 
@@ -424,11 +426,15 @@ function PanelCard({
   search,
   onNavigateWindow,
   canNavigateLater,
+  windowFromMs,
+  windowToMs,
 }: {
   panel: DcnPanel;
   search: string;
   onNavigateWindow?: (direction: -1 | 1) => void;
   canNavigateLater?: boolean;
+  windowFromMs?: number | null;
+  windowToMs?: number | null;
 }) {
   const visible = panel.series.filter((item) => {
     const q = search.trim().toLowerCase();
@@ -468,6 +474,8 @@ function PanelCard({
         bands={{ outer: false, inner: false, median: false }}
         onNavigateWindow={onNavigateWindow}
         canNavigateLater={canNavigateLater}
+        windowFromMs={windowFromMs}
+        windowToMs={windowToMs}
       />}
       <div className="dcn-legend">
         {visible.map((item, index) => (
@@ -495,6 +503,8 @@ type QueryAnalyticsProps = {
   requestedWindowHours?: number;
   onRequestWindowHours?: (hours: number) => void;
   onNavigateWindow?: (direction: -1 | 1) => void;
+  windowFromMs?: number | null;
+  windowToMs?: number | null;
 };
 
 /** One independent live chart per unique collected series; repeated panel references are deduplicated. */
@@ -506,6 +516,8 @@ function QueryAnalytics({
   requestedWindowHours,
   onRequestWindowHours,
   onNavigateWindow,
+  windowFromMs,
+  windowToMs,
 }: QueryAnalyticsProps) {
   const uniqueCards = new Map<string, { key: string; panel: DcnPanel; series: DcnSeries; panelTitles: string[] }>();
   for (const panel of panels) {
@@ -549,14 +561,13 @@ function QueryAnalytics({
   const validationBySeries = queryCards.map(({ key, series }) => {
     const strictPoints = series.formula_v3_points || [];
     const frozenPoints = series.formula_v3_frozen_points || [];
-    const hasStrictReady = strictPoints.some((point) =>
-      point.status === "READY" && typeof point.expected === "number" && Number.isFinite(point.expected)
-    );
-    const hasFrozenTest = frozenPoints.some((point) =>
-      point.status === "FROZEN_TEST" && typeof point.expected === "number" && Number.isFinite(point.expected)
-    );
+    // Never auto-select a frozen/saved reference when the current live model
+    // is warming up. If current Formula V3 points exist, keep the operational
+    // source selected even when none are READY; the readiness state must remain
+    // visible instead of silently substituting an older calculation.
+    const hasCurrentLivePoints = strictPoints.length > 0;
     const selectedSource = baselineSourceBySeries[key] ||
-      (hasStrictReady ? "formula_v3_candidate" : hasFrozenTest ? "formula_v3_frozen_reference" : "core_active");
+      (hasCurrentLivePoints ? "formula_v3_candidate" : "core_active");
     const frozenSelected = selectedSource === "formula_v3_frozen_reference";
     return {
       series,
@@ -786,6 +797,8 @@ function QueryAnalytics({
                     thresholds={thresholdValues}
                     onNavigateWindow={onNavigateWindow}
                     canNavigateLater={historical}
+                    windowFromMs={windowFromMs}
+                    windowToMs={windowToMs}
                   />
                 </div>
                 <section aria-label={"Formula v3 shadow analysis for " + series.label} style={{ borderTop: "1px solid var(--line)", paddingTop: 12, marginTop: 12, display: "grid", gap: 8 }}>
@@ -794,7 +807,7 @@ function QueryAnalytics({
                     <span className={"query-status " + (baselineSource === "formula_v3_frozen_reference" ? "query-status-waiting" : series.formula_v3_status === "shadow_ready" ? "query-status-ready" : "query-status-waiting")}>
                       {baselineSource === "formula_v3_frozen_reference"
                         ? "FROZEN TEST · NOT OPERATIONAL"
-                        : series.formula_v3_source === "collector_v4_sqlite_recomputed" || series.formula_v3_source === "collector_v4_sqlite" || series.formula_v3_source === "saved_artifact_warm_started" || series.formula_v3_source === "saved_artifact_live_continuation"
+                        : series.formula_v3_source === "collector_v4_sqlite_recomputed" || series.formula_v3_source === "collector_v4_sqlite" || series.formula_v3_source === "collector_v4_revision_cache"
                         ? series.formula_v3_status === "shadow_ready"
                           ? historical ? "HISTORICAL · FULLY READY" : (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "LIVE FULLY READY · SAVED BUILD AVAILABLE" : "LIVE FULLY READY"
                           : series.formula_v3_status === "shadow_partial_ready"
@@ -816,6 +829,8 @@ function QueryAnalytics({
                     chartRangeKey={chartRangeKey}
                     onRequestWindowHours={onRequestWindowHours}
                     onNavigateWindow={onNavigateWindow}
+                    windowFromMs={windowFromMs}
+                    windowToMs={windowToMs}
                   />
                   <small style={{ color: "var(--muted)", fontSize: 9 }}>Read-only comparison · model points are calculated for the selected historical window from Collector V4. Formula v3 does not change active Baseline, alerts, Core decisions or Collector behavior.</small>
                 </section>
@@ -835,7 +850,7 @@ function QueryAnalytics({
                   {thresholdValues.abovePercent !== null && <span><i className="query-legend-threshold-upper" /> +{percentLabel(thresholdValues.abovePercent)} ABOVE</span>}
                   {thresholdValues.belowPercent !== null && <span><i className="query-legend-threshold-lower" /> −{percentLabel(thresholdValues.belowPercent)} BELOW</span>}
                   <small>{baselineSource === "formula_v3_candidate"
-                    ? `FORMULA V3 · ${series.formula_v3_source === "historical_artifact" ? "SAVED CANDIDATE" : "LIVE RECOMPUTED"} · ${series.formula_v3_run_id ? (series.formula_v3_source === "historical_artifact" ? series.formula_v3_run_id : "SAVED BUILD " + series.formula_v3_run_id) : "NO MATCHING BUILD"}`
+                    ? `FORMULA V3 · LIVE COLLECTOR RECOMPUTE · MODEL r${String(series.formula_v3_live_meta?.diagnostics?.cache_model_revision ?? "—")}`
                     : series.baseline_status === "active"
                     ? `CORE BASELINE · VERSION ${series.baseline_id || "ACTIVE"}`
                     : series.baseline_status === "active_no_ready_slots"
@@ -888,7 +903,7 @@ function QueryAnalytics({
 export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | "mci-wan" | "keyhan-users" | "shad-rubika" }) {
   const [data, setData] = useState<DcnPayload | null>(null);
   const [limit, setLimit] = useState("180");
-  const [rangeHours, setRangeHours] = useState("6");
+  const [rangeHours, setRangeHours] = useState("24");
   const [rangeEndMs, setRangeEndMs] = useState<number | null>(null);
   const [historyOverview, setHistoryOverview] = useState<HistoryOverview | null>(null);
   const [historyOverviewError, setHistoryOverviewError] = useState("");
@@ -1004,13 +1019,13 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
     const includeShadow = options.includeShadow !== false;
     // Coalesce overlapping refreshes. If an explicit refresh is queued behind
     // a background poll, preserve the request to update the Formula V3 snapshot.
+    const requestId = ++requestSequence.current;
     if (refreshInFlight.current) {
       refreshPending.current = true;
       refreshPendingIncludeShadow.current = refreshPendingIncludeShadow.current || includeShadow;
       return;
     }
     refreshInFlight.current = true;
-    const requestId = ++requestSequence.current;
     setLoading(true);
     try {
       const isShadRubika = dashboardType === "shad-rubika";
@@ -1046,7 +1061,13 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       }
 
       let baselineItems: Record<string, any> = {};
-      let formulaV3Items: Record<string, any> = formulaV3ItemsRef.current;
+      // A full Formula V3 refresh must never carry points from a previous
+      // window when the new source window has no eligible samples (or the
+      // source read failed before timestamps could be collected). Background
+      // polls that intentionally skip Formula V3 may retain the last snapshot,
+      // but those points are filtered to the current raw timestamps below.
+      let formulaV3Items: Record<string, any> = includeShadow ? {} : formulaV3ItemsRef.current;
+      if (includeShadow) formulaV3ItemsRef.current = {};
       if (Object.keys(seriesTimestamps).length) {
         const baselineResult = await fetchBaselineCurves(seriesTimestamps).catch(() => null);
         baselineItems = baselineResult?.items || {};
@@ -1328,6 +1349,8 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
               search={search}
               onNavigateWindow={dashboardType === "shad-rubika" ? navigateShadWindow : undefined}
               canNavigateLater={rangeEndMs !== null}
+              windowFromMs={dashboardType === "shad-rubika" ? positiveTimestamp(data?.time_window?.from_ms) : null}
+              windowToMs={dashboardType === "shad-rubika" ? positiveTimestamp(data?.time_window?.to_ms) : null}
             />
           ))}
           {filteredPanels.length === 0 && <div className="dcn-empty-chart">No panels or signals match this filter.</div>}
@@ -1347,6 +1370,8 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
         requestedWindowHours={dashboardType === "shad-rubika" ? Number(rangeHours) : undefined}
         onRequestWindowHours={dashboardType === "shad-rubika" ? requestShadWindowHours : undefined}
         onNavigateWindow={dashboardType === "shad-rubika" ? navigateShadWindow : undefined}
+        windowFromMs={dashboardType === "shad-rubika" ? positiveTimestamp(data?.time_window?.from_ms) : null}
+        windowToMs={dashboardType === "shad-rubika" ? positiveTimestamp(data?.time_window?.to_ms) : null}
       />
     </div>
   );

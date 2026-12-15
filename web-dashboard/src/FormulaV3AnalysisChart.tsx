@@ -31,12 +31,8 @@ type ModelPoint = {
   upper_80: number | null;
   z: number | null;
   spike_score?: number | null;
-  spike_detected_raw?: boolean;
   spike_detected?: boolean;
-  spike_raw_direction?: string;
   spike_direction?: string;
-  spike_recovery?: boolean;
-  spike_recovery_ratio?: number | null;
   spike_step_log1p?: number | null;
   spike_reference_step_log1p?: number | null;
   spike_deviation_log1p?: number | null;
@@ -87,6 +83,18 @@ type BuildMeta = {
   ready_coverage_ratio?: number | null;
   total_build_seconds?: number | null;
 };
+function withWindowWhitespace<T extends { time: UTCTimestamp }>(
+  points: T[],
+  fromTime: UTCTimestamp | null,
+  toTime: UTCTimestamp | null,
+): Array<T | { time: UTCTimestamp }> {
+  const result: Array<T | { time: UTCTimestamp }> = [...points];
+  const present = new Set(points.map((point) => Number(point.time)));
+  if (fromTime !== null && !present.has(Number(fromTime))) result.push({ time: fromTime });
+  if (toTime !== null && !present.has(Number(toTime))) result.push({ time: toTime });
+  return result.sort((left, right) => Number(left.time) - Number(right.time));
+}
+
 type Props = {
   series: SeriesInput;
   mode?: "live" | "frozen";
@@ -94,6 +102,8 @@ type Props = {
   chartRangeKey?: string;
   onRequestWindowHours?: (hours: number) => void;
   onNavigateWindow?: (direction: -1 | 1) => void;
+  windowFromMs?: number | null;
+  windowToMs?: number | null;
 };
 type BandPoint = {
   time: UTCTimestamp;
@@ -165,8 +175,8 @@ const IMPULSE_DISPLAY_MAX_GAP_MS = 180_000;
 
 /**
  * Display-only smoothing for the Sessions impulse line.
- * Raw model scores and raw detector events remain available for tooltips
- * and audit; effective event flags drive the visible event markers.
+ * Raw model scores and detector event flags remain available for tooltips
+ * and audit; the original up/down event flags drive visible event markers.
  */
 type ImpulseDisplayPoint =
   | { time: UTCTimestamp; value: number }
@@ -191,15 +201,6 @@ function smoothImpulseForDisplay(
     }
 
     const timestamp = row.point.timestamp_ms;
-    if (row.point.spike_recovery === true) {
-      // A normal opposite-direction return after a recent spike is the signal
-      // returning to baseline, not a second anomaly. Show it returning to zero.
-      output.push({ time: row.time, value: 0 });
-      previousSmoothed = 0;
-      previousTimestamp = timestamp;
-      continue;
-    }
-
     const preservePeak = row.point.spike_detected === true ||
       Math.abs(raw) >= IMPULSE_DISPLAY_PEAK_THRESHOLD;
     const continuous = previousTimestamp !== null &&
@@ -528,6 +529,8 @@ export function FormulaV3AnalysisChart({
   chartRangeKey,
   onRequestWindowHours,
   onNavigateWindow,
+  windowFromMs,
+  windowToMs,
 }: Props) {
   const frozenMode = mode === "frozen";
   // Keep the chart's input arrays stable during crosshair/selection state updates.
@@ -539,20 +542,12 @@ export function FormulaV3AnalysisChart({
   const livePoints = useMemo(() => (series.formula_v3_points || [])
     .filter((point) => Number.isFinite(point.timestamp_ms))
     .sort((a, b) => a.timestamp_ms - b.timestamp_ms), [series.formula_v3_points]);
-  const historicalPoints = useMemo(() => (series.formula_v3_historical_points || [])
-    .filter((point) => Number.isFinite(point.timestamp_ms))
-    .sort((a, b) => a.timestamp_ms - b.timestamp_ms), [series.formula_v3_historical_points]);
-  // Prefer the requested live window whenever live model points exist, even
-  // during calibration warm-up. A saved historical artifact must not replace
-  // the current six-hour window merely because those live points are not READY.
-  const hasLiveObservations = (series.points || []).some((point) =>
-    Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value)
-  );
-  const useHistoricalArtifact = !frozenMode && livePoints.length === 0 &&
-    !hasLiveObservations && historicalPoints.length > 0;
+  // Operational dashboard curves always come from the current live walk-forward
+  // evaluation. Immutable Baseline Studio CSV artifacts are never substituted
+  // into this chart after a model/configuration change.
   const points = useMemo(
-    () => frozenMode ? frozenPoints : useHistoricalArtifact ? historicalPoints : livePoints,
-    [frozenMode, frozenPoints, useHistoricalArtifact, historicalPoints, livePoints],
+    () => frozenMode ? frozenPoints : livePoints,
+    [frozenMode, frozenPoints, livePoints],
   );
   const drawable = useMemo(() => points.filter((point) =>
     (frozenMode ? point.status === "FROZEN_TEST" : point.status === "READY") && finite(point.expected)),
@@ -560,9 +555,7 @@ export function FormulaV3AnalysisChart({
   );
   const diagnostics = frozenMode
     ? series.formula_v3_frozen_meta || {}
-    : useHistoricalArtifact
-      ? (series.formula_v3_meta?.diagnostics as Record<string, unknown> | undefined) || {}
-      : (series.formula_v3_live_meta?.diagnostics as Record<string, unknown> | undefined) || {};
+    : (series.formula_v3_live_meta?.diagnostics as Record<string, unknown> | undefined) || {};
   const isSessionsSeries = series.series_id === "SHAD_RUBIKA_SESSIONS";
   const isShadRubikaSeries = isSessionsSeries || series.series_id === "SHAD_RUBIKA_TRAFFIC";
   const levelParameters = diagnostics.effective_level_parameters as Record<string, unknown> | undefined;
@@ -571,7 +564,7 @@ export function FormulaV3AnalysisChart({
     finite(levelParameters.exclusion_hours) &&
     finite(levelParameters.minimum_samples)
     ? `${formatDurationHours(levelParameters.window_hours)} lookback / ${formatDurationHours(levelParameters.exclusion_hours)} excluded / ${Math.round(levelParameters.minimum_samples)} accepted samples minimum`
-    : "series profile metadata unavailable in this artifact";
+    : "series profile metadata unavailable";
 
 
   const liveByTime = useMemo(() => new Map(
@@ -612,46 +605,56 @@ export function FormulaV3AnalysisChart({
   const outerBandMultiplier = finite(pointBandMultiplier)
     ? pointBandMultiplier
     : finite(diagnosticBandMultiplier) ? diagnosticBandMultiplier : 1;
-  const chartInput = useMemo(() => ({
-    bands: chartRows.filter(({ point }) =>
-      finite(point.lower_50) && finite(point.upper_50) &&
-      finite(point.lower_80) && finite(point.upper_80)
-    ).map(({ point, time }) => ({
-      time,
-      timestamp_ms: point.timestamp_ms,
-      lower50: point.lower_50,
-      upper50: point.upper_50,
-      lower80: point.lower_80,
-      upper80: point.upper_80,
-    })),
-    expected: chartRows.filter(({ point }) => finite(point.expected))
-      .map(({ point, time }) => ({ time, value: point.expected as number })),
-    observed: chartRows.filter((row) => finite(row.actual))
-      .map((row) => ({ time: row.time, value: row.actual as number })),
-    z: chartRows.filter((row) => finite(row.point.z)).map(({ point, time }) => ({
-      time,
-      value: Math.max(-8, Math.min(8, point.z as number)),
-    })),
-    spikeScore: isSessionsSeries
-      ? smoothImpulseForDisplay(chartRows)
-      : [],
-    spikeUp: isSessionsSeries ? chartRows.filter((row) =>
-      row.point.spike_detected === true && row.point.spike_direction === "UP" && finite(row.actual)
-    ).map(({ actual, time }) => ({ time, value: actual as number })) : [],
-    spikeDown: isSessionsSeries ? chartRows.filter((row) =>
-      row.point.spike_detected === true && row.point.spike_direction === "DOWN" && finite(row.actual)
-    ).map(({ actual, time }) => ({ time, value: actual as number })) : [],
-    zM50Upper: chartRows.filter((row) => finite(row.point.m50))
-      .map(({ point, time }) => ({ time, value: point.m50 as number })),
-    zM50Lower: chartRows.filter((row) => finite(row.point.m50))
-      .map(({ point, time }) => ({ time, value: -(point.m50 as number) })),
-    zM80Upper: chartRows.filter((row) => finite(row.point.m80))
-      .map(({ point, time }) => ({ time, value: point.m80 as number })),
-    zM80Lower: chartRows.filter((row) => finite(row.point.m80))
-      .map(({ point, time }) => ({ time, value: -(point.m80 as number) })),
-    firstTime: chartRows[0]?.time ?? null,
-    lastTime: chartRows[chartRows.length - 1]?.time ?? null,
-  }), [chartRows, isSessionsSeries]);
+  const chartInput = useMemo(() => {
+    const fromTime = typeof windowFromMs === "number" && Number.isFinite(windowFromMs)
+      ? toChartTime(windowFromMs) : null;
+    const toTime = typeof windowToMs === "number" && Number.isFinite(windowToMs)
+      ? toChartTime(windowToMs) : null;
+    const dataFirstTime = chartRows[0]?.time ?? null;
+    const dataLastTime = chartRows[chartRows.length - 1]?.time ?? null;
+    const firstTime = fromTime ?? dataFirstTime;
+    const lastTime = toTime ?? dataLastTime;
+    return {
+      bands: chartRows.filter(({ point }) =>
+        finite(point.lower_50) && finite(point.upper_50) &&
+        finite(point.lower_80) && finite(point.upper_80)
+      ).map(({ point, time }) => ({
+        time,
+        timestamp_ms: point.timestamp_ms,
+        lower50: point.lower_50,
+        upper50: point.upper_50,
+        lower80: point.lower_80,
+        upper80: point.upper_80,
+      })),
+      expected: withWindowWhitespace(chartRows.filter(({ point }) => finite(point.expected))
+        .map(({ point, time }) => ({ time, value: point.expected as number })), fromTime, toTime),
+      observed: withWindowWhitespace(chartRows.filter((row) => finite(row.actual))
+        .map((row) => ({ time: row.time, value: row.actual as number })), fromTime, toTime),
+      z: withWindowWhitespace(chartRows.filter((row) => finite(row.point.z)).map(({ point, time }) => ({
+        time,
+        value: Math.max(-8, Math.min(8, point.z as number)),
+      })), fromTime, toTime),
+      spikeScore: isSessionsSeries
+        ? withWindowWhitespace(smoothImpulseForDisplay(chartRows), fromTime, toTime)
+        : withWindowWhitespace([], fromTime, toTime),
+      spikeUp: withWindowWhitespace(isSessionsSeries ? chartRows.filter((row) =>
+        row.point.spike_detected === true && row.point.spike_direction === "UP" && finite(row.actual)
+      ).map(({ actual, time }) => ({ time, value: actual as number })) : [], fromTime, toTime),
+      spikeDown: withWindowWhitespace(isSessionsSeries ? chartRows.filter((row) =>
+        row.point.spike_detected === true && row.point.spike_direction === "DOWN" && finite(row.actual)
+      ).map(({ actual, time }) => ({ time, value: actual as number })) : [], fromTime, toTime),
+      zM50Upper: withWindowWhitespace(chartRows.filter((row) => finite(row.point.m50))
+        .map(({ point, time }) => ({ time, value: point.m50 as number })), fromTime, toTime),
+      zM50Lower: withWindowWhitespace(chartRows.filter((row) => finite(row.point.m50))
+        .map(({ point, time }) => ({ time, value: -(point.m50 as number) })), fromTime, toTime),
+      zM80Upper: withWindowWhitespace(chartRows.filter((row) => finite(row.point.m80))
+        .map(({ point, time }) => ({ time, value: point.m80 as number })), fromTime, toTime),
+      zM80Lower: withWindowWhitespace(chartRows.filter((row) => finite(row.point.m80))
+        .map(({ point, time }) => ({ time, value: -(point.m80 as number) })), fromTime, toTime),
+      firstTime,
+      lastTime,
+    };
+  }, [chartRows, isSessionsSeries, windowFromMs, windowToMs]);
   const canUseLogScale = useMemo(() => {
     const chartYValues = [
       ...chartInput.expected.map(point => point.value),
@@ -701,8 +704,8 @@ export function FormulaV3AnalysisChart({
       setRangePreset(String(requestedWindowHours * 60 * 60 * 1000));
     }
     // A changed source-window key means new timestamps are about to arrive.
-    // Fit the complete newly fetched interval instead of restoring the old
-    // six-hour viewport over a twelve-hour (or historical) data request.
+    // Fit the complete newly fetched interval instead of restoring an older
+    // viewport over a wider or historical data request.
     if (chartRangeKey) {
       fitModeRef.current = true;
       previousRangeRef.current = null;
@@ -1449,15 +1452,13 @@ export function FormulaV3AnalysisChart({
     ? Number(diagnostics.historical_context_rows)
     : typeof diagnostics.rows_input === "number" ? Number(diagnostics.rows_input) : null;
   const cacheHit = diagnostics.cache_hit === true;
-  const offlineBuild = useHistoricalArtifact
-    ? series.formula_v3_historical_build_metrics || series.formula_v3_build_metrics || null
-    : series.formula_v3_build_metrics || null;
+  const offlineBuild = series.formula_v3_build_metrics || null;
 
   return (
     <div className="formula-v3-analysis">
       <div className="formula-v3-analysis-heading">
         <div>
-          <strong>{frozenMode ? "FROZEN HISTORICAL V3 · LIVE TEST" : useHistoricalArtifact ? "SAVED FORMULA V3 · HISTORICAL ARTIFACT" : "FORMULA V3 · LIVE WALK-FORWARD"}</strong>
+          <strong>{frozenMode ? "FROZEN HISTORICAL V3 · LIVE TEST" : "FORMULA V3 · LIVE WALK-FORWARD"}</strong>
           <span>{modelRows.toLocaleString("en-US")} matched · {drawable.length.toLocaleString("en-US")} {frozenMode ? "test points" : "READY predictions"}</span>
         </div>
         <div className={"formula-v3-analysis-status " + (drawable.length ? "is-ready" : "is-empty")}>{drawable.length ? "MODEL POINTS READY" : "NO READY POINTS"}</div>
@@ -1465,7 +1466,7 @@ export function FormulaV3AnalysisChart({
 
       {!drawable.length && (
         <div className="formula-v3-analysis-empty">
-          <strong>{useHistoricalArtifact ? "Saved Formula V3 artifact has no READY rows in this window" : "Formula V3 has no READY predictions in this window"}</strong>
+          <strong>Formula V3 has no READY predictions in this window</strong>
           <span>{series.formula_v3_reason || "The selected source window does not contain enough causal reference, level, or calibration history."}</span>
           {historyRows !== null && <small>Live history context: {historyRows.toLocaleString("en-US")} rows · {historyDays} days</small>}
         </div>
@@ -1580,10 +1581,7 @@ export function FormulaV3AnalysisChart({
           <div><span>SHORT-TERM IMPULSE</span><strong>{formatNumber(selected?.spike_score)} local σ</strong></div>
           <div><span>SESSION SPIKE EVENT</span><strong>{selected?.spike_detected
             ? (selected.spike_direction === "UP" ? "UPWARD SPIKE" : "SUDDEN DROP")
-            : selected?.spike_recovery
-              ? "NORMAL RECOVERY · " + (selected.spike_raw_direction || "REVERSE")
-              : selected?.spike_detected_raw ? "RAW REVERSAL · NOT CLASSIFIED" : "NO SPIKE DETECTED"}</strong></div>
-          {selected?.spike_recovery && <div><span>REVERSAL / PRIOR IMPULSE</span><strong>{formatNumber(selected.spike_recovery_ratio)}× · below 2× recovery limit</strong></div>}
+            : "NO SPIKE DETECTED"}</strong></div>
           <div><span>2-MINUTE CHANGE</span><strong>{finite(selected?.spike_step_log1p) ? formatPercent(Math.expm1(selected?.spike_step_log1p as number) * 100) : "—"}</strong></div>
           <div><span>EXCESS VS RECENT TREND</span><strong>{finite(selected?.spike_deviation_log1p) ? formatPercent(Math.expm1(selected?.spike_deviation_log1p as number) * 100) : "—"}</strong></div>
         </>}
@@ -1599,8 +1597,7 @@ export function FormulaV3AnalysisChart({
         <div><span>LAST-WEEK ACTUAL</span><strong>{formatMetric(selected?.benchmark_last_week, series.unit)}</strong></div>
       </section>
 
-      {!useHistoricalArtifact && (
-        <>
+      <>
           <section className="formula-v3-validation" aria-label={"Walk-forward accuracy evidence for " + series.label}>
             <div className="formula-v3-validation-heading">
               <div><strong>WALK-FORWARD VALIDATION</strong><span>READY predictions compared with actual samples at the same timestamps</span></div>
@@ -1649,14 +1646,16 @@ export function FormulaV3AnalysisChart({
             </div>
             <small className="formula-v3-calibration-note">m50 and the base q80 are computed only from strictly prior calibration samples. The outer interval applies the configured per-series multiplier to q80; source observations, Expected, Sigma, raw Z, the 50% band and readiness gates are unchanged.</small>
           </section>
-        </>
-      )}
+      </>
 
       <div className="formula-v3-history-meta">
         <span>History source: <b>Collector V4 Hot/Cold SQLite</b></span>
         <span>Live causal context: <b>{historyDays} days</b></span>
         <span>Live history rows: <b>{historyRows === null ? "—" : historyRows.toLocaleString("en-US")}</b></span>
         <span>Cache: <b>{cacheHit ? "HIT · diagnostics restored" : "RECOMPUTED"}</b></span>
+        {typeof diagnostics.cache_model_revision === "number" && <span>Model revision: <b>r{diagnostics.cache_model_revision}</b></span>}
+        {typeof diagnostics.formula_config_sha256 === "string" && <span>Config fingerprint: <b>{diagnostics.formula_config_sha256.slice(0, 12)}</b></span>}
+        <span>Dashboard source: <b>current Collector V4 recomputation · saved artifacts excluded</b></span>
         {offlineBuild?.window_start && offlineBuild?.window_end && (
           <span>Offline build window: <b>{offlineBuild.window_start} — {offlineBuild.window_end}</b></span>
         )}
@@ -1668,7 +1667,6 @@ export function FormulaV3AnalysisChart({
         {typeof diagnostics.calibration_sample_count_median === "number" && <span>Calibration median: <b>{Number(diagnostics.calibration_sample_count_median).toFixed(1)}</b></span>}
         <span>Outer-band coefficient: <b>{outerBandMultiplier.toFixed(2)}×</b></span>
         {typeof diagnostics.reference_compute_seconds === "number" && <span>Reference compute: <b>{Number(diagnostics.reference_compute_seconds).toFixed(2)}s</b></span>}
-        {useHistoricalArtifact && series.formula_v3_historical_run_id && <span>Saved run: <b>{series.formula_v3_historical_run_id}</b></span>}
       </div>
 
       <div className="formula-v3-how-it-works">

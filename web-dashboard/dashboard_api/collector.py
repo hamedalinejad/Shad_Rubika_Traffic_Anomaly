@@ -65,7 +65,7 @@ def handle_collector_get(handler, path: str, parsed, services: dict) -> bool:
             from_ms = int(query["from_ms"][0]) if query.get("from_ms") else None
             to_ms = int(query["to_ms"][0]) if query.get("to_ms") else None
             follow_latest = str((query.get("follow_latest") or ["0"])[0]).strip().casefold() in {"1", "true", "yes"}
-            window_hours = float((query.get("window_hours") or ["6"])[0])
+            window_hours = float((query.get("window_hours") or ["24"])[0])
         except (TypeError, ValueError, OverflowError):
             handler.send_json(400, {"status": "error", "error": "limit, from_ms, to_ms and window_hours must be valid numbers", "panels": []})
             return True

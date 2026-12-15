@@ -14,7 +14,7 @@ class SessionSpikeSignalTests(unittest.TestCase):
             values[gap_at:] += 120_000
         return values
 
-    def test_suppresses_normal_fast_return_after_upward_spike(self):
+    def test_detects_short_upward_spike_and_fast_return_as_two_directions(self):
         timestamps = self.timestamps(48)
         phase = np.arange(48, dtype=np.float64)
         values = 30_000_000 + 80_000 * np.sin(phase * 0.7)
@@ -26,13 +26,9 @@ class SessionSpikeSignalTests(unittest.TestCase):
         self.assertTrue(bool(result["spike_detected"][30]))
         self.assertEqual(result["spike_direction"][30], "UP")
         self.assertGreater(result["spike_score"][30], 3.0)
-        self.assertTrue(bool(result["spike_detected_raw"][31]))
-        self.assertEqual(result["spike_raw_direction"][31], "DOWN")
-        self.assertTrue(bool(result["spike_recovery"][31]))
-        self.assertFalse(bool(result["spike_detected"][31]))
-        self.assertEqual(result["spike_direction"][31], "")
+        self.assertTrue(bool(result["spike_detected"][31]))
+        self.assertEqual(result["spike_direction"][31], "DOWN")
         self.assertLess(result["spike_score"][31], -3.0)
-        self.assertLess(float(result["spike_recovery_ratio"][31]), 2.0)
 
     def test_relative_impulses_are_comparable_at_different_session_levels(self):
         timestamps = self.timestamps(48)
@@ -74,94 +70,16 @@ class SessionSpikeSignalTests(unittest.TestCase):
 
         self.assertTrue(bool(lower["spike_detected"][15]))
         self.assertEqual(lower["spike_direction"][15], "UP")
-        self.assertTrue(bool(lower["spike_detected_raw"][16]))
-        self.assertTrue(bool(lower["spike_recovery"][16]))
-        self.assertFalse(bool(lower["spike_detected"][16]))
+        self.assertTrue(bool(lower["spike_detected"][16]))
+        self.assertEqual(lower["spike_direction"][16], "DOWN")
         self.assertTrue(bool(higher["spike_detected"][15]))
         self.assertEqual(higher["spike_direction"][15], "UP")
-        self.assertTrue(bool(higher["spike_detected_raw"][16]))
-        self.assertTrue(bool(higher["spike_recovery"][16]))
-        self.assertFalse(bool(higher["spike_detected"][16]))
+        self.assertTrue(bool(higher["spike_detected"][16]))
+        self.assertEqual(higher["spike_direction"][16], "DOWN")
         self.assertLess(
             abs(float(lower["spike_score"][15]) - float(higher["spike_score"][15])),
             1.0,
         )
-
-    def test_multi_sample_return_remains_one_normal_recovery(self):
-        timestamps = self.timestamps(48)
-        values = np.full(48, 30_000_000.0)
-        values[30] = 34_000_000.0
-        values[31] = 32_000_000.0
-        values[32] = 30_100_000.0
-
-        result = compute_session_spike_signal(timestamps, values)
-
-        self.assertTrue(bool(result["spike_detected"][30]))
-        self.assertTrue(bool(result["spike_recovery"][31]))
-        self.assertTrue(bool(result["spike_recovery"][32]))
-        self.assertFalse(bool(result["spike_detected"][31]))
-        self.assertFalse(bool(result["spike_detected"][32]))
-        self.assertTrue(bool(result["spike_detected_raw"][31]))
-        self.assertTrue(bool(result["spike_detected_raw"][32]))
-
-    def test_reversal_at_or_above_two_times_prior_impulse_remains_an_anomaly(self):
-        timestamps = self.timestamps(48)
-        values = np.full(48, 30_000_000.0)
-        values[30] = 34_000_000.0
-        values[31] = 20_000_000.0
-
-        result = compute_session_spike_signal(timestamps, values)
-
-        self.assertTrue(bool(result["spike_detected"][30]))
-        self.assertTrue(bool(result["spike_detected_raw"][31]))
-        self.assertFalse(bool(result["spike_recovery"][31]))
-        self.assertTrue(bool(result["spike_detected"][31]))
-        self.assertEqual(result["spike_direction"][31], "DOWN")
-        self.assertGreaterEqual(float(result["spike_recovery_ratio"][31]), 2.0)
-
-    def test_reversal_at_exactly_two_times_prior_impulse_remains_an_anomaly(self):
-        timestamps = self.timestamps(48)
-        values = np.full(48, 30_000_000.0)
-        values[30] = 34_000_000.0
-        upward_log_change = np.log1p(values[30]) - np.log1p(values[29])
-        values[31] = np.expm1(np.log1p(values[30]) - 2.0 * upward_log_change)
-
-        result = compute_session_spike_signal(timestamps, values)
-
-        self.assertAlmostEqual(float(result["spike_recovery_ratio"][31]), 2.0, places=10)
-        self.assertFalse(bool(result["spike_recovery"][31]))
-        self.assertTrue(bool(result["spike_detected"][31]))
-        self.assertEqual(result["spike_direction"][31], "DOWN")
-
-    def test_opposite_spike_after_recovery_horizon_is_not_suppressed(self):
-        timestamps = self.timestamps(48)
-        values = np.full(48, 30_000_000.0)
-        values[30] = 34_000_000.0
-        values[31:34] = 34_000_000.0
-        values[34] = 20_000_000.0
-
-        result = compute_session_spike_signal(timestamps, values)
-
-        self.assertTrue(bool(result["spike_detected"][30]))
-        self.assertTrue(bool(result["spike_detected_raw"][34]))
-        self.assertFalse(bool(result["spike_recovery"][34]))
-        self.assertTrue(bool(result["spike_detected"][34]))
-        self.assertEqual(result["spike_direction"][34], "DOWN")
-
-    def test_normal_rebound_after_downward_spike_is_suppressed_symmetrically(self):
-        timestamps = self.timestamps(48)
-        values = np.full(48, 30_000_000.0)
-        values[30] = 26_000_000.0
-        values[31] = 30_000_000.0
-
-        result = compute_session_spike_signal(timestamps, values)
-
-        self.assertTrue(bool(result["spike_detected"][30]))
-        self.assertEqual(result["spike_direction"][30], "DOWN")
-        self.assertTrue(bool(result["spike_detected_raw"][31]))
-        self.assertEqual(result["spike_raw_direction"][31], "UP")
-        self.assertTrue(bool(result["spike_recovery"][31]))
-        self.assertFalse(bool(result["spike_detected"][31]))
 
     def test_regular_one_million_step_ramp_is_not_flagged(self):
         timestamps = self.timestamps(60)
