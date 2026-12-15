@@ -391,21 +391,7 @@ function statusText(series: DcnSeries): string {
   return series.status.replace(/_/g, " ");
 }
 
-function PanelCard({
-  panel,
-  search,
-  requestedWindowHours,
-  chartRangeKey,
-  onRequestWindowHours,
-  onNavigateWindow,
-}: {
-  panel: DcnPanel;
-  search: string;
-  requestedWindowHours?: number;
-  chartRangeKey?: string;
-  onRequestWindowHours?: (hours: number) => void;
-  onNavigateWindow?: (direction: -1 | 1) => void;
-}) {
+function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
   const visible = panel.series.filter((item) => {
     const q = search.trim().toLowerCase();
     return !q || [item.label, item.series_id, item.itemid].some((value) => String(value || "").toLowerCase().includes(q));
@@ -458,10 +444,26 @@ function PanelCard({
   );
 }
 
-type QueryAnalyticsProps = { panels: DcnPanel[]; search: string; historical?: boolean; chartRangeKey?: string };
+type QueryAnalyticsProps = {
+  panels: DcnPanel[];
+  search: string;
+  historical?: boolean;
+  chartRangeKey?: string;
+  requestedWindowHours?: number;
+  onRequestWindowHours?: (hours: number) => void;
+  onNavigateWindow?: (direction: -1 | 1) => void;
+};
 
 /** One independent live chart per unique collected series; repeated panel references are deduplicated. */
-function QueryAnalytics({ panels, search, historical = false, chartRangeKey = "default" }: QueryAnalyticsProps) {
+function QueryAnalytics({
+  panels,
+  search,
+  historical = false,
+  chartRangeKey = "default",
+  requestedWindowHours,
+  onRequestWindowHours,
+  onNavigateWindow,
+}: QueryAnalyticsProps) {
   const uniqueCards = new Map<string, { key: string; panel: DcnPanel; series: DcnSeries; panelTitles: string[] }>();
   for (const panel of panels) {
     panel.series.forEach((series, index) => {
@@ -1206,10 +1208,6 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
               key={panel.panel_id}
               panel={panel}
               search={search}
-              requestedWindowHours={dashboardType === "shad-rubika" ? Number(rangeHours) : undefined}
-              chartRangeKey={dashboardType === "shad-rubika" ? chartRangeKey : undefined}
-              onRequestWindowHours={dashboardType === "shad-rubika" ? requestShadWindowHours : undefined}
-              onNavigateWindow={dashboardType === "shad-rubika" ? navigateShadWindow : undefined}
             />
           ))}
           {filteredPanels.length === 0 && <div className="dcn-empty-chart">No panels or signals match this filter.</div>}
@@ -1221,7 +1219,15 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       ) : (
         <div className="dcn-empty-chart">The source dashboard contains no panels to display.</div>
       )}
-      <QueryAnalytics panels={filteredPanels} search={search} historical={dashboardType === "shad-rubika" && rangeEndMs !== null} chartRangeKey={chartRangeKey} />
+      <QueryAnalytics
+        panels={filteredPanels}
+        search={search}
+        historical={dashboardType === "shad-rubika" && rangeEndMs !== null}
+        chartRangeKey={chartRangeKey}
+        requestedWindowHours={dashboardType === "shad-rubika" ? Number(rangeHours) : undefined}
+        onRequestWindowHours={dashboardType === "shad-rubika" ? requestShadWindowHours : undefined}
+        onNavigateWindow={dashboardType === "shad-rubika" ? navigateShadWindow : undefined}
+      />
     </div>
   );
 }
