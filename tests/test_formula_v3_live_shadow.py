@@ -290,6 +290,10 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
                     point = result["points"][0]
                     self.assertEqual(point["timestamp_ms"], live_timestamp)
                     self.assertNotEqual(point["status"], "READY")
+                    if series_id == "SHAD_RUBIKA_SESSIONS":
+                        self.assertIn("spike_score", point)
+                        self.assertIn("spike_detected", point)
+                        self.assertFalse(point["spike_detected"])
 
             # A second refresh with unchanged Collector revisions must not scan
             # the 84-day source history again; the revision token is the cache gate.
@@ -310,6 +314,9 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
                     self.assertEqual(cached["source"], "collector_v4_revision_cache")
                     self.assertTrue(cached["formula_v3"]["diagnostics"]["cache_preflight_hit"])
                     self.assertEqual(cached["points"][0]["timestamp_ms"], live_timestamp)
+                    if series_id == "SHAD_RUBIKA_SESSIONS":
+                        self.assertIn("spike_score", cached["points"][0])
+                        self.assertIn("spike_detected", cached["points"][0])
 
     def test_frozen_reference_does_not_claim_live_validation_without_exact_v4_value(self):
         grid_ms = 120_000

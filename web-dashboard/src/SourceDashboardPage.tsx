@@ -38,6 +38,13 @@ type FormulaV3Point = {
   lower_80: number | null;
   upper_80: number | null;
   z: number | null;
+  spike_score?: number | null;
+  spike_detected?: boolean;
+  spike_direction?: string;
+  spike_step_log1p?: number | null;
+  spike_reference_step_log1p?: number | null;
+  spike_deviation_log1p?: number | null;
+  spike_scale_log1p?: number | null;
   base?: number | null;
   level?: number | null;
   sigma?: number | null;
@@ -1032,6 +1039,34 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       trafficOnly: trafficSlots.size - common,
     };
   }, [data?.panels]);
+  const shadWindowCoverage = useMemo(() => {
+    const allSeries = (data?.panels || []).flatMap((panel) => panel.series || []);
+    const summarize = (seriesId: string) => {
+      const item = allSeries.find((candidate) => candidate.series_id === seriesId);
+      if (!item) return null;
+      const audit = item.source_audit || {};
+      const formulaMeta = item.formula_v3_live_meta || item.formula_v3_meta || {};
+      const diagnostics = formulaMeta.diagnostics || {};
+      const numeric = (value: unknown) =>
+        value === null || value === undefined || value === "" || !Number.isFinite(Number(value))
+          ? null
+          : Number(value);
+      return {
+        rawPoints: (item.points || []).length,
+        expectedSlots: numeric(audit.requested_window_expected_two_minute_slots),
+        observedSlots: numeric(audit.requested_window_observed_two_minute_slots),
+        missingSlots: numeric(audit.requested_window_missing_two_minute_slots),
+        readyPoints: numeric(diagnostics.ready_points),
+        requestedPoints: numeric(diagnostics.requested_points),
+        firstTimestamp: item.points?.length ? item.points[0].timestamp_ms : null,
+        lastTimestamp: item.points?.length ? item.points[item.points.length - 1].timestamp_ms : null,
+      };
+    };
+    return {
+      sessions: summarize("SHAD_RUBIKA_SESSIONS"),
+      traffic: summarize("SHAD_RUBIKA_TRAFFIC"),
+    };
+  }, [data?.panels]);
 
   return (
     <div className={"dcn-dashboard" + (dashboardType === "shad-rubika" ? " dcn-dashboard-shad-rubika" : "")}>
@@ -1079,6 +1114,11 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
         )}
         {dashboardType === "shad-rubika" && shadSlotAlignment && (
           <p className="dcn-source-note">SERIES SLOT ALIGNMENT · Sessions {shadSlotAlignment.sessions.toLocaleString("en-US")} slots · Traffic {shadSlotAlignment.traffic.toLocaleString("en-US")} slots · shared {shadSlotAlignment.common.toLocaleString("en-US")} · Sessions-only {shadSlotAlignment.sessionsOnly.toLocaleString("en-US")} · Traffic-only {shadSlotAlignment.trafficOnly.toLocaleString("en-US")}. Formula V3 matches observations by canonical 2-minute slot.</p>
+        )}
+        {dashboardType === "shad-rubika" && shadWindowCoverage && (
+          <p className="dcn-source-note">
+            SIX-HOUR WINDOW · Sessions {shadWindowCoverage.sessions?.observedSlots ?? "—"}/{shadWindowCoverage.sessions?.expectedSlots ?? "—"} source slots · {shadWindowCoverage.sessions?.readyPoints ?? "—"}/{shadWindowCoverage.sessions?.requestedPoints ?? "—"} Formula READY · Traffic {shadWindowCoverage.traffic?.observedSlots ?? "—"}/{shadWindowCoverage.traffic?.expectedSlots ?? "—"} source slots · {shadWindowCoverage.traffic?.readyPoints ?? "—"}/{shadWindowCoverage.traffic?.requestedPoints ?? "—"} Formula READY. The raw observed line remains visible even when an individual model point is not READY.
+          </p>
         )}
         {error && <p role="alert" aria-live="polite" style={{ color: "var(--red)", fontSize: 12 }}>
           <AlertCircle size={14} /> {data ? "Refresh failed. Showing the last successful snapshot. " : ""}{error}

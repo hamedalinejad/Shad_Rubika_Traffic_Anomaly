@@ -30,6 +30,13 @@ type ModelPoint = {
   lower_80: number | null;
   upper_80: number | null;
   z: number | null;
+  spike_score?: number | null;
+  spike_detected?: boolean;
+  spike_direction?: string;
+  spike_step_log1p?: number | null;
+  spike_reference_step_log1p?: number | null;
+  spike_deviation_log1p?: number | null;
+  spike_scale_log1p?: number | null;
   abs_z?: number | null;
   base?: number | null;
   level?: number | null;
@@ -49,6 +56,7 @@ type ModelPoint = {
   status: string;
 };
 type SeriesInput = {
+  series_id?: string | null;
   label: string;
   unit?: string;
   semantic?: string;
@@ -440,14 +448,17 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const livePoints = useMemo(() => (series.formula_v3_points || [])
     .filter((point) => Number.isFinite(point.timestamp_ms))
     .sort((a, b) => a.timestamp_ms - b.timestamp_ms), [series.formula_v3_points]);
-  const liveReadyPoints = useMemo(
-    () => livePoints.filter((point) => point.status === "READY" && finite(point.expected)),
-    [livePoints],
-  );
   const historicalPoints = useMemo(() => (series.formula_v3_historical_points || [])
     .filter((point) => Number.isFinite(point.timestamp_ms))
     .sort((a, b) => a.timestamp_ms - b.timestamp_ms), [series.formula_v3_historical_points]);
-  const useHistoricalArtifact = !frozenMode && historicalPoints.length > 0 && liveReadyPoints.length === 0;
+  // Prefer the requested live window whenever live model points exist, even
+  // during calibration warm-up. A saved historical artifact must not replace
+  // the current six-hour window merely because those live points are not READY.
+  const hasLiveObservations = (series.points || []).some((point) =>
+    Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value)
+  );
+  const useHistoricalArtifact = !frozenMode && livePoints.length === 0 &&
+    !hasLiveObservations && historicalPoints.length > 0;
   const points = useMemo(
     () => frozenMode ? frozenPoints : useHistoricalArtifact ? historicalPoints : livePoints,
     [frozenMode, frozenPoints, useHistoricalArtifact, historicalPoints, livePoints],
@@ -460,7 +471,9 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     ? series.formula_v3_frozen_meta || {}
     : useHistoricalArtifact
       ? (series.formula_v3_meta?.diagnostics as Record<string, unknown> | undefined) || {}
-      : (series.formula_v3_live_meta?.diagnostics as Record<string, unknown> | undefined) || {};  const levelParameters = diagnostics.effective_level_parameters as Record<string, unknown> | undefined;
+      : (series.formula_v3_live_meta?.diagnostics as Record<string, unknown> | undefined) || {};
+  const isSessionsSeries = series.series_id === "SHAD_RUBIKA_SESSIONS";
+  const levelParameters = diagnostics.effective_level_parameters as Record<string, unknown> | undefined;
   const levelProfileText = levelParameters &&
     finite(levelParameters.window_hours) &&
     finite(levelParameters.exclusion_hours) &&
@@ -473,21 +486,45 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     (series.points || []).filter((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value))
       .map((point) => [point.timestamp_ms, point.value] as const),
   ), [series.points]);
-  const chartRows = useMemo(() => drawable.map((point) => ({
-    point,
-    actual: liveByTime.get(point.timestamp_ms) ?? (finite(point.actual) ? point.actual : null),
-    time: toChartTime(point.timestamp_ms),
-  })), [drawable, liveByTime]);
-  const latest = drawable.length ? drawable[drawable.length - 1] : points[points.length - 1];
+  const chartRows = useMemo(() => {
+    const modelByTime = new Map<number, ModelPoint>();
+    for (const point of points) modelByTime.set(point.timestamp_ms, point);
+    const allTimes = new Set<number>(frozenMode
+      ? points.map((point) => point.timestamp_ms)
+      : [...liveByTime.keys(), ...points.map((point) => point.timestamp_ms)]
+    );
+    return [...allTimes].sort((a, b) => a - b).map((timestamp) => {
+      const point: ModelPoint = modelByTime.get(timestamp) || {
+        timestamp_ms: timestamp,
+        expected: null,
+        lower_50: null,
+        upper_50: null,
+        lower_80: null,
+        upper_80: null,
+        z: null,
+        status: "MODEL_UNAVAILABLE",
+      };
+      return {
+        point,
+        actual: liveByTime.get(timestamp) ?? (finite(point.actual) ? point.actual : null),
+        time: toChartTime(timestamp),
+      };
+    });
+  }, [points, liveByTime, frozenMode]);
+  const latest = frozenMode
+    ? (drawable.length ? drawable[drawable.length - 1] : chartRows[chartRows.length - 1]?.point)
+    : (chartRows.length ? chartRows[chartRows.length - 1].point : points[points.length - 1]);
   const latestTimestamp = latest?.timestamp_ms ?? 0;
   const pointBandMultiplier = latest?.outer_band_multiplier;
   const diagnosticBandMultiplier = diagnostics.outer_band_multiplier;
   const outerBandMultiplier = finite(pointBandMultiplier)
     ? pointBandMultiplier
     : finite(diagnosticBandMultiplier) ? diagnosticBandMultiplier : 1;
-  const outerBandLabel = `Outer empirical band · q80 × ${outerBandMultiplier.toFixed(2)}`;
   const chartInput = useMemo(() => ({
-    bands: chartRows.map(({ point, time }) => ({
+    bands: chartRows.filter(({ point }) =>
+      finite(point.lower_50) && finite(point.upper_50) &&
+      finite(point.lower_80) && finite(point.upper_80)
+    ).map(({ point, time }) => ({
       time,
       timestamp_ms: point.timestamp_ms,
       lower50: point.lower_50,
@@ -495,13 +532,25 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       lower80: point.lower_80,
       upper80: point.upper_80,
     })),
-    expected: chartRows.map(({ point, time }) => ({ time, value: point.expected as number })),
+    expected: chartRows.filter(({ point }) => finite(point.expected))
+      .map(({ point, time }) => ({ time, value: point.expected as number })),
     observed: chartRows.filter((row) => finite(row.actual))
       .map((row) => ({ time: row.time, value: row.actual as number })),
     z: chartRows.filter((row) => finite(row.point.z)).map(({ point, time }) => ({
       time,
       value: Math.max(-8, Math.min(8, point.z as number)),
     })),
+    spikeScore: isSessionsSeries ? chartRows.filter((row) => finite(row.point.spike_score))
+      .map(({ point, time }) => ({
+        time,
+        value: Math.max(-8, Math.min(8, point.spike_score as number)),
+      })) : [],
+    spikeUp: isSessionsSeries ? chartRows.filter((row) =>
+      row.point.spike_detected === true && row.point.spike_direction === "UP" && finite(row.actual)
+    ).map(({ actual, time }) => ({ time, value: actual as number })) : [],
+    spikeDown: isSessionsSeries ? chartRows.filter((row) =>
+      row.point.spike_detected === true && row.point.spike_direction === "DOWN" && finite(row.actual)
+    ).map(({ actual, time }) => ({ time, value: actual as number })) : [],
     zM50Upper: chartRows.filter((row) => finite(row.point.m50))
       .map(({ point, time }) => ({ time, value: point.m50 as number })),
     zM50Lower: chartRows.filter((row) => finite(row.point.m50))
@@ -512,7 +561,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       .map(({ point, time }) => ({ time, value: -(point.m80 as number) })),
     firstTime: chartRows[0]?.time ?? null,
     lastTime: chartRows[chartRows.length - 1]?.time ?? null,
-  }), [chartRows]);
+  }), [chartRows, isSessionsSeries]);
   const canUseLogScale = useMemo(() => {
     const chartYValues = [
       ...chartInput.expected.map(point => point.value),
@@ -528,7 +577,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const zChartRef = useRef<IChartApi | null>(null);
   const expectedSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const observedSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const spikeUpSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const spikeDownSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const zSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const zSpikeSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const zUpperGuideRef = useRef<ISeriesApi<"Line"> | null>(null);
   const zLowerGuideRef = useRef<ISeriesApi<"Line"> | null>(null);
   const zZeroGuideRef = useRef<ISeriesApi<"Line"> | null>(null);
@@ -659,13 +711,41 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       },
       priceFormat: { type: "custom", minMove: 0.000001, formatter: (price: number) => formatMetric(price, series.unit) },
     });
+    const spikeUp = main.addSeries(LineSeries, {
+      color: "#dc2626",
+      lineWidth: 1,
+      lineVisible: false,
+      pointMarkersVisible: true,
+      pointMarkersRadius: 5,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      crosshairMarkerVisible: false,
+    });
+    const spikeDown = main.addSeries(LineSeries, {
+      color: "#2563eb",
+      lineWidth: 1,
+      lineVisible: false,
+      pointMarkersVisible: true,
+      pointMarkersRadius: 5,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      crosshairMarkerVisible: false,
+    });
     const z = zChart.addSeries(LineSeries, {
       color: "#7c3aed",
       lineWidth: 2,
       lastValueVisible: true,
       priceLineVisible: false,
       crosshairMarkerVisible: true,
-      title: "Z-Score",
+      title: "Baseline Z-Score",
+    });
+    const zSpike = zChart.addSeries(LineSeries, {
+      color: "#f59e0b",
+      lineWidth: 2,
+      lineStyle: LineStyle.Dotted,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      crosshairMarkerVisible: false,
     });
     const upperGuide = zChart.addSeries(LineSeries, {
       color: "#d97706",
@@ -727,7 +807,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
 
     expectedSeriesRef.current = expected;
     observedSeriesRef.current = observed;
+    spikeUpSeriesRef.current = spikeUp;
+    spikeDownSeriesRef.current = spikeDown;
     zSeriesRef.current = z;
+    zSpikeSeriesRef.current = zSpike;
     zUpperGuideRef.current = upperGuide;
     zLowerGuideRef.current = lowerGuide;
     zZeroGuideRef.current = zeroGuide;
@@ -766,6 +849,14 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         crosshairSync = true;
         zChart.setCrosshairPosition(Math.max(-8, Math.min(8, point.z)), param.time as UTCTimestamp, z);
         crosshairSync = false;
+      } else if (finite(point.spike_score) && zSpikeSeriesRef.current) {
+        crosshairSync = true;
+        zChart.setCrosshairPosition(
+          Math.max(-8, Math.min(8, point.spike_score)),
+          param.time as UTCTimestamp,
+          zSpikeSeriesRef.current,
+        );
+        crosshairSync = false;
       } else {
         zChart.clearCrosshairPosition();
       }
@@ -803,7 +894,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       zChartRef.current = null;
       expectedSeriesRef.current = null;
       observedSeriesRef.current = null;
+      spikeUpSeriesRef.current = null;
+      spikeDownSeriesRef.current = null;
       zSeriesRef.current = null;
+      zSpikeSeriesRef.current = null;
       zUpperGuideRef.current = null;
       zLowerGuideRef.current = null;
       zZeroGuideRef.current = null;
@@ -820,7 +914,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     const zChart = zChartRef.current;
     const expected = expectedSeriesRef.current;
     const observed = observedSeriesRef.current;
+    const spikeUp = spikeUpSeriesRef.current;
+    const spikeDown = spikeDownSeriesRef.current;
     const z = zSeriesRef.current;
+    const zSpike = zSpikeSeriesRef.current;
     const zUpper = zUpperGuideRef.current;
     const zLower = zLowerGuideRef.current;
     const zZero = zZeroGuideRef.current;
@@ -829,14 +926,17 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     const zM80Upper = zM80UpperRef.current;
     const zM80Lower = zM80LowerRef.current;
     const band = bandPrimitiveRef.current;
-    if (!main || !zChart || !expected || !observed || !z || !zUpper || !zLower || !zZero ||
-        !zM50Upper || !zM50Lower || !zM80Upper || !zM80Lower || !band) return;
+    if (!main || !zChart || !expected || !observed || !spikeUp || !spikeDown || !z || !zSpike ||
+        !zUpper || !zLower || !zZero || !zM50Upper || !zM50Lower || !zM80Upper || !zM80Lower || !band) return;
 
     const previousRange = main.timeScale().getVisibleRange();
     expected.setData(chartInput.expected);
     observed.setData(chartInput.observed);
+    spikeUp.setData(chartInput.spikeUp);
+    spikeDown.setData(chartInput.spikeDown);
     band.setData(chartInput.bands);
     z.setData(chartInput.z);
+    zSpike.setData(chartInput.spikeScore);
 
     const guideData = chartInput.firstTime !== null && chartInput.lastTime !== null
       ? chartInput.firstTime === chartInput.lastTime
@@ -880,6 +980,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   useEffect(() => {
     expectedSeriesRef.current?.applyOptions({ visible: showExpected });
     observedSeriesRef.current?.applyOptions({ visible: showObserved });
+    spikeUpSeriesRef.current?.applyOptions({ visible: showObserved });
+    spikeDownSeriesRef.current?.applyOptions({ visible: showObserved });
     zM50UpperRef.current?.applyOptions({ visible: show50 });
     zM50LowerRef.current?.applyOptions({ visible: show50 });
     zM80UpperRef.current?.applyOptions({ visible: show80 });
@@ -895,7 +997,11 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   // point. Calculate them only when the underlying chart data changes, not on
   // every pointer move / local UI state update.
   const validation = useMemo(() => {
-    const matched = chartRows.filter((row) => row.actual !== null);
+    const matched = chartRows.filter((row) =>
+      row.actual !== null &&
+      (frozenMode ? row.point.status === "FROZEN_TEST" : row.point.status === "READY") &&
+      finite(row.point.expected)
+    );
     let absoluteErrorSum = 0;
     let squaredErrorSum = 0;
     let errorSum = 0;
@@ -918,6 +1024,12 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     let zRecomputeMismatches = 0;
     let zBand80ParityChecked = 0;
     let zBand80ParityMismatches = 0;
+    const spikeRows = chartRows.filter((row) => row.point.spike_detected === true);
+    const spikeUpCount = spikeRows.filter((row) => row.point.spike_direction === "UP").length;
+    const spikeDownCount = spikeRows.filter((row) => row.point.spike_direction === "DOWN").length;
+    const spikeScoreMagnitudes = chartRows.map((row) => row.point.spike_score)
+      .filter(finite).map((value) => Math.abs(value));
+    const maxAbsSpikeScore = spikeScoreMagnitudes.length ? Math.max(...spikeScoreMagnitudes) : null;
     for (const row of matched) {
       const point = row.point;
       const actual = row.actual as number;
@@ -988,9 +1100,13 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       zRecomputeMismatches,
       zBand80ParityChecked,
       zBand80ParityMismatches,
+      spikeDetectedCount: spikeRows.length,
+      spikeUpCount,
+      spikeDownCount,
+      maxAbsSpikeScore,
       zRecomputeLabel: zRecomputeChecked ? `${zRecomputeChecked - zRecomputeMismatches}/${zRecomputeChecked} MATCH` : "—",
       zBand80ParityLabel: zBand80ParityChecked ? `${zBand80ParityChecked - zBand80ParityMismatches}/${zBand80ParityChecked} MATCH` : "—",
-      zMedian: median(chartRows.map((row) => row.point.z).filter(finite)),
+      zMedian: median(matched.map((row) => row.point.z).filter(finite)),
       absZ95: quantile(absZValues, 0.95),
       outsideAbove,
       outsideBelow,
@@ -1001,11 +1117,12 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       medianSigma: median(sigmaValues),
       medianAbsZ: median(absZValues),
     };
-  }, [chartRows]);
+  }, [chartRows, frozenMode]);
   const {
     matchedCount, coverage50, coverage80, bias, mae, rmse, wape,
     benchmarkWape, formulaBenchmarkWape, benchmarkImprovement, benchmarkSamples,
     zRecomputeLabel, zBand80ParityLabel, zRecomputeMismatches, zBand80ParityMismatches,
+    spikeDetectedCount, spikeUpCount, spikeDownCount, maxAbsSpikeScore,
     zMedian, absZ95,
     outsideAbove, outsideBelow, samples50, samples80,
     medianM50, medianM80, medianSigma, medianAbsZ,
@@ -1013,11 +1130,15 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const segments = useMemo(() => buildSegmentStats(drawable, liveByTime), [drawable, liveByTime]);
   const latestDirection = selectedActual === null || !selected
     ? "NO LIVE MATCH"
-    : finite(selected.upper_80) && selectedActual > selected.upper_80
-      ? "ABOVE OUTER BAND"
-      : finite(selected.lower_80) && selectedActual < selected.lower_80
-        ? "BELOW OUTER BAND"
-        : "WITHIN OUTER BAND";
+    : selected.status !== "READY" && !finite(selected.upper_80)
+      ? selected.status.replace(/_/g, " ")
+      : finite(selected.upper_80) && selectedActual > selected.upper_80
+        ? "ABOVE OUTER BAND"
+        : finite(selected.lower_80) && selectedActual < selected.lower_80
+          ? "BELOW OUTER BAND"
+          : finite(selected.upper_80) && finite(selected.lower_80)
+            ? "WITHIN OUTER BAND"
+            : "BANDS NOT READY";
   const selectedZBandStatus = selected && finite(selected.z) && finite(selected.m50) && finite(selected.m80)
     ? Math.abs(selected.z) > 3
       ? Math.abs(selected.z) <= selected.m80
@@ -1028,7 +1149,9 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         : Math.abs(selected.z) <= selected.m80
           ? "WITHIN OUTER BAND · OUTSIDE 50%"
           : "OUTSIDE OUTER BAND · INSIDE ±3σ GUARDRAIL"
-    : "CALIBRATION UNAVAILABLE";
+    : selected && finite(selected.z)
+      ? "Z AVAILABLE · CALIBRATION WARMUP"
+      : "CALIBRATION UNAVAILABLE";
 
   const beginRangeSelection = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -1259,6 +1382,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <button type="button" aria-pressed={show50} title="Show or hide the calibrated 50% band" onClick={() => setShow50((value) => !value)}><i className="band50" />50% band</button>
         <button type="button" aria-pressed={show80} title="Show or hide the outer empirical band" onClick={() => setShow80((value) => !value)}><i className="band80" />Outer band</button>
         <button type="button" aria-pressed={showZ} title="Show or hide the lower Z-Score chart" onClick={() => setShowZ((value) => !value)}><i className="zscore" />Z-Score</button>
+        {isSessionsSeries && <span className="formula-v3-spike-legend"><i className="up" /><i className="down" /> Up-spike / down-drop markers</span>}
       </div>
 
       <div className="formula-v3-main-wrapper">
@@ -1289,14 +1413,17 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       {showZ && (
         <>
           <div className="formula-v3-z-heading">
-            <strong>WALK-FORWARD Z-SCORE</strong>
-            <span>Dynamic ±m50 / ±effective m80 limits match the bands above; ±3σ remains a separate guardrail</span>
+            <strong>{isSessionsSeries ? "BASELINE Z-SCORE + SESSION IMPULSE" : "WALK-FORWARD Z-SCORE"}</strong>
+            <span>{isSessionsSeries
+              ? "Purple · historical Baseline Z (m50/m80 apply here)  |  Amber · short-term impulse score (independent local scale)"
+              : "Dynamic ±m50 / ±effective m80 limits match the bands above; ±3σ remains a separate guardrail"}</span>
           </div>
           <div className="formula-v3-z-legend" aria-label="Z-score reference limits">
             <span><i className="z-m50" /> ±m50 · calibrated 50%</span>
             <span><i className="z-m80" /> ±effective m80 · outer band</span>
-            <span><i className="z-guardrail" /> ±3σ · guardrail only</span>
+            <span><i className="z-guardrail" /> {isSessionsSeries ? "±3 · baseline Z guardrail" : "±3σ · guardrail only"}</span>
             <span><i className="z-center" /> 0 · expected level</span>
+            {isSessionsSeries && <span><i className="z-spike" /> Short-term impulse · ±3 local threshold</span>}
           </div>
         </>
       )}
@@ -1311,7 +1438,13 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <div><span>EXPECTED</span><strong>{formatMetric(selected?.expected, series.unit)}</strong></div>
         <div><span>50% BAND</span><strong>{formatMetric(selected?.lower_50, series.unit)} — {formatMetric(selected?.upper_50, series.unit)}</strong></div>
         <div><span>OUTER BAND</span><strong>{formatMetric(selected?.lower_80, series.unit)} — {formatMetric(selected?.upper_80, series.unit)}</strong></div>
-        <div><span>Z-SCORE</span><strong>{formatNumber(selected?.z)}σ</strong></div>
+        <div><span>BASELINE Z-SCORE</span><strong>{formatNumber(selected?.z)}σ</strong></div>
+        {isSessionsSeries && <>
+          <div><span>SHORT-TERM IMPULSE</span><strong>{formatNumber(selected?.spike_score)} local σ</strong></div>
+          <div><span>SESSION SPIKE EVENT</span><strong>{selected?.spike_detected ? (selected.spike_direction === "UP" ? "UPWARD SPIKE" : "SUDDEN DROP") : "NO SPIKE DETECTED"}</strong></div>
+          <div><span>2-MINUTE CHANGE</span><strong>{finite(selected?.spike_step_log1p) ? formatPercent(Math.expm1(selected?.spike_step_log1p as number) * 100) : "—"}</strong></div>
+          <div><span>EXCESS VS RECENT TREND</span><strong>{finite(selected?.spike_deviation_log1p) ? formatPercent(Math.expm1(selected?.spike_deviation_log1p as number) * 100) : "—"}</strong></div>
+        </>}
         <div><span>Z VS CALIBRATED LIMITS</span><strong>{selectedZBandStatus}</strong></div>
         <div><span>BASE · LOG1P</span><strong>{formatNumber(selected?.base)}</strong></div>
         <div><span>LEVEL · LOG1P</span><strong>{formatNumber(selected?.level)}</strong></div>
@@ -1344,6 +1477,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
               <div><span>MEDIAN Z</span><strong>{formatNumber(zMedian)}σ</strong></div>
               <div><span>P95 ABSOLUTE Z</span><strong>{formatNumber(absZ95)}σ</strong></div>
               <div><span>OUTSIDE OUTER BAND · ABOVE / BELOW</span><strong>{outsideAbove} / {outsideBelow}</strong></div>
+              {isSessionsSeries && <div><span>SHORT-TERM SPIKES · UP / DOWN</span><strong>{spikeDetectedCount} · {spikeUpCount} / {spikeDownCount}</strong><small>Past-only local impulse detector · max |score| {formatNumber(maxAbsSpikeScore)}σ</small></div>}
             </div>
           </section>
 

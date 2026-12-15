@@ -126,7 +126,7 @@ class FormulaV3DashboardTuningTests(unittest.TestCase):
         source = (ROOT / "web-dashboard" / "src" / "FormulaV3AnalysisChart.tsx").read_text(encoding="utf-8")
         validation_start = source.index("const validation = useMemo")
         return_start = source.index("return {", validation_start)
-        return_end = source.index("}, [chartRows])", return_start)
+        return_end = source.index("}, [chartRows, frozenMode])", return_start)
         returned = source[return_start:return_end]
         destructure_start = source.index("const {", return_end)
         destructure_end = source.index("} = validation", destructure_start)
@@ -144,6 +144,43 @@ class FormulaV3DashboardTuningTests(unittest.TestCase):
         self.assertIn('aria-label="Pan time window right"', source)
         self.assertIn('role="toolbar"', source)
         self.assertIn('className="formula-v3-control-group"', source)
+
+
+    def test_six_hour_live_window_is_requested_and_raw_points_are_not_hidden_by_model_warmup(self):
+        page = (ROOT / "web-dashboard" / "src" / "SourceDashboardPage.tsx").read_text(encoding="utf-8")
+        api = (ROOT / "web-dashboard" / "dashboard_api" / "phase_d_api.py").read_text(encoding="utf-8")
+        chart = (ROOT / "web-dashboard" / "src" / "FormulaV3AnalysisChart.tsx").read_text(encoding="utf-8")
+
+        self.assertIn('useState("6")', page)
+        self.assertIn("const rangeToMs = rangeEndMs ?? Date.now();", page)
+        self.assertIn("const rangeFromMs = rangeToMs - rangeDurationMs;", page)
+        self.assertIn("isShadRubika ? rangeFromMs : undefined", page)
+        self.assertIn("isShadRubika ? rangeToMs : undefined", page)
+        self.assertIn("lower_ms=from_ms, upper_ms=to_ms", api)
+        self.assertIn("...liveByTime.keys()", chart)
+        self.assertIn("observed: chartRows.filter((row) => finite(row.actual))", chart)
+        self.assertIn("livePoints.length === 0 &&", chart)
+        self.assertIn("!hasLiveObservations && historicalPoints.length > 0", chart)
+        self.assertIn('frozenMode ? row.point.status === "FROZEN_TEST" : row.point.status === "READY"', chart)
+
+    def test_sessions_have_separate_short_term_impulse_signal_without_replacing_baseline_z(self):
+        live = (ROOT / "web-dashboard" / "dashboard_api" / "web_dashboard_live_formula_v3.py").read_text(encoding="utf-8")
+        chart = (ROOT / "web-dashboard" / "src" / "FormulaV3AnalysisChart.tsx").read_text(encoding="utf-8")
+        helper = (ROOT / "src" / "session_spike.py").read_text(encoding="utf-8")
+
+        self.assertIn('series_id == "SHAD_RUBIKA_SESSIONS"', live)
+        self.assertIn("_CACHE_MODEL_REVISION = 16", live)
+        self.assertIn("compute_session_spike_signal", live)
+        self.assertIn("spike_detected", live)
+        self.assertIn('const isSessionsSeries = series.series_id === "SHAD_RUBIKA_SESSIONS"', chart)
+        self.assertIn("spikeScore: isSessionsSeries", chart)
+        self.assertIn("spikeUp.setData(chartInput.spikeUp)", chart)
+        self.assertIn("spikeDown.setData(chartInput.spikeDown)", chart)
+        self.assertIn("zSpike.setData(chartInput.spikeScore)", chart)
+        self.assertIn("prior_steps.append(current_step)", helper)
+        self.assertIn('"lookback_steps": 7', live)
+        self.assertIn('"lookback_minutes": 14', live)
+        self.assertIn('"minimum_history_steps": 5', live)
 
     def test_drag_selection_uses_plot_width_not_the_price_scale_width(self):
         source = (ROOT / "web-dashboard" / "src" / "FormulaV3AnalysisChart.tsx").read_text(encoding="utf-8")

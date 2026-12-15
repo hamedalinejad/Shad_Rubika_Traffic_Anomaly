@@ -26,6 +26,7 @@ import numpy as np
 import pandas as pd
 
 from src.baseline_v3_model import build_formula_v3_walk_forward
+from src.session_spike import compute_session_spike_signal
 
 _GRID_MS = 120_000
 _GRID_PHASE_MS = 60_000
@@ -33,7 +34,7 @@ _DAY_MS = 86_400_000
 _WEEK_MS = 7 * _DAY_MS
 _HISTORY_MS = 84 * _DAY_MS
 _CACHE_TAIL_ROWS = 6_000
-_CACHE_MODEL_REVISION = 15
+_CACHE_MODEL_REVISION = 16
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LOCK = threading.RLock()
 _ARTIFACT_CACHE: dict[str, tuple[int, int, str, list[dict[str, Any]]]] = {}
@@ -80,11 +81,15 @@ def _safe_point(row: Any) -> dict[str, Any]:
         "upper_80", "z", "abs_z", "base", "level", "sigma", "residual",
         "clean_residual", "expected_log1p", "value_log1p", "m50", "m80",
         "outer_band_multiplier", "reference_count", "reference_week_count", "level_sample_count",
-        "calibration_sample_count", "benchmark_last_week", "status",
+        "calibration_sample_count", "benchmark_last_week", "spike_score",
+        "spike_step_log1p", "spike_reference_step_log1p", "spike_deviation_log1p",
+        "spike_scale_log1p", "spike_detected", "spike_direction", "status",
     ):
         value = row.get(key)
-        if key == "status":
+        if key in {"status", "spike_direction"}:
             result[key] = str(value or "")
+        elif key == "spike_detected":
+            result[key] = bool(value) if value is not None else False
         elif value is None or not math.isfinite(float(value)):
             result[key] = None
         elif key in {"timestamp_ms", "reference_count", "reference_week_count", "level_sample_count", "calibration_sample_count"}:
@@ -878,6 +883,31 @@ def build_live_formula_v3_shadow(
                 frame = frame.sort_values("baseline_slot_timestamp_ms").reset_index(drop=True)
                 model, metadata = build_formula_v3_walk_forward(frame, config=formula_cfg)
                 diagnostics = dict(metadata.get("diagnostics") or {})
+                if series_id == "SHAD_RUBIKA_SESSIONS":
+                    # Add a separate, causal short-term impulse signal for Sessions.
+                    # It never changes Base, Level, Sigma, Expected, calibrated bands,
+                    # READY status, or the original historical Z-Score.
+                    spike_signal = compute_session_spike_signal(
+                        pd.to_numeric(frame["baseline_slot_timestamp_ms"], errors="coerce").to_numpy(dtype=np.int64),
+                        pd.to_numeric(frame["value"], errors="coerce").to_numpy(dtype=np.float64),
+                    )
+                    for column, values in spike_signal.items():
+                        model[column] = values
+                    detected_count = int(np.count_nonzero(spike_signal["spike_detected"]))
+                    diagnostics["session_spike_detection"] = {
+                        "enabled": True,
+                        "method": "past_only_robust_median_of_2m_log_changes",
+                        "lookback_steps": 7,
+                        "lookback_minutes": 14,
+                        "minimum_history_steps": 5,
+                        "scale_floor_log1p": 0.015,
+                        "minimum_deviation_log1p": 0.05,
+                        "threshold": 3.0,
+                        "detected_points": detected_count,
+                        "upward_points": int(np.count_nonzero(spike_signal["spike_direction"] == "UP")),
+                        "downward_points": int(np.count_nonzero(spike_signal["spike_direction"] == "DOWN")),
+                        "future_samples_used": 0,
+                    }
                 diagnostics.update({
                     "series_id": metadata.get("series_id") or series_id,
                     "algorithm_revision": metadata.get("algorithm_revision"),
