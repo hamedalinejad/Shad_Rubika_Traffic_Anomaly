@@ -39,8 +39,12 @@ type FormulaV3Point = {
   upper_80: number | null;
   z: number | null;
   spike_score?: number | null;
+  spike_detected_raw?: boolean;
   spike_detected?: boolean;
+  spike_raw_direction?: string;
   spike_direction?: string;
+  spike_recovery?: boolean;
+  spike_recovery_ratio?: number | null;
   spike_step_log1p?: number | null;
   spike_reference_step_log1p?: number | null;
   spike_deviation_log1p?: number | null;
@@ -126,6 +130,19 @@ type DcnPayload = {
   registry_series_count: number;
   ready_series_count: number;
   point_limit_per_series: number;
+  time_window?: {
+    from_ms?: number;
+    to_ms?: number;
+    duration_ms?: number;
+    follow_latest?: boolean;
+    anchor_timestamp_ms?: number | null;
+    latest_data_timestamp_ms?: number | null;
+    latest_data_by_series?: Record<string, number | null>;
+    latest_data_errors?: Record<string, string>;
+    previous_data_timestamp_ms?: number | null;
+    previous_data_by_series?: Record<string, number | null>;
+    previous_data_errors?: Record<string, string>;
+  } | null;
   panels: DcnPanel[];
 };
 
@@ -170,6 +187,11 @@ function timeLabel(value: number): string {
   }).format(date);
 }
 
+function positiveTimestamp(value: unknown): number | null {
+  const timestamp = Number(value);
+  return Number.isSafeInteger(timestamp) && timestamp > 0 ? timestamp : null;
+}
+
 type BandVisibility = { outer: boolean; inner: boolean; median: boolean };
 type BaselineThresholds = { abovePercent: number | null; belowPercent: number | null };
 type ThresholdInput = { above: string; below: string };
@@ -200,10 +222,14 @@ function Chart({
   series,
   bands = { outer: false, inner: false, median: false },
   thresholds = { abovePercent: null, belowPercent: null },
+  onNavigateWindow,
+  canNavigateLater = false,
 }: {
   series: DcnSeries[];
   bands?: BandVisibility;
   thresholds?: BaselineThresholds;
+  onNavigateWindow?: (direction: -1 | 1) => void;
+  canNavigateLater?: boolean;
 }) {
   const drawable = series.filter((item) =>
     item.points.some((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value)) ||
@@ -239,6 +265,8 @@ function Chart({
     bands={bands}
     thresholds={thresholds}
     label={itemLabelForChart(drawable)}
+    onNavigateWindow={onNavigateWindow}
+    canNavigateLater={canNavigateLater}
   />;
 }
 
@@ -391,7 +419,17 @@ function statusText(series: DcnSeries): string {
   return series.status.replace(/_/g, " ");
 }
 
-function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
+function PanelCard({
+  panel,
+  search,
+  onNavigateWindow,
+  canNavigateLater,
+}: {
+  panel: DcnPanel;
+  search: string;
+  onNavigateWindow?: (direction: -1 | 1) => void;
+  canNavigateLater?: boolean;
+}) {
   const visible = panel.series.filter((item) => {
     const q = search.trim().toLowerCase();
     return !q || [item.label, item.series_id, item.itemid].some((value) => String(value || "").toLowerCase().includes(q));
@@ -425,7 +463,12 @@ function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
             );
           })}
         </div>
-      ) : <Chart series={visible} bands={{ outer: false, inner: false, median: false }} />}
+      ) : <Chart
+        series={visible}
+        bands={{ outer: false, inner: false, median: false }}
+        onNavigateWindow={onNavigateWindow}
+        canNavigateLater={canNavigateLater}
+      />}
       <div className="dcn-legend">
         {visible.map((item, index) => (
           <div className="dcn-legend-item" key={(item.series_id || "unregistered") + "-" + item.itemid + "-" + index} title={item.reason || item.series_id || ""}>
@@ -736,7 +779,14 @@ function QueryAnalytics({
                   <small className="query-threshold-help">Enter a percentage; leave a field empty to hide its line. Limits follow the selected Baseline source at each timestamp.</small>
                 </div>
                 <div className="query-chart-plot">
-                  <Chart key={key + ":" + chartRangeKey} series={[displaySeries]} bands={bandVisibilityBySeries[key] || DEFAULT_BANDS} thresholds={thresholdValues} />
+                  <Chart
+                    key={key + ":" + chartRangeKey}
+                    series={[displaySeries]}
+                    bands={bandVisibilityBySeries[key] || DEFAULT_BANDS}
+                    thresholds={thresholdValues}
+                    onNavigateWindow={onNavigateWindow}
+                    canNavigateLater={historical}
+                  />
                 </div>
                 <section aria-label={"Formula v3 shadow analysis for " + series.label} style={{ borderTop: "1px solid var(--line)", paddingTop: 12, marginTop: 12, display: "grid", gap: 8 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -854,6 +904,15 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
   const formulaV3ItemsRef = useRef<Record<string, any>>({});
   const componentMounted = useRef(true);
 
+  const latestAvailableEndMs =
+    positiveTimestamp(data?.time_window?.latest_data_timestamp_ms) ??
+    positiveTimestamp(historyOverview?.latest_data_timestamp_ms) ??
+    positiveTimestamp(historyOverview?.window_end_ms) ??
+    Date.now();
+  const effectiveRangeEndMs = rangeEndMs ??
+    positiveTimestamp(data?.time_window?.to_ms) ??
+    latestAvailableEndMs;
+
   const requestShadWindowHours = useCallback((hours: number) => {
     if (!Number.isFinite(hours)) return;
     const boundedHours = Math.max(0.25, Math.min(168, hours));
@@ -863,13 +922,43 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
   const navigateShadWindow = useCallback((direction: -1 | 1) => {
     const durationMs = Number(rangeHours) * 60 * 60 * 1000;
     if (!Number.isFinite(durationMs) || durationMs <= 0) return;
-    const currentEnd = rangeEndMs ?? Date.now();
-    let nextEnd = currentEnd + direction * durationMs;
-    if (direction < 0 && historyOverview) {
-      nextEnd = Math.max(nextEnd, historyOverview.window_start_ms + durationMs);
+    const currentEnd = rangeEndMs ?? effectiveRangeEndMs;
+    const currentStart = currentEnd - durationMs;
+    let nextEnd: number;
+
+    if (direction < 0) {
+      const overviewPreviousTimestamp = (historyOverview?.series || [])
+        .flatMap((item) => item.points || [])
+        .reduce<number | null>((best, point) => {
+          const timestamp = Number(point.timestamp_ms);
+          return Number.isSafeInteger(timestamp) && timestamp > 0 && timestamp < currentStart &&
+            (best === null || timestamp > best) ? timestamp : best;
+        }, null);
+      const previousDataTimestamp =
+        positiveTimestamp(data?.time_window?.previous_data_timestamp_ms) ?? overviewPreviousTimestamp;
+      const previousWindowStart = currentStart - durationMs;
+      // If the immediately preceding full window contains any eligible data,
+      // end exactly at currentStart. Do not anchor to its last 2-minute sample:
+      // doing so would make two nominal 6-hour windows overlap almost entirely.
+      // If the whole adjacent window is empty, jump to the last real sample
+      // before it so the selected window lands on retained history.
+      nextEnd = previousDataTimestamp !== null && previousDataTimestamp >= previousWindowStart
+        ? currentStart
+        : previousDataTimestamp ?? currentStart;
+      if (historyOverview) {
+        nextEnd = Math.max(nextEnd, historyOverview.window_start_ms + durationMs);
+      }
+      setRangeEndMs(nextEnd);
+      return;
     }
-    setRangeEndMs(direction > 0 && nextEnd >= Date.now() - 30_000 ? null : nextEnd);
-  }, [rangeHours, rangeEndMs, historyOverview]);
+
+    nextEnd = currentEnd + durationMs;
+    if (nextEnd >= latestAvailableEndMs - 30_000) {
+      setRangeEndMs(null);
+    } else {
+      setRangeEndMs(nextEnd);
+    }
+  }, [rangeHours, rangeEndMs, effectiveRangeEndMs, latestAvailableEndMs, historyOverview, data]);
 
   const chartRangeKey = dashboardType === "shad-rubika"
     ? `${rangeHours}:${rangeEndMs ?? "latest"}`
@@ -935,8 +1024,11 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
           : await fetchSourceDashboard(
               dashboardType,
               Number(limit),
-              isShadRubika ? rangeFromMs : undefined,
-              isShadRubika ? rangeToMs : undefined,
+              isShadRubika && rangeEndMs !== null ? rangeFromMs : undefined,
+              isShadRubika && rangeEndMs !== null ? rangeToMs : undefined,
+              isShadRubika && rangeEndMs === null
+                ? { followLatest: true, windowHours: Number(rangeHours) }
+                : {},
             );
       if (requestId !== requestSequence.current) return;
       if (result.status !== "ok") throw new Error(result.error || "Source dashboard data is unavailable.");
@@ -1024,6 +1116,12 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
         }),
       }));
       setData({ ...result, panels: panelsWithBaselines } as DcnPayload);
+      const responseLatestTimestamp = Number(result.time_window?.latest_data_timestamp_ms);
+      if (Number.isSafeInteger(responseLatestTimestamp) && responseLatestTimestamp > 0) {
+        setHistoryOverview((previous) => previous
+          ? { ...previous, latest_data_timestamp_ms: responseLatestTimestamp }
+          : previous);
+      }
       setLastUpdatedAt(Date.now());
       setError("");
     } catch (reason) {
@@ -1045,6 +1143,25 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
   useEffect(() => {
     refreshCallback.current = refresh;
   }, [refresh]);
+
+  const hasTransientV4ReadIssue = useMemo(() => {
+    if (dashboardType !== "shad-rubika") return false;
+    return (data?.panels || []).some((panel) => (panel.series || []).some((series) =>
+      (series.series_id === "SHAD_RUBIKA_SESSIONS" || series.series_id === "SHAD_RUBIKA_TRAFFIC") &&
+      series.status === "source_unavailable" &&
+      /PermissionError|access is denied|sharing violation|unable to open database file/i.test(String(series.reason || ""))
+    ));
+  }, [dashboardType, data?.panels]);
+
+  useEffect(() => {
+    if (!hasTransientV4ReadIssue) return;
+    // Startup-time Windows/SQLite sharing contention should not leave the
+    // operator staring at an empty Sessions panel until the normal 2-minute poll.
+    const timer = window.setTimeout(() => {
+      void refresh({ includeShadow: true });
+    }, 8_000);
+    return () => window.clearTimeout(timer);
+  }, [hasTransientV4ReadIssue, lastUpdatedAt, refresh]);
 
   useEffect(() => {
     void refresh({ includeShadow: true });
@@ -1163,7 +1280,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
           <button type="button" onClick={() => void refresh({ includeShadow: true })} disabled={loading}><RefreshCw size={14} /> {loading ? "Refreshing…" : "Refresh"}</button>
         </div>
         {dashboardType === "shad-rubika" && (
-          <p className="dcn-source-note">Historical source: Collector V4 Hot + Cold SQLite · {rangeEndMs === null ? "Latest" : "Historical"} {rangeWindowLabel.toLowerCase()} window · {timeLabel((rangeEndMs ?? Date.now()) - Number(rangeHours) * 3600000)} — {timeLabel(rangeEndMs ?? Date.now())} Iran · use Earlier / Later or the chart edge arrows to navigate retained history.</p>
+          <p className="dcn-source-note">Historical source: Collector V4 Hot + Cold SQLite · {rangeEndMs === null ? "Following latest stored data" : "Historical"} {rangeWindowLabel.toLowerCase()} window · {timeLabel(effectiveRangeEndMs - Number(rangeHours) * 3600000)} — {timeLabel(effectiveRangeEndMs)} Iran · earlier navigation skips empty data gaps and opens the previous available history window.</p>
         )}
         {dashboardType === "shad-rubika" && shadSlotAlignment && (
           <p className="dcn-source-note">SERIES SLOT ALIGNMENT · Sessions {shadSlotAlignment.sessions.toLocaleString("en-US")} slots · Traffic {shadSlotAlignment.traffic.toLocaleString("en-US")} slots · shared {shadSlotAlignment.common.toLocaleString("en-US")} · Sessions-only {shadSlotAlignment.sessionsOnly.toLocaleString("en-US")} · Traffic-only {shadSlotAlignment.trafficOnly.toLocaleString("en-US")}. Formula V3 matches observations by canonical 2-minute slot.</p>
@@ -1179,6 +1296,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
         <p className="dcn-source-note" aria-live="polite">
           {lastUpdatedAt ? "Last successful refresh · " + timeLabel(lastUpdatedAt) + " IRAN" : loading ? "Loading the first source snapshot…" : "No successful source snapshot yet"}
           {loading && data ? " · Refreshing in background" : ""}
+          {hasTransientV4ReadIssue ? " · Temporary Collector V4 file-access contention · retrying automatically" : ""}
         </p>
         <div className="dcn-summary">
           <div className="dcn-summary-card"><span>GRAFANA PANELS</span><strong>{data?.panel_count ?? "—"}</strong><small>Source panel layout</small></div>
@@ -1192,9 +1310,9 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
         {dashboardType === "shad-rubika" && historyOverview && (
           <HistoryNavigator
             overview={historyOverview}
-            selectedFromMs={(rangeEndMs ?? historyOverview.window_end_ms) - Number(rangeHours) * 60 * 60 * 1000}
-            selectedToMs={rangeEndMs ?? historyOverview.window_end_ms}
-            onSelectWindowEnd={(timestamp) => setRangeEndMs(timestamp >= Date.now() - 30000 ? null : timestamp)}
+            selectedFromMs={effectiveRangeEndMs - Number(rangeHours) * 60 * 60 * 1000}
+            selectedToMs={effectiveRangeEndMs}
+            onSelectWindowEnd={(timestamp) => setRangeEndMs(timestamp >= latestAvailableEndMs - 30_000 ? null : timestamp)}
           />
         )}
         {dashboardType === "shad-rubika" && historyOverviewError && (
@@ -1205,9 +1323,11 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
         <div className="dcn-panel-grid">
           {filteredPanels.map((panel) => (
             <PanelCard
-              key={panel.panel_id}
+              key={panel.panel_id + ":" + chartRangeKey}
               panel={panel}
               search={search}
+              onNavigateWindow={dashboardType === "shad-rubika" ? navigateShadWindow : undefined}
+              canNavigateLater={rangeEndMs !== null}
             />
           ))}
           {filteredPanels.length === 0 && <div className="dcn-empty-chart">No panels or signals match this filter.</div>}

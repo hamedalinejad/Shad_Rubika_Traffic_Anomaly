@@ -48,9 +48,23 @@ class GraphStore:
         """Acquire an OS-released per-graph file lock."""
         lock_path = self.root / filename
         lock_path.parent.mkdir(parents=True, exist_ok=True)
-        handle = open(lock_path, "a+b")
         locked = False
         deadline = time.monotonic() + max(0.0, float(wait_seconds))
+        handle = None
+        # Windows security scanners and short-lived exclusive file handles can
+        # deny the initial open itself (before msvcrt.locking is reached). Retry
+        # that transient access failure within the same bounded lock deadline.
+        open_deadline = min(deadline, time.monotonic() + 8.0)
+        while handle is None:
+            try:
+                handle = open(lock_path, "a+b")
+            except OSError as exc:
+                winerror = getattr(exc, "winerror", None)
+                transient_access = isinstance(exc, PermissionError) or winerror in {5, 32, 33}
+                remaining = open_deadline - time.monotonic()
+                if not transient_access or remaining <= 0:
+                    raise
+                time.sleep(min(0.1, remaining))
         try:
             if os.name == "nt":
                 import msvcrt

@@ -134,10 +134,15 @@ export async function fetchSourceDashboard(
   limit = 180,
   fromMs?: number,
   toMs?: number,
+  options: { followLatest?: boolean; windowHours?: number } = {},
 ): Promise<any> {
   const qs = new URLSearchParams({ source, limit: String(limit) });
   if (fromMs !== undefined) qs.set("from_ms", String(fromMs));
   if (toMs !== undefined) qs.set("to_ms", String(toMs));
+  if (options.followLatest) {
+    qs.set("follow_latest", "1");
+    qs.set("window_hours", String(options.windowHours ?? 6));
+  }
   return fetchJson("/api/source-dashboard?" + qs.toString());
 }
 

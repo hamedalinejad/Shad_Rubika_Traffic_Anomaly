@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 
 type OverviewPoint = { timestamp_ms: number; value: number };
-type OverviewSeries = { series_id: string; label: string; points: OverviewPoint[] };
+type OverviewSeries = { series_id: string; label: string; latest_timestamp_ms?: number | null; points: OverviewPoint[] };
 export type HistoryOverview = {
   status: string;
   window_start_ms: number;
   window_end_ms: number;
+  latest_data_timestamp_ms?: number | null;
   days: number;
   maximum_points_per_series: number;
   series: OverviewSeries[];
@@ -50,7 +51,7 @@ function linePath(points: OverviewPoint[], start: number, end: number, top: numb
 
 export function HistoryNavigator({ overview, selectedFromMs, selectedToMs, onSelectWindowEnd }: Props) {
   const start = overview.window_start_ms;
-  const end = overview.window_end_ms;
+  const end = overview.latest_data_timestamp_ms ?? overview.window_end_ms;
   const duration = Math.max(120_000, selectedToMs - selectedFromMs);
   const minEnd = Math.min(end, start + duration);
   const maxEnd = Math.max(minEnd, end);

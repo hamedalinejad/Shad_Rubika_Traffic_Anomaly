@@ -6,11 +6,13 @@ criterion. historical_backfill is explicitly model-eligible.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import math
 import os
 import sqlite3
+import time
 from collections import Counter
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -32,15 +34,72 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+_READ_RETRY_DELAYS_SECONDS = (0.10, 0.20, 0.40, 0.80, 1.20, 1.60)
+_TRANSIENT_WIN_ERRORS = {5, 32, 33}  # access denied / sharing / lock violation
+
+
+def _is_transient_file_access_error(exc: BaseException) -> bool:
+    if isinstance(exc, PermissionError):
+        return True
+    if isinstance(exc, OSError):
+        if getattr(exc, "winerror", None) in _TRANSIENT_WIN_ERRORS:
+            return True
+        if getattr(exc, "errno", None) in {errno.EACCES, errno.EPERM, errno.EBUSY, errno.EAGAIN}:
+            return True
+    if isinstance(exc, sqlite3.OperationalError):
+        code = getattr(exc, "sqlite_errorcode", None)
+        message = str(exc).casefold()
+        return code == getattr(sqlite3, "SQLITE_CANTOPEN", 14) or "unable to open database file" in message
+    return False
+
+
+def _stat_with_retry(path: Path):
+    last_error: BaseException | None = None
+    for attempt in range(len(_READ_RETRY_DELAYS_SECONDS) + 1):
+        try:
+            return path.stat()
+        except FileNotFoundError:
+            raise
+        except OSError as exc:
+            last_error = exc
+            if not _is_transient_file_access_error(exc) or attempt >= len(_READ_RETRY_DELAYS_SECONDS):
+                raise
+            time.sleep(_READ_RETRY_DELAYS_SECONDS[attempt])
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError(f"Unable to stat Collector V4 file: {path}")
+
+
 def _read_only(path: Path) -> sqlite3.Connection:
-    if not path.is_file():
-        raise FileNotFoundError(f"Collector V4 SQLite database is missing: {path}")
-    conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA query_only=ON")
-    conn.execute("PRAGMA busy_timeout=30000")
-    conn.execute("BEGIN")
-    return conn
+    """Open a stable read-only SQLite snapshot, retrying transient Windows sharing failures.
+
+    Collector V4 remains authoritative and read-only here. Retries are bounded;
+    persistent ACL/configuration errors are still surfaced to the dashboard.
+    """
+    last_error: BaseException | None = None
+    for attempt in range(len(_READ_RETRY_DELAYS_SECONDS) + 1):
+        conn: sqlite3.Connection | None = None
+        try:
+            _stat_with_retry(path)
+            conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("PRAGMA busy_timeout=30000")
+            conn.execute("BEGIN")
+            return conn
+        except (OSError, sqlite3.OperationalError) as exc:
+            last_error = exc
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            if not _is_transient_file_access_error(exc) or attempt >= len(_READ_RETRY_DELAYS_SECONDS):
+                raise
+            time.sleep(_READ_RETRY_DELAYS_SECONDS[attempt])
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError(f"Unable to open Collector V4 SQLite database: {path}")
 
 
 def _numeric_equal(left: Any, right: Any) -> bool:
@@ -91,7 +150,9 @@ def read_graph_revision_token(
     revisions: dict[str, int] = {}
     with store.data_snapshot_lock(wait_seconds=60):
         for path in (store.hot_path, store.cold_path):
-            if not path.is_file():
+            try:
+                _stat_with_retry(path)
+            except FileNotFoundError:
                 return None
             conn = _read_only(path)
             try:
@@ -130,6 +191,81 @@ def read_graph_revision_token(
     ).hexdigest()
 
 
+def latest_eligible_timestamp_ms(
+    graph: dict[str, Any],
+    *,
+    project_root: Path = ROOT,
+    now_ms: int | None = None,
+    before_ms: int | None = None,
+) -> int | None:
+    """Return the newest model-eligible source timestamp without scanning history.
+
+    When ``before_ms`` is supplied, return the newest eligible point strictly
+    before that boundary. The query uses the timestamp primary-key index in
+    each Hot/Cold store and applies the same quality, conflict, non-negative
+    and future-tolerance rules as read_graph_points. It is intended for
+    dashboard window anchoring/navigation, not for model inputs.
+    """
+    project_root = Path(project_root).resolve()
+    now_ms = int(now_ms if now_ms is not None else datetime.now(timezone.utc).timestamp() * 1000)
+    store = GraphStore(graph, root=project_root / "data" / "graphs", initialize=False)
+    excluded = tuple(sorted(EXCLUDED_QUALITY))
+    placeholders = ",".join("?" for _ in excluded)
+    candidates: list[int] = []
+
+    with store.data_snapshot_lock(wait_seconds=60):
+        for path in (store.hot_path, store.cold_path):
+            try:
+                _stat_with_retry(path)
+            except FileNotFoundError:
+                continue
+            conn = _read_only(path)
+            try:
+                columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(raw_points)")}
+                required = {"timestamp_ms", "value", "grid_status"}
+                if not required.issubset(columns):
+                    raise RuntimeError(
+                        f"{path} raw_points schema is missing {sorted(required - columns)}"
+                    )
+                has_conflicts = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='conflicts'"
+                ).fetchone() is not None
+                conflict_clause = (
+                    "AND NOT EXISTS (SELECT 1 FROM conflicts AS c "
+                    "WHERE c.timestamp_ms = p.timestamp_ms)"
+                    if has_conflicts else ""
+                )
+                boundary_clause = "AND p.timestamp_ms < ?" if before_ms is not None else ""
+                query = f"""
+                    SELECT p.timestamp_ms
+                    FROM raw_points AS p
+                    WHERE p.grid_status NOT IN ({placeholders})
+                      AND p.timestamp_ms > 0
+                      AND p.timestamp_ms <= ?
+                      {boundary_clause}
+                      AND p.value IS NOT NULL
+                      AND p.value >= 0
+                      AND p.value < ?
+                      {conflict_clause}
+                    ORDER BY p.timestamp_ms DESC
+                    LIMIT 1
+                """
+                parameters: tuple[Any, ...] = (
+                    *excluded,
+                    now_ms + FUTURE_TOLERANCE_MS,
+                    *((int(before_ms),) if before_ms is not None else ()),
+                    float.fromhex("0x1.fffffffffffffp+1023"),
+                )
+                row = conn.execute(query, parameters).fetchone()
+                if row is not None:
+                    candidates.append(int(row[0]))
+            finally:
+                conn.rollback()
+                conn.close()
+
+    return max(candidates) if candidates else None
+
+
 def read_graph_points(
     graph: dict[str, Any],
     *,
@@ -157,7 +293,7 @@ def read_graph_points(
             for path in databases:
                 conn = _read_only(path)
                 connections.append(conn)
-                stat = path.stat()
+                stat = _stat_with_retry(path)
                 file_stats[str(path.relative_to(project_root))] = {
                     "size_bytes": int(stat.st_size),
                     "modified_ns": int(stat.st_mtime_ns),

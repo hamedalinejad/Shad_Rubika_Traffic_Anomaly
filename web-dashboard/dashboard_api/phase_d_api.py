@@ -1607,7 +1607,13 @@ def api_rule_config_post(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def api_source_dashboard(
-    source: str, limit: int = 180, from_ms: int | None = None, to_ms: int | None = None,
+    source: str,
+    limit: int = 180,
+    from_ms: int | None = None,
+    to_ms: int | None = None,
+    *,
+    follow_latest: bool = False,
+    window_hours: float = 6.0,
 ) -> dict[str, Any]:
     """Reconstruct source dashboards; Shad/Rubika V4 series use the authoritative Hot/Cold stores."""
     definitions = {
@@ -1642,18 +1648,86 @@ def api_source_dashboard(
 
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     is_shad_rubika = source in {"shad-rubika", "shad", "rubika"}
+    v4_registry: dict[str, dict[str, Any]] = {}
+    latest_data_by_series: dict[str, int | None] = {}
+    latest_data_errors: dict[str, str] = {}
+    latest_data_timestamp_ms: int | None = None
     if is_shad_rubika:
-        # The Shad/Rubika page defaults to a navigable six-hour window. Its two
-        # Formula V4 series must never be read from the legacy Collector Bus.
+        # The dashboard follows the newest eligible Collector V4 source
+        # timestamp, not the wall-clock time or the time this process started.
+        # This keeps the last six hours visible after downtime/restarts.
         try:
-            from_ms = int(from_ms) if from_ms is not None else now_ms - 6 * 60 * 60 * 1000
-            to_ms = int(to_ms) if to_ms is not None else now_ms
+            from collector_v4.baseline_source import (
+                load_v4_registry,
+                latest_eligible_timestamp_ms,
+            )
+            v4_registry = load_v4_registry(ROOT)
+            for series_id in ("SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC"):
+                graph = v4_registry.get(series_id)
+                if graph is None:
+                    latest_data_by_series[series_id] = None
+                    continue
+                try:
+                    latest_data_by_series[series_id] = latest_eligible_timestamp_ms(
+                        graph, project_root=ROOT, now_ms=now_ms
+                    )
+                except Exception as exc:
+                    latest_data_by_series[series_id] = None
+                    latest_data_errors[series_id] = f"{type(exc).__name__}: {exc}"
+            available_latest = [
+                value for value in latest_data_by_series.values()
+                if isinstance(value, int) and value > 0
+            ]
+            latest_data_timestamp_ms = max(available_latest) if available_latest else None
+        except Exception as exc:
+            latest_data_errors["registry"] = f"{type(exc).__name__}: {exc}"
+
+        try:
+            if follow_latest:
+                if from_ms is not None or to_ms is not None:
+                    return {"status": "error", "error": "follow_latest cannot be combined with explicit from_ms/to_ms", "panels": []}
+                selected_hours = float(window_hours)
+                if not math.isfinite(selected_hours) or not 0.25 <= selected_hours <= 168:
+                    return {"status": "error", "error": "window_hours must be between 0.25 and 168", "panels": []}
+                duration_ms = int(round(selected_hours * 60 * 60 * 1000))
+                to_ms = latest_data_timestamp_ms if latest_data_timestamp_ms is not None else now_ms
+                from_ms = to_ms - duration_ms
+            else:
+                from_ms = int(from_ms) if from_ms is not None else now_ms - 6 * 60 * 60 * 1000
+                to_ms = int(to_ms) if to_ms is not None else now_ms
         except (TypeError, ValueError, OverflowError):
-            return {"status": "error", "error": "from_ms and to_ms must be epoch milliseconds", "panels": []}
+            return {"status": "error", "error": "from_ms, to_ms and window_hours must be valid time values", "panels": []}
         if from_ms <= 0 or to_ms <= from_ms or to_ms > now_ms + 120_000:
             return {"status": "error", "error": "invalid Shad/Rubika time range", "panels": []}
         if to_ms - from_ms > 7 * 86_400_000:
             return {"status": "error", "error": "A single Shad/Rubika chart window cannot exceed 7 days; navigate through adjacent windows.", "panels": []}
+
+    previous_data_by_series: dict[str, int | None] = {}
+    previous_data_errors: dict[str, str] = {}
+    previous_data_timestamp_ms: int | None = None
+    if is_shad_rubika and v4_registry:
+        from collector_v4.baseline_source import latest_eligible_timestamp_ms
+        for series_id in ("SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC"):
+            graph = v4_registry.get(series_id)
+            if graph is None:
+                previous_data_by_series[series_id] = None
+                continue
+            try:
+                previous_data_by_series[series_id] = latest_eligible_timestamp_ms(
+                    graph,
+                    project_root=ROOT,
+                    now_ms=now_ms,
+                    before_ms=int(from_ms),
+                )
+            except Exception as exc:
+                previous_data_by_series[series_id] = None
+                previous_data_errors[series_id] = f"{type(exc).__name__}: {exc}"
+        previous_candidates = [
+            value for value in previous_data_by_series.values()
+            if isinstance(value, int) and value > 0
+        ]
+        previous_data_timestamp_ms = max(previous_candidates) if previous_candidates else None
+
     try:
         limit = max(1, min(int(limit), 1000))
     except (TypeError, ValueError):
@@ -1705,8 +1779,8 @@ def api_source_dashboard(
             return result
         if is_shad_rubika and sid in {"SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"}:
             try:
-                from collector_v4.baseline_source import load_v4_registry, read_graph_points
-                graph = load_v4_registry(ROOT).get(sid)
+                from collector_v4.baseline_source import read_graph_points
+                graph = v4_registry.get(sid)
                 if graph is None:
                     raise RuntimeError(f"{sid} is missing from Collector V4 Registry.")
                 # V4 owns the authoritative semantics and display units for
@@ -2014,7 +2088,19 @@ def api_source_dashboard(
             "ready_series_count": sum(1 for item in cache.values() if item.get("status") == "ready"),
             "point_limit_per_series": limit,
             "data_source": "mixed_v4_and_bus" if is_shad_rubika else "collector_bus",
-            "time_window": ({"from_ms": from_ms, "to_ms": to_ms, "duration_ms": to_ms - from_ms} if is_shad_rubika else None),
+            "time_window": ({
+                "from_ms": from_ms,
+                "to_ms": to_ms,
+                "duration_ms": to_ms - from_ms,
+                "follow_latest": bool(follow_latest),
+                "anchor_timestamp_ms": latest_data_timestamp_ms if follow_latest else None,
+                "latest_data_timestamp_ms": latest_data_timestamp_ms,
+                "latest_data_by_series": latest_data_by_series,
+                "latest_data_errors": latest_data_errors,
+                "previous_data_timestamp_ms": previous_data_timestamp_ms,
+                "previous_data_by_series": previous_data_by_series,
+                "previous_data_errors": previous_data_errors,
+            } if is_shad_rubika else None),
             "panels": panels,
         }
     finally:
@@ -2098,6 +2184,7 @@ def api_source_dashboard_overview(source: str, days: int = 90, maximum_points: i
                 "reason": None if exact_overview else "No eligible Collector V4 samples exist in the overview range.",
                 "source": "collector_v4_hot_cold_sqlite",
                 "raw_unique_slots": len(exact_overview),
+                "latest_timestamp_ms": int(exact_overview[-1]["timestamp_ms"]) if exact_overview else None,
                 "overview_points": len(sampled),
                 "downsample_method": "time_bucket_min_max_preserving",
                 "points": sampled,
@@ -2113,12 +2200,19 @@ def api_source_dashboard_overview(source: str, days: int = 90, maximum_points: i
                 "points": [],
             })
 
+    latest_overview_timestamps = [
+        int(item["latest_timestamp_ms"])
+        for item in output
+        if isinstance(item.get("latest_timestamp_ms"), int) and int(item["latest_timestamp_ms"]) > 0
+    ]
+    latest_data_timestamp_ms = max(latest_overview_timestamps) if latest_overview_timestamps else None
     return {
         "status": "ok",
         "source": "collector_v4_hot_cold_sqlite",
         "days": days,
         "window_start_ms": lower_ms,
         "window_end_ms": now_ms,
+        "latest_data_timestamp_ms": latest_data_timestamp_ms,
         "maximum_points_per_series": maximum_points,
         "series": output,
         "note": "The reduced overview is navigation-only. Exact chart points and Formula V3 model inputs are read separately from Collector V4.",

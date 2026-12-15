@@ -64,11 +64,20 @@ def handle_collector_get(handler, path: str, parsed, services: dict) -> bool:
             limit = int((query.get("limit") or ["180"])[0])
             from_ms = int(query["from_ms"][0]) if query.get("from_ms") else None
             to_ms = int(query["to_ms"][0]) if query.get("to_ms") else None
+            follow_latest = str((query.get("follow_latest") or ["0"])[0]).strip().casefold() in {"1", "true", "yes"}
+            window_hours = float((query.get("window_hours") or ["6"])[0])
         except (TypeError, ValueError, OverflowError):
-            handler.send_json(400, {"status": "error", "error": "limit, from_ms and to_ms must be integers", "panels": []})
+            handler.send_json(400, {"status": "error", "error": "limit, from_ms, to_ms and window_hours must be valid numbers", "panels": []})
             return True
         try:
-            handler.send_json(200, api_source_dashboard(source, limit=limit, from_ms=from_ms, to_ms=to_ms))
+            handler.send_json(200, api_source_dashboard(
+                source,
+                limit=limit,
+                from_ms=from_ms,
+                to_ms=to_ms,
+                follow_latest=follow_latest,
+                window_hours=window_hours,
+            ))
         except Exception as exc:
             handler.send_json(500, {"status": "error", "error": f"{type(exc).__name__}: {exc}", "panels": []})
         return True

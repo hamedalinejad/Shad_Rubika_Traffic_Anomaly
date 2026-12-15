@@ -29,15 +29,83 @@ def built_asset_path(kind: str) -> Path:
 
 
 class FormulaV3DashboardTuningTests(unittest.TestCase):
-    def test_only_the_outer_band_multiplier_is_widened_for_both_shad_rubika_series(self):
+    def test_only_sessions_level_timing_is_accelerated_and_traffic_profile_is_unchanged(self):
         config = json.loads((ROOT / "config" / "baseline.json").read_text(encoding="utf-8"))
         overrides = config["algorithm"]["formula_v3"]["series_overrides"]
-        for series_id in ("SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"):
-            with self.subTest(series_id=series_id):
-                self.assertEqual(overrides[series_id]["outer_band_multiplier"], 1.10)
-                self.assertEqual(overrides[series_id]["level_window_hours"], 1)
-                self.assertEqual(overrides[series_id]["level_exclusion_hours"], 0.25)
-                self.assertEqual(overrides[series_id]["minimum_level_samples"], 20)
+        sessions = overrides["SHAD_RUBIKA_SESSIONS"]
+        traffic = overrides["SHAD_RUBIKA_TRAFFIC"]
+
+        self.assertEqual(sessions["level_window_hours"], 0.75)
+        self.assertEqual(sessions["level_exclusion_hours"], 0.125)
+        self.assertEqual(sessions["minimum_level_samples"], 20)
+        self.assertEqual(sessions["outer_band_multiplier"], 1.10)
+        self.assertEqual(traffic["outer_band_multiplier"], 1.10)
+        self.assertEqual(traffic["level_window_hours"], 1)
+        self.assertEqual(traffic["level_exclusion_hours"], 0.25)
+        self.assertEqual(traffic["minimum_level_samples"], 20)
+
+    def test_sessions_level_window_is_faster_but_outer_band_multiplier_is_unchanged(self):
+        config = json.loads((ROOT / "config" / "baseline.json").read_text(encoding="utf-8"))
+        sessions = config["algorithm"]["formula_v3"]["series_overrides"]["SHAD_RUBIKA_SESSIONS"]
+        traffic = config["algorithm"]["formula_v3"]["series_overrides"]["SHAD_RUBIKA_TRAFFIC"]
+
+        self.assertEqual(sessions["level_window_hours"], 0.75)
+        self.assertEqual(sessions["level_exclusion_hours"], 0.125)
+        self.assertEqual(sessions["minimum_level_samples"], 20)
+        self.assertEqual(sessions["outer_band_multiplier"], 1.10)
+        self.assertEqual(traffic["level_window_hours"], 1)
+        self.assertEqual(traffic["level_exclusion_hours"], 0.25)
+        self.assertEqual(traffic["outer_band_multiplier"], 1.10)
+
+    def test_sessions_level_tracks_a_sustained_shift_faster_without_raising_band_multiplier(self):
+        grid_ms = 120_000
+        count = 90 * 86_400_000 // grid_ms
+        timestamps = 60_000 + np.arange(count, dtype=np.int64) * grid_ms
+        phase = np.arange(count, dtype=np.float64)
+        rng = np.random.default_rng(42)
+        noise = rng.normal(0.0, 0.008, count)
+        log_values = (
+            np.log1p(30_000_000.0)
+            + 0.10 * np.sin(2 * np.pi * phase / 720)
+            + 0.025 * np.sin(2 * np.pi * phase / (7 * 720))
+            + noise
+        )
+        shift_index = 80 * 720
+        log_values[shift_index:] += np.log(1.15)
+        frame = pd.DataFrame({
+            "series_id": "SHAD_RUBIKA_SESSIONS",
+            "baseline_slot_timestamp_ms": timestamps,
+            "value": np.expm1(log_values),
+        })
+
+        current_config = json.loads((ROOT / "config" / "baseline.json").read_text(encoding="utf-8"))["algorithm"]["formula_v3"]
+        previous_config = dict(current_config)
+        previous_config["series_overrides"] = {
+            **current_config.get("series_overrides", {}),
+            "SHAD_RUBIKA_SESSIONS": {
+                "level_window_hours": 1.0,
+                "level_exclusion_hours": 0.25,
+                "minimum_level_samples": 20,
+                "outer_band_multiplier": 1.10,
+            },
+        }
+        previous, _ = build_formula_v3_walk_forward(frame, config=previous_config)
+        current, metadata = build_formula_v3_walk_forward(frame, config=current_config)
+
+        def half_response_minutes(output):
+            level = output["level"].to_numpy(dtype=np.float64)
+            before = float(np.nanmedian(level[shift_index - 30:shift_index - 5]))
+            after = float(np.nanmedian(level[shift_index + 180:shift_index + 240]))
+            target = before + (after - before) * 0.5
+            crossed = np.flatnonzero(level[shift_index:] >= target)
+            return int(crossed[0]) * 2 if len(crossed) else None
+
+        previous_minutes = half_response_minutes(previous)
+        current_minutes = half_response_minutes(current)
+        self.assertIsNotNone(previous_minutes)
+        self.assertIsNotNone(current_minutes)
+        self.assertLessEqual(current_minutes, previous_minutes - 10)
+        self.assertEqual(metadata["diagnostics"]["outer_band_multiplier"], 1.10)
 
     def test_110_percent_multiplier_changes_only_effective_outer_band(self):
         grid_ms = 120_000
@@ -152,10 +220,11 @@ class FormulaV3DashboardTuningTests(unittest.TestCase):
         chart = (ROOT / "web-dashboard" / "src" / "FormulaV3AnalysisChart.tsx").read_text(encoding="utf-8")
 
         self.assertIn('useState("6")', page)
-        self.assertIn("const rangeToMs = rangeEndMs ?? Date.now();", page)
-        self.assertIn("const rangeFromMs = rangeToMs - rangeDurationMs;", page)
-        self.assertIn("isShadRubika ? rangeFromMs : undefined", page)
-        self.assertIn("isShadRubika ? rangeToMs : undefined", page)
+        self.assertIn("followLatest: true, windowHours: Number(rangeHours)", page)
+        self.assertIn("rangeEndMs !== null ? rangeFromMs : undefined", page)
+        self.assertIn("rangeEndMs !== null ? rangeToMs : undefined", page)
+        self.assertIn("latest_eligible_timestamp_ms", api)
+        self.assertIn("anchor_timestamp_ms", api)
         self.assertIn("lower_ms=from_ms, upper_ms=to_ms", api)
         self.assertIn("...liveByTime.keys()", chart)
         self.assertIn("observed: chartRows.filter((row) => finite(row.actual))", chart)
@@ -169,7 +238,7 @@ class FormulaV3DashboardTuningTests(unittest.TestCase):
         helper = (ROOT / "src" / "session_spike.py").read_text(encoding="utf-8")
 
         self.assertIn('series_id == "SHAD_RUBIKA_SESSIONS"', live)
-        self.assertIn("_CACHE_MODEL_REVISION = 16", live)
+        self.assertIn("_CACHE_MODEL_REVISION = 18", live)
         self.assertIn("compute_session_spike_signal", live)
         self.assertIn("spike_detected", live)
         self.assertIn('const isSessionsSeries = series.series_id === "SHAD_RUBIKA_SESSIONS"', chart)
@@ -190,7 +259,10 @@ class FormulaV3DashboardTuningTests(unittest.TestCase):
         self.assertIn("const IMPULSE_DISPLAY_MAX_GAP_MS = 180_000", chart)
         self.assertIn("smoothImpulseForDisplay(chartRows)", chart)
         self.assertIn("row.point.spike_detected === true", chart)
+        self.assertIn("row.point.spike_recovery === true", chart)
         self.assertIn("Math.abs(raw) >= IMPULSE_DISPLAY_PEAK_THRESHOLD", chart)
+        self.assertIn("spike_recovery_ratio", chart)
+        self.assertIn("NORMAL RECOVERY", chart)
         self.assertIn("selected?.spike_score", chart)
         self.assertIn("const spikeRows = chartRows.filter((row) => row.point.spike_detected === true)", chart)
         self.assertIn("spikeUp.setData(chartInput.spikeUp)", chart)
@@ -201,11 +273,33 @@ class FormulaV3DashboardTuningTests(unittest.TestCase):
         chart = (ROOT / "web-dashboard" / "src" / "FormulaV3AnalysisChart.tsx").read_text(encoding="utf-8")
         api = (ROOT / "web-dashboard" / "dashboard_api" / "phase_d_api.py").read_text(encoding="utf-8")
         live = (ROOT / "web-dashboard" / "dashboard_api" / "web_dashboard_live_formula_v3.py").read_text(encoding="utf-8")
+        route = (ROOT / "web-dashboard" / "dashboard_api" / "collector.py").read_text(encoding="utf-8")
+        client = (ROOT / "web-dashboard" / "src" / "api" / "client.ts").read_text(encoding="utf-8")
+        navigator = (ROOT / "web-dashboard" / "src" / "HistoryNavigator.tsx").read_text(encoding="utf-8")
+        telemetry = (ROOT / "web-dashboard" / "src" / "TelemetryLineChart.tsx").read_text(encoding="utf-8")
 
+        self.assertIn("follow_latest", route)
+        self.assertIn("options.followLatest", client)
+        self.assertIn("previous_data_timestamp_ms", api)
+        self.assertIn("overview.latest_data_timestamp_ms ?? overview.window_end_ms", navigator)
         self.assertIn("onRequestWindowHours(requestedHours)", chart)
         self.assertIn("onNavigateWindow(direction)", chart)
-        self.assertIn("range.from <= 0.5", chart)
-        self.assertIn("range.to >= maxIndex - 0.5", chart)
+        self.assertIn("onNavigateWindow(-1)", chart)
+        self.assertIn('title="Load the previous full source window"', telemetry)
+        self.assertIn('title="Load the next full source window"', telemetry)
+        self.assertIn("latestAvailableEndMs", page)
+        self.assertIn("previousDataTimestamp", page)
+        self.assertIn("previousWindowStart", page)
+        self.assertIn("nextEnd = previousDataTimestamp !== null && previousDataTimestamp >= previousWindowStart", page)
+        self.assertIn("nextEnd = currentEnd + durationMs", page)
+        self.assertIn("latest_data_timestamp_ms", page)
+        self.assertIn('key={panel.panel_id + ":" + chartRangeKey}', page)
+        self.assertIn('onNavigateWindow={dashboardType === "shad-rubika" ? navigateShadWindow : undefined}', page)
+        self.assertIn("hasTransientV4ReadIssue", page)
+        self.assertIn("}, 8_000)", page)
+        self.assertIn("retrying automatically", page)
+        self.assertIn("range.from <= 1", chart)
+        self.assertIn("range.to >= maxIndex - 1", chart)
         self.assertIn("requestedWindowHours?: number;", page)
         self.assertIn("onRequestWindowHours?: (hours: number) => void;", page)
         self.assertIn("onNavigateWindow?: (direction: -1 | 1) => void;", page)

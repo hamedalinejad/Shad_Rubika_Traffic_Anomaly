@@ -34,8 +34,15 @@ export type TelemetryLineItem = {
   points: Array<{timestamp_ms:number;value:number}>;
   baseline: Array<{timestamp_ms:number;value:number;low?:number|null;high?:number|null;innerLow?:number|null;innerHigh?:number|null}>;
 };
-type TelemetryProps = {series:TelemetryLineItem[];bands:{outer:boolean;inner:boolean;median:boolean};thresholds:{abovePercent:number|null;belowPercent:number|null};label:string};
-export function TelemetryLineChart({series,bands,thresholds,label}:TelemetryProps) {
+type TelemetryProps = {
+  series: TelemetryLineItem[];
+  bands: { outer: boolean; inner: boolean; median: boolean };
+  thresholds: { abovePercent: number | null; belowPercent: number | null };
+  label: string;
+  onNavigateWindow?: (direction: -1 | 1) => void;
+  canNavigateLater?: boolean;
+};
+export function TelemetryLineChart({series,bands,thresholds,label,onNavigateWindow,canNavigateLater=false}:TelemetryProps) {
   const host=useRef<HTMLDivElement>(null), chartRef=useRef<IChartApi|null>(null);
   const visibleRangeRef=useRef<{from:Time;to:Time}|null>(null);
   const [hover,setHover]=useState<{time:number;rows:Array<{label:string;value?:number;color:string;unit?:string}>}|null>(null);
@@ -115,7 +122,7 @@ export function TelemetryLineChart({series,bands,thresholds,label}:TelemetryProp
   };
   const zoom=(factor:number)=>{const c=chartRef.current,r=c?.timeScale().getVisibleRange();if(!c||!r||typeof r.from!=="number"||typeof r.to!=="number")return;const mid=(r.from+r.to)/2,half=(r.to-r.from)*factor/2;c.timeScale().setVisibleRange({from:Math.max(allTimes[0]/1000,mid-half) as Time,to:Math.min(allTimes[allTimes.length-1]/1000,mid+half) as Time});};
   return <section className="formula-v3-pro-chart" aria-label={"Interactive line chart for "+label}>
-    <div className="formula-v3-pro-toolbar"><span className="formula-v3-z-heading">TELEMETRY · LINE SERIES · VISIBLE-RANGE AUTOSCALE</span><div className="formula-v3-chart-actions"><button type="button" onClick={()=>zoom(.65)}>Time +</button><button type="button" onClick={()=>zoom(1.55)}>Time −</button><button type="button" onClick={()=>chartRef.current?.priceScale("right").applyOptions({autoScale:true})}>Fit Y</button><button type="button" className={logScale?"is-active":""} aria-pressed={logScale} disabled={!canUseLogScale} title={canUseLogScale?"Logarithmic Y scale · equal percentage changes use equal vertical distance":"Log scale requires positive plotted values and a lower threshold below 100%"} onClick={toggleLogScale}>Log Y</button><button type="button" onClick={()=>chartRef.current?.timeScale().fitContent()}>Reset</button></div></div>
+    <div className="formula-v3-pro-toolbar"><span className="formula-v3-z-heading">TELEMETRY · LINE SERIES · VISIBLE-RANGE AUTOSCALE</span><div className="formula-v3-chart-actions">{onNavigateWindow&&<><button type="button" onClick={()=>onNavigateWindow(-1)} title="Load the previous full source window">Earlier data</button><button type="button" disabled={!canNavigateLater} onClick={()=>onNavigateWindow(1)} title="Load the next full source window">Later data</button></>}<button type="button" onClick={()=>zoom(.65)}>Time +</button><button type="button" onClick={()=>zoom(1.55)}>Time −</button><button type="button" onClick={()=>chartRef.current?.priceScale("right").applyOptions({autoScale:true})}>Fit Y</button><button type="button" className={logScale?"is-active":""} aria-pressed={logScale} disabled={!canUseLogScale} title={canUseLogScale?"Logarithmic Y scale · equal percentage changes use equal vertical distance":"Log scale requires positive plotted values and a lower threshold below 100%"} onClick={toggleLogScale}>Log Y</button><button type="button" onClick={()=>chartRef.current?.timeScale().fitContent()}>Reset</button></div></div>
     <div ref={host} className="formula-v3-pro-canvas"/>
     {hover&&<div className="formula-v3-crosshair-readout"><strong>{timeText(hover.time)} Iran</strong>{hover.rows.map(row=><span key={row.label}><i style={{display:"inline-block",width:7,height:7,borderRadius:8,background:row.color,marginRight:5}}/>{row.label} <b>{fmt(row.value,row.unit)}</b></span>)}</div>}
     <small className="formula-v3-pro-foot">{allTimes.length.toLocaleString("en-US")} timestamps · {span>0?(span/3600000).toFixed(2)+" hours loaded":"single timestamp"} · no candle aggregation · line gaps preserved · wheel/pinch zoom · drag pan</small>

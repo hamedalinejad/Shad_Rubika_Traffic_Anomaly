@@ -31,8 +31,12 @@ type ModelPoint = {
   upper_80: number | null;
   z: number | null;
   spike_score?: number | null;
+  spike_detected_raw?: boolean;
   spike_detected?: boolean;
+  spike_raw_direction?: string;
   spike_direction?: string;
+  spike_recovery?: boolean;
+  spike_recovery_ratio?: number | null;
   spike_step_log1p?: number | null;
   spike_reference_step_log1p?: number | null;
   spike_deviation_log1p?: number | null;
@@ -161,8 +165,8 @@ const IMPULSE_DISPLAY_MAX_GAP_MS = 180_000;
 
 /**
  * Display-only smoothing for the Sessions impulse line.
- * Raw model scores and event flags remain untouched and are still used by
- * tooltips, diagnostics and the main-chart event markers.
+ * Raw model scores and raw detector events remain available for tooltips
+ * and audit; effective event flags drive the visible event markers.
  */
 type ImpulseDisplayPoint =
   | { time: UTCTimestamp; value: number }
@@ -187,6 +191,15 @@ function smoothImpulseForDisplay(
     }
 
     const timestamp = row.point.timestamp_ms;
+    if (row.point.spike_recovery === true) {
+      // A normal opposite-direction return after a recent spike is the signal
+      // returning to baseline, not a second anomaly. Show it returning to zero.
+      output.push({ time: row.time, value: 0 });
+      previousSmoothed = 0;
+      previousTimestamp = timestamp;
+      continue;
+    }
+
     const preservePeak = row.point.spike_detected === true ||
       Math.abs(raw) >= IMPULSE_DISPLAY_PEAK_THRESHOLD;
     const continuous = previousTimestamp !== null &&
@@ -1346,8 +1359,8 @@ export function FormulaV3AnalysisChart({
     if (!range) return;
     const maxIndex = dataLength - 1;
     const span = Math.min(maxIndex, Math.max(1, range.to - range.from));
-    const atEarlierEdge = direction < 0 && range.from <= 0.5;
-    const atLaterEdge = direction > 0 && range.to >= maxIndex - 0.5;
+    const atEarlierEdge = direction < 0 && range.from <= 1;
+    const atLaterEdge = direction > 0 && range.to >= maxIndex - 1;
     if ((atEarlierEdge || atLaterEdge) && onNavigateWindow && isShadRubikaSeries) {
       fitModeRef.current = true;
       onNavigateWindow(direction);
@@ -1476,6 +1489,9 @@ export function FormulaV3AnalysisChart({
           <span className="formula-v3-control-label">NAVIGATE</span>
           <button type="button" onClick={() => panTime(-1)} title="Move the visible time window earlier" aria-label="Pan time window left">←</button>
           <button type="button" onClick={() => panTime(1)} title="Move the visible time window later" aria-label="Pan time window right">→</button>
+          {isShadRubikaSeries && onNavigateWindow && (
+            <button type="button" onClick={() => onNavigateWindow(-1)} title="Load the previous data-containing source window">Earlier data</button>
+          )}
           <button type="button" onClick={() => zoomTime(-1)} title="Zoom out in time" aria-label="Zoom out in time">Zoom −</button>
           <button type="button" onClick={() => zoomTime(1)} title="Zoom in in time" aria-label="Zoom in in time">Zoom +</button>
           <button type="button" onClick={fitVerticalScale} title="Fit the vertical scales on both charts">Fit Y</button>
@@ -1536,7 +1552,7 @@ export function FormulaV3AnalysisChart({
           <div className="formula-v3-z-heading">
             <strong>{isSessionsSeries ? "BASELINE Z-SCORE + SESSION IMPULSE" : "WALK-FORWARD Z-SCORE"}</strong>
             <span>{isSessionsSeries
-              ? "Purple · historical Baseline Z  |  Amber · smoothed impulse display; raw score and event status remain in details"
+              ? "Purple · historical Baseline Z  |  Amber · smoothed impulse; normal ≤2× reversals return to zero, stronger reversals remain visible"
               : "Dynamic ±m50 / ±effective m80 limits match the bands above; ±3σ remains a separate guardrail"}</span>
           </div>
           <div className="formula-v3-z-legend" aria-label="Z-score reference limits">
@@ -1562,7 +1578,12 @@ export function FormulaV3AnalysisChart({
         <div><span>BASELINE Z-SCORE</span><strong>{formatNumber(selected?.z)}σ</strong></div>
         {isSessionsSeries && <>
           <div><span>SHORT-TERM IMPULSE</span><strong>{formatNumber(selected?.spike_score)} local σ</strong></div>
-          <div><span>SESSION SPIKE EVENT</span><strong>{selected?.spike_detected ? (selected.spike_direction === "UP" ? "UPWARD SPIKE" : "SUDDEN DROP") : "NO SPIKE DETECTED"}</strong></div>
+          <div><span>SESSION SPIKE EVENT</span><strong>{selected?.spike_detected
+            ? (selected.spike_direction === "UP" ? "UPWARD SPIKE" : "SUDDEN DROP")
+            : selected?.spike_recovery
+              ? "NORMAL RECOVERY · " + (selected.spike_raw_direction || "REVERSE")
+              : selected?.spike_detected_raw ? "RAW REVERSAL · NOT CLASSIFIED" : "NO SPIKE DETECTED"}</strong></div>
+          {selected?.spike_recovery && <div><span>REVERSAL / PRIOR IMPULSE</span><strong>{formatNumber(selected.spike_recovery_ratio)}× · below 2× recovery limit</strong></div>}
           <div><span>2-MINUTE CHANGE</span><strong>{finite(selected?.spike_step_log1p) ? formatPercent(Math.expm1(selected?.spike_step_log1p as number) * 100) : "—"}</strong></div>
           <div><span>EXCESS VS RECENT TREND</span><strong>{finite(selected?.spike_deviation_log1p) ? formatPercent(Math.expm1(selected?.spike_deviation_log1p as number) * 100) : "—"}</strong></div>
         </>}

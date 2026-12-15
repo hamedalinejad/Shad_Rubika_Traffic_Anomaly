@@ -34,7 +34,7 @@ _DAY_MS = 86_400_000
 _WEEK_MS = 7 * _DAY_MS
 _HISTORY_MS = 84 * _DAY_MS
 _CACHE_TAIL_ROWS = 6_000
-_CACHE_MODEL_REVISION = 16
+_CACHE_MODEL_REVISION = 18
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LOCK = threading.RLock()
 _ARTIFACT_CACHE: dict[str, tuple[int, int, str, list[dict[str, Any]]]] = {}
@@ -83,12 +83,13 @@ def _safe_point(row: Any) -> dict[str, Any]:
         "outer_band_multiplier", "reference_count", "reference_week_count", "level_sample_count",
         "calibration_sample_count", "benchmark_last_week", "spike_score",
         "spike_step_log1p", "spike_reference_step_log1p", "spike_deviation_log1p",
-        "spike_scale_log1p", "spike_detected", "spike_direction", "status",
+        "spike_scale_log1p", "spike_recovery_ratio", "spike_detected_raw",
+        "spike_detected", "spike_raw_direction", "spike_direction", "spike_recovery", "status",
     ):
         value = row.get(key)
-        if key in {"status", "spike_direction"}:
+        if key in {"status", "spike_direction", "spike_raw_direction"}:
             result[key] = str(value or "")
-        elif key == "spike_detected":
+        elif key in {"spike_detected_raw", "spike_detected", "spike_recovery"}:
             result[key] = bool(value) if value is not None else False
         elif value is None or not math.isfinite(float(value)):
             result[key] = None
@@ -893,17 +894,27 @@ def build_live_formula_v3_shadow(
                     )
                     for column, values in spike_signal.items():
                         model[column] = values
+                    detected_raw_count = int(np.count_nonzero(spike_signal["spike_detected_raw"]))
                     detected_count = int(np.count_nonzero(spike_signal["spike_detected"]))
+                    recovery_count = int(np.count_nonzero(spike_signal["spike_recovery"]))
                     diagnostics["session_spike_detection"] = {
                         "enabled": True,
-                        "method": "past_only_robust_median_of_2m_log_changes",
+                        "method": "past_only_robust_median_of_2m_log_changes_with_2x_recovery_filter",
                         "lookback_steps": 7,
                         "lookback_minutes": 14,
                         "minimum_history_steps": 5,
                         "scale_floor_log1p": 0.015,
                         "minimum_deviation_log1p": 0.05,
                         "threshold": 3.0,
+                        "recovery_horizon_steps": 3,
+                        "recovery_horizon_minutes": 6,
+                        "recovery_amplitude_ratio": 2.0,
+                        "raw_detected_points": detected_raw_count,
+                        "effective_detected_points": detected_count,
+                        "recovery_suppressed_points": recovery_count,
                         "detected_points": detected_count,
+                        "raw_upward_points": int(np.count_nonzero(spike_signal["spike_raw_direction"] == "UP")),
+                        "raw_downward_points": int(np.count_nonzero(spike_signal["spike_raw_direction"] == "DOWN")),
                         "upward_points": int(np.count_nonzero(spike_signal["spike_direction"] == "UP")),
                         "downward_points": int(np.count_nonzero(spike_signal["spike_direction"] == "DOWN")),
                         "future_samples_used": 0,
