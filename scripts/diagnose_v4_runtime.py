@@ -11,6 +11,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -34,6 +36,42 @@ def _print_sqlite(graph: dict, now_ms: int) -> bool:
     print(f"\n[{series_id}] SQLite")
     print(f"  Hot : {store.hot_path}")
     print(f"  Cold: {store.cold_path}")
+    for label, path in (("Hot", store.hot_path), ("Cold", store.cold_path)):
+        print(f"  {label} file probe:")
+        try:
+            stat = path.stat()
+            print(
+                f"    exists=True size={stat.st_size} bytes "
+                f"read_access={os.access(path, os.R_OK)} "
+                f"directory_access={os.access(path.parent, os.R_OK | os.X_OK)}"
+            )
+            with path.open("rb") as handle:
+                header = handle.read(16)
+            print(f"    raw_open=OK header={header!r}")
+        except OSError as exc:
+            print(
+                f"    raw_open=FAILED type={type(exc).__name__} "
+                f"errno={getattr(exc, 'errno', None)} "
+                f"winerror={getattr(exc, 'winerror', None)} detail={exc}"
+            )
+        try:
+            uri = path.resolve().as_uri() + "?mode=ro"
+            connection = sqlite3.connect(uri, uri=True, timeout=5)
+            try:
+                connection.execute("PRAGMA query_only=ON")
+                count = connection.execute(
+                    "SELECT COUNT(*) FROM raw_points WHERE timestamp_ms>=?",
+                    (now_ms - 30 * 60_000,),
+                ).fetchone()[0]
+                print(f"    sqlite_read_only=OK rows_last_30m={count}")
+            finally:
+                connection.close()
+        except Exception as exc:
+            print(
+                f"    sqlite_read_only=FAILED type={type(exc).__name__} "
+                f"errno={getattr(exc, 'errno', None)} "
+                f"winerror={getattr(exc, 'winerror', None)} detail={exc}"
+            )
     try:
         rows, audit = read_graph_points(
             graph,

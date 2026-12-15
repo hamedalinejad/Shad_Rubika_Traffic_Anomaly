@@ -16,6 +16,7 @@ if str(WEB_DIR) not in sys.path:
     sys.path.insert(0, str(WEB_DIR))
 
 from dashboard_api import baseline_builder
+from dashboard_api import web_dashboard_live_formula_v3 as live_formula
 
 
 class _FakeFuture:
@@ -36,6 +37,23 @@ class _FakeExecutor:
 
 
 class FormulaV4BackgroundApiTests(unittest.TestCase):
+    def test_live_formula_uses_project_shared_cross_process_lock(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            registry = {
+                "SHAD_RUBIKA_SESSIONS": {
+                    "graph_id": "shad_rubika_sessions",
+                    "series_id": "SHAD_RUBIKA_SESSIONS",
+                }
+            }
+            lock = live_formula._formula_v4_live_process_lock(root, registry)
+            with lock:
+                lock_path = (
+                    root / "data" / "graphs" / ".locks"
+                    / "shad_rubika_sessions.formula-live.lock"
+                )
+                self.assertTrue(lock_path.is_file())
+
     def test_first_request_queues_and_returns_before_walk_forward_finishes(self):
         group_key = "test-formula-v4-background"
         identity = "test-revision-1"

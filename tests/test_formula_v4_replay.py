@@ -64,6 +64,32 @@ class FormulaV4ReplayTests(unittest.TestCase):
             }
         return report
 
+    def test_persistent_guardrails_run_only_for_selected_profile(self):
+        prepared = pd.DataFrame({"baseline_slot_timestamp_ms": [1, 2], "value": [10.0, 11.0]})
+        baseline_model = pd.DataFrame({"timestamp_ms": [1, 2]})
+        selected_profile = {
+            "level_window_hours": 1.0,
+            "level_exclusion_hours": 0.25,
+            "minimum_level_samples": 20,
+        }
+        with patch.object(
+            replay,
+            "evaluate_anomaly_scenario",
+            side_effect=[{"scenario": "up"}, {"scenario": "down"}],
+        ) as evaluate:
+            report = replay.evaluate_selected_persistent_scenarios(
+                prepared,
+                {},
+                "SHAD_RUBIKA_SESSIONS",
+                selected_profile,
+                1.0,
+                baseline_model,
+            )
+        self.assertEqual(evaluate.call_count, 2)
+        self.assertEqual(set(report), {"persistent_up_30", "persistent_down_30"})
+        self.assertEqual(set(report["persistent_up_30"]), {"1h"})
+        self.assertEqual(set(report["persistent_down_30"]), {"1h"})
+
     def test_isolated_spike_passes_without_warning_or_critical(self):
         result = replay.evaluate_replay_guardrails(
             self._passing_stress_report(),

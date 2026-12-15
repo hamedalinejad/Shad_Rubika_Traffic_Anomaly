@@ -64,8 +64,14 @@ def main() -> int:
     scripts_init = ROOT / "scripts" / "__init__.py"
     src_init = ROOT / "src" / "__init__.py"
     baseline_builder = ROOT / "web-dashboard" / "dashboard_api" / "baseline_builder.py"
+    live_formula = ROOT / "web-dashboard" / "dashboard_api" / "web_dashboard_live_formula_v3.py"
+    baseline_source = ROOT / "collector_v4" / "baseline_source.py"
+    runtime_diagnostic = ROOT / "scripts" / "diagnose_v4_runtime.py"
 
     worker_text = worker.read_text(encoding="utf-8") if worker.is_file() else ""
+    replay_text = replay.read_text(encoding="utf-8") if replay.is_file() else ""
+    live_formula_text = live_formula.read_text(encoding="utf-8") if live_formula.is_file() else ""
+    baseline_source_text = baseline_source.read_text(encoding="utf-8") if baseline_source.is_file() else ""
     checks: list[dict[str, Any]] = []
 
     checks.append({
@@ -83,6 +89,9 @@ def main() -> int:
         ("scripts_package_marker_exists", scripts_init),
         ("src_package_marker_exists", src_init),
         ("dashboard_builder_exists", baseline_builder),
+        ("live_formula_engine_exists", live_formula),
+        ("collector_v4_source_exists", baseline_source),
+        ("runtime_diagnostic_exists", runtime_diagnostic),
     ):
         checks.append({
             "name": name,
@@ -90,6 +99,42 @@ def main() -> int:
             "return_code": 0 if path.is_file() else 1,
             "output_tail": str(path),
         })
+
+    checks.append({
+        "name": "paired_replay_runs_two_series_children_and_applies_as_a_pair",
+        "ok": (
+            '"parallel_per_series_absolute_script_path"' in worker_text
+            and "ThreadPoolExecutor(max_workers=2" in worker_text
+            and "validate_profile_apply_readiness" in worker_text
+        ),
+        "return_code": 0 if worker_text else 1,
+        "output_tail": "Paired Replay orchestration source inspected.",
+    })
+    checks.append({
+        "name": "persistent_guardrails_only_run_for_selected_profile",
+        "ok": "evaluate_selected_persistent_scenarios" in replay_text,
+        "return_code": 0 if replay_text else 1,
+        "output_tail": "Selected-profile persistent guardrail source inspected.",
+    })
+    checks.append({
+        "name": "live_formula_uses_cross_process_build_lock",
+        "ok": (
+            "_formula_v4_live_process_lock" in live_formula_text
+            and '".formula-live.lock"' in live_formula_text
+        ),
+        "return_code": 0 if live_formula_text else 1,
+        "output_tail": "Live build lock source inspected.",
+    })
+    checks.append({
+        "name": "sqlite_permission_diagnostics_are_detailed_and_bounded",
+        "ok": (
+            "retryable_sharing_violation" in baseline_source_text
+            and "winerror=" in baseline_source_text
+            and runtime_diagnostic.is_file()
+        ),
+        "return_code": 0 if baseline_source_text and runtime_diagnostic.is_file() else 1,
+        "output_tail": "SQLite read-only permission handling and diagnostic entrypoint inspected.",
+    })
 
     checks.append(run_check(
         "module_import_and_help",
@@ -107,8 +152,10 @@ def main() -> int:
             "py_compile",
             str(worker),
             str(replay),
-            str(ROOT / "collector_v4" / "baseline_source.py"),
+            str(baseline_source),
             str(baseline_builder),
+            str(live_formula),
+            str(runtime_diagnostic),
         ],
     ))
 
@@ -122,6 +169,9 @@ def main() -> int:
             "replay_script": {"path": str(replay), "sha256": sha256(replay)},
             "scripts_init": {"path": str(scripts_init), "sha256": sha256(scripts_init)},
             "src_init": {"path": str(src_init), "sha256": sha256(src_init)},
+            "live_formula": {"path": str(live_formula), "sha256": sha256(live_formula)},
+            "baseline_source": {"path": str(baseline_source), "sha256": sha256(baseline_source)},
+            "runtime_diagnostic": {"path": str(runtime_diagnostic), "sha256": sha256(runtime_diagnostic)},
         },
         "checks": checks,
         "passed": sum(1 for item in checks if item.get("ok")),

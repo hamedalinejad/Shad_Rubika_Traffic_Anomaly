@@ -207,3 +207,14 @@ cd "C:\Users\ext.h.alinejad\H\Grafana-Monitoring32"
 ```
 
 A successful verification reports 9 passed checks and 0 failed checks. Each new Baseline run also writes `formula_v4_replay\formula_v4_replay_launcher_diagnostics.json` with the exact active project root, Python executable, launch strategy, and SHA-256 hashes of the Worker and Replay entrypoint.
+
+
+## HOTFIX17 deployment (Formula V4 performance and runtime coordination)
+
+Stop Dashboard, Baseline Worker, Collector V4, Core and History Collector, extract HOTFIX17, then run from the extracted folder:
+
+```powershell
+.\deploy_hotfix17.ps1 -ProjectRoot "C:\Users\ext.h.alinejad\H\Grafana-Monitoring32"
+```
+
+The installer backs up only the coordinated changed Python files, runs the 16-check deployment verifier with the active project's Python interpreter, and preserves `run_dashboard.py`, `run_dashboard.bat` (including a custom port such as 8566), runtime SQLite/Parquet/Baseline/Checkpoint/Cache data and configuration. No npm build is required because the frontend is unchanged. See `HOTFIX17_NOTES.txt` for the performance changes, safety boundaries and validation scope. After installation, run the read-only SQLite probe with ` .\bin\Python\python.exe .\scripts\diagnose_v4_runtime.py ` before starting a new Baseline run.

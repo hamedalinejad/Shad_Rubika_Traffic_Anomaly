@@ -6,12 +6,14 @@ child process and reads atomically updated manifest/progress JSON files.
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import math
 import os
 import re
 import sqlite3
+import shutil
 import subprocess
 import sys
 import traceback
@@ -294,12 +296,17 @@ def _run_formula_v4_profile_replay(
     stop_file: Path,
     snapshots_by_series: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
-    """Run the paired 28d/7d profile selection and persist only a passing pair."""
+    """Run paired profile selection in two isolated series processes.
+
+    Replay is CPU-bound and the two series are independent until the final
+    paired acceptance/apply gate. Running one child process per series uses two
+    CPU cores without changing the paired decision or allowing a partial config
+    update. Each child is read-only with respect to config and source data.
+    """
     required_series = ("SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC")
     minimum_history_days = _formula_v4_minimum_history_days()
     output_dir = (run_dir / "formula_v4_replay").resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    output_argument = os.path.relpath(output_dir, ROOT).replace(os.sep, "/")
     snapshot_index_path = run_dir / "formula_v4_snapshot_index.json"
     snapshot_index: dict[str, Any] = {"schema_version": 1, "series": {}}
     for series_id in required_series:
@@ -328,33 +335,19 @@ def _run_formula_v4_profile_replay(
         }
     _write_json_atomic(snapshot_index_path, snapshot_index)
     snapshot_index_argument = os.path.relpath(snapshot_index_path, ROOT).replace(os.sep, "/")
-    # Launch by absolute file path instead of relying on Python's module
-    # discovery for ``scripts``. This is deterministic across Windows copies
-    # and does not depend on a package being importable from the child process.
-    # replay_formula_v4.py inserts its own project root into sys.path.
     replay_script = (ROOT / "scripts" / "replay_formula_v4.py").resolve()
-    command = [
-        sys.executable, str(replay_script),
-        "--series-id", required_series[0],
-        "--series-id", required_series[1],
-        "--apply",
-        "--output-dir", output_argument,
-        "--snapshot-manifest", snapshot_index_argument,
-    ]
-    if stop_file.is_file():
-        raise KeyboardInterrupt("Stop requested before Formula V4 profile Replay.")
-
     replay_started_at = _utc_now()
     replay_started_monotonic = time.monotonic()
+    diagnostics_path = output_dir / "formula_v4_replay_launcher_diagnostics.json"
+
     if not replay_script.is_file():
         error = (
             "Formula V4 Replay entrypoint is missing from this deployment: "
             f"{replay_script}. Deploy scripts/replay_formula_v4.py into the "
             "same project root as src/baseline_worker.py."
         )
-        diagnostics_path = output_dir / "formula_v4_replay_launcher_diagnostics.json"
         _write_json_atomic(diagnostics_path, {
-            **_formula_v4_replay_launcher_identity(replay_script, command),
+            **_formula_v4_replay_launcher_identity(replay_script, []),
             "status": "ERROR",
             "started_at_utc": replay_started_at,
             "finished_at_utc": _utc_now(),
@@ -368,82 +361,267 @@ def _run_formula_v4_profile_replay(
             "diagnostics_file": _provenance_path(diagnostics_path),
             "error": error,
         }
-    try:
-        completed = subprocess.run(
-            command,
-            cwd=str(ROOT),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-    except OSError as exc:
-        launcher_diagnostics = {
-            **_formula_v4_replay_launcher_identity(replay_script, command),
-            "status": "ERROR",
-            "started_at_utc": replay_started_at,
-            "finished_at_utc": _utc_now(),
-            "duration_seconds": round(time.monotonic() - replay_started_monotonic, 3),
-            "error": f"Could not start Formula V4 Replay: {type(exc).__name__}: {exc}",
-        }
-        diagnostics_path = output_dir / "formula_v4_replay_launcher_diagnostics.json"
-        _write_json_atomic(diagnostics_path, launcher_diagnostics)
-        return {
-            "status": "ERROR",
-            "selection_applied": False,
-            "minimum_history_days": minimum_history_days,
-            "diagnostics_file": _provenance_path(diagnostics_path),
-            "error": launcher_diagnostics["error"],
+
+    child_specs: dict[str, dict[str, Any]] = {}
+    for series_id in required_series:
+        child_dir = output_dir / "workers" / series_id.casefold()
+        child_dir.mkdir(parents=True, exist_ok=True)
+        child_output_argument = os.path.relpath(child_dir, ROOT).replace(os.sep, "/")
+        command = [
+            sys.executable,
+            str(replay_script),
+            "--series-id", series_id,
+            "--output-dir", child_output_argument,
+            "--snapshot-manifest", snapshot_index_argument,
+        ]
+        child_specs[series_id] = {
+            "output_dir": child_dir,
+            "command": command,
         }
 
     if stop_file.is_file():
-        raise KeyboardInterrupt("Stop requested after Formula V4 profile Replay.")
+        raise KeyboardInterrupt("Stop requested before Formula V4 profile Replay.")
 
-    reports = sorted(
-        output_dir.glob("formula_v4_replay_*.json"),
-        key=lambda item: item.stat().st_mtime_ns,
-        reverse=True,
-    )
-    report_path = reports[0] if reports else None
-    report = _read_json(report_path) if report_path else None
-    replay_finished_at = _utc_now()
-    replay_duration_seconds = round(time.monotonic() - replay_started_monotonic, 3)
+    def run_child(series_id: str) -> dict[str, Any]:
+        spec = child_specs[series_id]
+        started = time.monotonic()
+        try:
+            completed = subprocess.run(
+                spec["command"],
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+        except OSError as exc:
+            return {
+                "series_id": series_id,
+                "command": spec["command"],
+                "process_exit_code": -1,
+                "duration_seconds": round(time.monotonic() - started, 3),
+                "report_path": None,
+                "report": None,
+                "csv_path": None,
+                "stdout_tail": "",
+                "stderr_tail": f"Could not start Replay child: {type(exc).__name__}: {exc}",
+            }
+        child_dir: Path = spec["output_dir"]
+        reports = sorted(
+            child_dir.glob("formula_v4_replay_*.json"),
+            key=lambda item: item.stat().st_mtime_ns,
+            reverse=True,
+        )
+        report_path = reports[0] if reports else None
+        child_report = _read_json(report_path) if report_path else None
+        csv_files = sorted(
+            child_dir.glob("formula_v4_replay_*.csv"),
+            key=lambda item: item.stat().st_mtime_ns,
+            reverse=True,
+        )
+        return {
+            "series_id": series_id,
+            "command": spec["command"],
+            "process_exit_code": int(completed.returncode),
+            "duration_seconds": round(time.monotonic() - started, 3),
+            "report_path": report_path,
+            "report": child_report,
+            "csv_path": csv_files[0] if csv_files else None,
+            "stdout_tail": completed.stdout[-6000:] if completed.stdout else "",
+            "stderr_tail": completed.stderr[-6000:] if completed.stderr else "",
+        }
+
+    child_results: dict[str, dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="formula-v4-replay-series") as executor:
+        futures = {
+            executor.submit(run_child, series_id): series_id
+            for series_id in required_series
+        }
+        for future in as_completed(futures):
+            series_id = futures[future]
+            child_results[series_id] = future.result()
+
+    child_runs = [child_results[series_id] for series_id in required_series]
+    if stop_file.is_file():
+        # Never apply profiles after the operator requested Stop, even if both
+        # read-only child replays happened to finish at nearly the same time.
+        raise KeyboardInterrupt("Stop requested after Formula V4 paired profile Replay.")
+    child_failures: list[str] = []
+    for result in child_runs:
+        series_id = result["series_id"]
+        child_report = result.get("report")
+        if result["process_exit_code"] != 0:
+            child_failures.append(
+                f"{series_id}: Replay process exited with code {result['process_exit_code']}."
+            )
+        if not isinstance(child_report, dict):
+            child_failures.append(
+                f"{series_id}: Replay did not produce a readable JSON report."
+            )
+        elif not isinstance((child_report.get("series") or {}).get(series_id), dict):
+            child_failures.append(
+                f"{series_id}: Replay JSON does not contain its requested series result."
+            )
+
     launcher_diagnostics = {
-        **_formula_v4_replay_launcher_identity(replay_script, command),
-        "status": "COMPLETED" if int(completed.returncode) == 0 else "PROCESS_ERROR",
+        **_formula_v4_replay_launcher_identity(
+            replay_script, child_specs[required_series[0]]["command"]
+        ),
+        "launcher_strategy": "parallel_per_series_absolute_script_path",
+        "status": "PROCESS_ERROR" if child_failures else "COMPLETED",
         "started_at_utc": replay_started_at,
-        "finished_at_utc": replay_finished_at,
-        "duration_seconds": replay_duration_seconds,
-        "process_exit_code": int(completed.returncode),
+        "finished_at_utc": _utc_now(),
+        "duration_seconds": round(time.monotonic() - replay_started_monotonic, 3),
         "snapshot_index": _provenance_path(snapshot_index_path),
-        "report_candidates": [_provenance_path(item) for item in reports],
-        "stdout_tail": completed.stdout[-6000:] if completed.stdout else "",
-        "stderr_tail": completed.stderr[-6000:] if completed.stderr else "",
+        "max_parallel_series": 2,
+        "child_runs": [
+            {
+                "series_id": result["series_id"],
+                "command": result["command"],
+                "process_exit_code": result["process_exit_code"],
+                "duration_seconds": result["duration_seconds"],
+                "report_file": (
+                    _provenance_path(result["report_path"])
+                    if result.get("report_path") else None
+                ),
+                "csv_file": (
+                    _provenance_path(result["csv_path"])
+                    if result.get("csv_path") else None
+                ),
+                "stdout_tail": result["stdout_tail"],
+                "stderr_tail": result["stderr_tail"],
+            }
+            for result in child_runs
+        ],
+        "errors": child_failures,
     }
-    diagnostics_path = output_dir / "formula_v4_replay_launcher_diagnostics.json"
-    _write_json_atomic(diagnostics_path, launcher_diagnostics)
-    if not isinstance(report, dict):
-        error_detail = completed.stderr[-6000:] if completed.stderr else completed.stdout[-6000:]
+
+    if child_failures:
+        _write_json_atomic(diagnostics_path, launcher_diagnostics)
+        stdout_tail = "\n".join(
+            f"[{item['series_id']}]\n{item['stdout_tail']}" for item in child_runs
+        )
+        stderr_tail = "\n".join(
+            f"[{item['series_id']}]\n{item['stderr_tail']}" for item in child_runs
+        )
+        error = "Formula V4 paired Replay failed: " + " ".join(child_failures)
         return {
             "status": "ERROR",
             "selection_applied": False,
             "minimum_history_days": minimum_history_days,
-            "process_exit_code": int(completed.returncode),
-            "duration_seconds": replay_duration_seconds,
-            "diagnostics_file": _provenance_path(diagnostics_path),
-            "stdout_tail": launcher_diagnostics["stdout_tail"],
-            "stderr_tail": launcher_diagnostics["stderr_tail"],
-            "error": (
-                "Formula V4 Replay did not produce a readable JSON report. "
-                + (error_detail or "No stdout/stderr was captured by the worker.")
+            "process_exit_code": next(
+                (item["process_exit_code"] for item in child_runs if item["process_exit_code"] != 0),
+                1,
             ),
+            "duration_seconds": launcher_diagnostics["duration_seconds"],
+            "diagnostics_file": _provenance_path(diagnostics_path),
+            "stdout_tail": stdout_tail[-12000:],
+            "stderr_tail": stderr_tail[-12000:],
+            "error": error + ("\n" + stderr_tail[-4000:] if stderr_tail else ""),
         }
 
-    series_report = report.get("series") if isinstance(report.get("series"), dict) else {}
+    first_report = child_results[required_series[0]]["report"]
+    report: dict[str, Any] = {
+        **first_report,
+        "series": {
+            series_id: child_results[series_id]["report"]["series"][series_id]
+            for series_id in required_series
+        },
+        "selection_applied": False,
+        "applied_series": [],
+        "parallel_execution": {
+            "strategy": "one_process_per_series",
+            "max_workers": 2,
+            "child_runs": [
+                {
+                    "series_id": result["series_id"],
+                    "duration_seconds": result["duration_seconds"],
+                    "report_file": (
+                        _provenance_path(result["report_path"])
+                        if result.get("report_path") else None
+                    ),
+                }
+                for result in child_runs
+            ],
+        },
+    }
+    report["generated_at_utc"] = _utc_now()
+
+    # Merge the two per-series CSVs for the existing report/catalog contract.
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    merged_csv_path = output_dir / f"formula_v4_replay_{stamp}.csv"
+    wrote_header = False
+    merged_header: list[str] | None = None
+    with merged_csv_path.open("w", encoding="utf-8-sig", newline="") as output_handle:
+        writer = csv.writer(output_handle)
+        for result in child_runs:
+            csv_path = result.get("csv_path")
+            if not isinstance(csv_path, Path) or not csv_path.is_file():
+                continue
+            with csv_path.open("r", encoding="utf-8-sig", newline="") as input_handle:
+                reader = csv.reader(input_handle)
+                header = next(reader, None)
+                if header is None:
+                    continue
+                if merged_header is None:
+                    merged_header = header
+                    writer.writerow(header)
+                    wrote_header = True
+                elif header != merged_header:
+                    raise RuntimeError(
+                        f"Formula V4 per-series Replay CSV schemas differ for {result['series_id']}."
+                    )
+                writer.writerows(reader)
+    if not wrote_header:
+        merged_csv_path.unlink(missing_ok=True)
+        merged_csv_value = None
+    else:
+        merged_csv_value = _provenance_path(merged_csv_path)
+    report["csv_file"] = merged_csv_value
+
+    # Keep the paired apply gate in the parent. Neither child can update only
+    # one profile while the other series is still running or has failed.
+    from collector_v4.baseline_source import load_v4_registry
+    from scripts.replay_formula_v4 import validate_profile_apply_readiness
+
+    registry = load_v4_registry(ROOT)
+    apply_failures = validate_profile_apply_readiness(
+        list(required_series), set(registry), report["series"]
+    )
+    if apply_failures:
+        report["selection_applied"] = False
+        report["apply_blocked"] = True
+        report["apply_blocked_reasons"] = apply_failures
+    else:
+        baseline_path = ROOT / "config" / "baseline.json"
+        baseline_cfg = _read_json(baseline_path)
+        if not isinstance(baseline_cfg, dict):
+            raise RuntimeError("Cannot re-read config/baseline.json for paired profile apply.")
+        algorithm_cfg = baseline_cfg.setdefault("algorithm", {})
+        formula_cfg = algorithm_cfg.setdefault("formula_v3", {})
+        current_profiles = dict(formula_cfg.get("level_profiles") or {})
+        profiles_to_apply = {
+            series_id: report["series"][series_id]["selected_profile"]
+            for series_id in required_series
+        }
+        formula_cfg["level_profiles"] = {**current_profiles, **profiles_to_apply}
+        backup = baseline_path.with_suffix(".json.bak")
+        shutil.copy2(baseline_path, backup)
+        _write_json_atomic(baseline_path, baseline_cfg)
+        report["selection_applied"] = True
+        report["backup_config"] = str(backup)
+        report["applied_series"] = sorted(profiles_to_apply)
+
+    json_path = output_dir / f"formula_v4_replay_{stamp}.json"
+    _write_json_atomic(json_path, report)
+    launcher_diagnostics["report_file"] = _provenance_path(json_path)
+    launcher_diagnostics["csv_file"] = merged_csv_value
+    _write_json_atomic(diagnostics_path, launcher_diagnostics)
+
     summaries: dict[str, dict[str, Any]] = {}
     for series_id in required_series:
-        item = series_report.get(series_id) if isinstance(series_report.get(series_id), dict) else {}
+        item = report["series"].get(series_id) or {}
         profile = item.get("selected_profile") if isinstance(item.get("selected_profile"), dict) else {}
         acceptance = item.get("replay_acceptance") if isinstance(item.get("replay_acceptance"), dict) else {}
         validation = profile.get("validation_score") if isinstance(profile.get("validation_score"), dict) else {}
@@ -472,36 +650,36 @@ def _run_formula_v4_profile_replay(
         for series_id in required_series
     )
     selection_applied = (
-        completed.returncode == 0
-        and report.get("selection_applied") is True
+        report.get("selection_applied") is True
         and set(required_series).issubset(applied_series)
         and all_series_passed
     )
+    replay_duration_seconds = round(time.monotonic() - replay_started_monotonic, 3)
+    stdout_tail = "\n".join(
+        f"[{item['series_id']}]\n{item['stdout_tail']}" for item in child_runs
+    )
+    stderr_tail = "\n".join(
+        f"[{item['series_id']}]\n{item['stderr_tail']}" for item in child_runs
+    )
     return {
-        "status": "APPLIED" if selection_applied else ("BLOCKED" if completed.returncode == 0 else "ERROR"),
+        "status": "APPLIED" if selection_applied else "BLOCKED",
         "selection_applied": selection_applied,
         "minimum_history_days": minimum_history_days,
         "history_context_days": int(report.get("history_days") or 100),
         "selection_days": int(report.get("selection_days") or 28),
         "holdout_days": int(report.get("holdout_days") or 7),
-        "report_file": _provenance_path(report_path),
+        "report_file": _provenance_path(json_path),
+        "csv_file": merged_csv_value,
         "applied_series": sorted(applied_series),
         "series": summaries,
         "apply_blocked_reasons": report.get("apply_blocked_reasons") or [],
-        "process_exit_code": int(completed.returncode),
+        "process_exit_code": 0,
         "duration_seconds": replay_duration_seconds,
         "diagnostics_file": _provenance_path(diagnostics_path),
-        "stdout_tail": completed.stdout[-6000:] if completed.stdout else "",
-        "stderr_tail": completed.stderr[-6000:] if completed.stderr else "",
-        "error": (
-            (completed.stderr[-6000:] or completed.stdout[-6000:])
-            if int(completed.returncode) != 0 else None
-        ),
+        "stdout_tail": stdout_tail[-12000:],
+        "stderr_tail": stderr_tail[-12000:],
         "reason": None if selection_applied else (
-            "Formula V4 Replay process failed before producing an accepted paired profile. "
-            "Inspect error/stdout_tail/stderr_tail and the launcher diagnostics file."
-            if int(completed.returncode) != 0 else
-            "The paired profile Replay did not pass all per-series and cross-series acceptance gates. "
+            "The paired profile Replay completed, but at least one series did not pass all acceptance gates. "
             "The existing profile configuration was preserved."
         ),
     }

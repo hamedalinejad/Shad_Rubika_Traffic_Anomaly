@@ -617,6 +617,10 @@ def evaluate_anomaly_scenario(
         profile["level_exclusion_hours"],
         profile["minimum_level_samples"],
     )
+    # Keep the preceding fallback-calibration window materialized here because
+    # it also preserves any anomaly persistence streak already active before
+    # the injected event. Candidate-selection and live-tail optimizations must
+    # not reset that state in counterfactual alert tests.
     scenario_calibration_start_ms = (
         int(event_start)
         - int(max(1.0, float(cfg.get("calibration_fallback_days", 14))) * DAY_MS)
@@ -762,6 +766,37 @@ def evaluate_anomaly_scenario(
 
 
 
+def evaluate_selected_persistent_scenarios(
+    prepared: pd.DataFrame,
+    formula_config: dict[str, Any],
+    series_id: str,
+    selected_profile: dict[str, Any],
+    selected_window_hours: float,
+    baseline_model: pd.DataFrame,
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Run persistent-shift guardrails only for the profile actually evaluated.
+
+    ``evaluate_replay_guardrails`` consumes only the selected profile key. The
+    previous implementation also replayed both persistent events for every
+    losing candidate (typically four extra profiles), adding full-history model
+    builds without affecting profile ranking, holdout metrics, or acceptance.
+    """
+    profile_key = f"{float(selected_window_hours):g}h"
+    report: dict[str, dict[str, dict[str, Any]]] = {}
+    for scenario in ("persistent_up_30", "persistent_down_30"):
+        report[scenario] = {
+            profile_key: evaluate_anomaly_scenario(
+                prepared,
+                formula_config,
+                series_id,
+                selected_profile,
+                scenario,
+                baseline_model=baseline_model,
+            )
+        }
+    return report
+
+
 def evaluate_data_quality_scenarios(
     prepared: pd.DataFrame,
     formula_config: dict[str, Any],
@@ -808,10 +843,13 @@ def evaluate_data_quality_scenarios(
                 flat_calibration_start, gap_calibration_start
             ),
         )
+    # Flatline acceptance reads only data_quality_status, which is independent
+    # of empirical-band materialization. Do not spend time sorting calibration
+    # pools for 14 days of bands that this check never consumes.
     flat_model, _ = build_formula_v3_walk_forward(
         flatline,
         config=profile_cfg,
-        calibration_output_start_ms=flat_calibration_start,
+        calibration_output_start_ms=int(timestamps[-1]) + GRID_MS,
     )
     flatline_detected = bool(flat_model["data_quality_status"].eq("FLATLINE").any())
 
@@ -1336,6 +1374,7 @@ def main() -> None:
     profiles_to_apply: dict[str, dict[str, Any]] = {}
 
     for series_id in requested:
+        series_started = time.perf_counter()
         graph = registry[series_id]
         if snapshot_history is not None:
             rows, source_audit = snapshot_history[series_id]
@@ -1389,13 +1428,15 @@ def main() -> None:
         current_minimum = int(current.get("minimum_level_samples", formula_cfg.get("minimum_level_samples", 60)))
         series_candidate_windows = sorted(set(candidate_windows + (current_window,)))
         candidates: list[dict[str, Any]] = []
+        # Keep only the current-profile model and the best eligible candidate
+        # model. Losing candidates need only their compact metrics/diagnostics;
+        # retaining five 60k-row DataFrames per child needlessly multiplies RAM.
         candidate_frames: dict[float, pd.DataFrame] = {}
+        best_model_window: float | None = None
+        best_model_key: tuple[float, float] | None = None
 
-        # Selection begins 35 days before the latest sample. Quantile outputs
-        # are needed for the 28-day Selection + 7-day Holdout, plus the
-        # configured 14-day fallback-calibration lookback before Selection.
-        # Those calibration errors need the preceding 42-day seasonal-reference
-        # warm-up, giving a 91-day minimum. The preferred context remains 100 days.
+        # Preserve the preceding fallback-calibration window so confidence and
+        # alert-persistence diagnostics at the Selection boundary remain exact.
         calibration_fallback_days = max(
             1.0, float(formula_cfg.get("calibration_fallback_days", 14))
         )
@@ -1404,7 +1445,10 @@ def main() -> None:
             - int(calibration_fallback_days * DAY_MS)
             - GRID_MS
         )
+        candidate_compute_seconds: dict[str, float] = {}
+        candidate_profiles_started = time.perf_counter()
         for window_hours in series_candidate_windows:
+            candidate_started = time.perf_counter()
             exclusion, minimum = candidate_level_profile(
                 window_hours, current_window, current_exclusion, current_minimum
             )
@@ -1424,7 +1468,9 @@ def main() -> None:
             holdout = model.loc[model["timestamp_ms"] >= holdout_start_ms]
             selection_metrics = calculate_metrics(selection)
             holdout_metrics = calculate_metrics(holdout)
-            candidate_frames[window_hours] = model
+            candidate_compute_seconds[f"{window_hours:g}h"] = round(
+                time.perf_counter() - candidate_started, 3
+            )
             candidates.append({
                 "window_hours": window_hours,
                 "exclusion_hours": exclusion,
@@ -1433,6 +1479,37 @@ def main() -> None:
                 "holdout_7d": holdout_metrics,
                 "model_diagnostics": metadata.get("diagnostics", {}),
             })
+            is_current = abs(float(window_hours) - current_window) < 1e-9
+            is_valid_candidate = bool(
+                selection_metrics["score"] is not None
+                and holdout_metrics["score"] is not None
+                and selection_metrics["ready_points"] >= 100
+                and holdout_metrics["ready_points"] >= 50
+            )
+            if is_current:
+                candidate_frames[float(window_hours)] = model
+            # Match valid_candidates.sort(key=selection_28d.score) exactly;
+            # Python's stable sort keeps the first (ascending-window) candidate
+            # when selection scores tie. Holdout remains a gate, not a rank key.
+            candidate_rank = (
+                float(selection_metrics["score"]),
+                float(window_hours),
+            ) if is_valid_candidate else None
+            if is_valid_candidate and (
+                best_model_key is None or candidate_rank < best_model_key
+            ):
+                if (
+                    best_model_window is not None
+                    and abs(best_model_window - current_window) >= 1e-9
+                ):
+                    candidate_frames.pop(best_model_window, None)
+                best_model_window = float(window_hours)
+                best_model_key = candidate_rank
+                candidate_frames[best_model_window] = model
+            # The compact candidate record is retained for every window; keep
+            # only the current/best model DataFrames needed by later guardrails.
+            del model, selection, holdout, metadata
+        candidate_profiles_seconds = time.perf_counter() - candidate_profiles_started
 
         current_result = next(
             (item for item in candidates if abs(item["window_hours"] - current_window) < 1e-9),
@@ -1532,39 +1609,38 @@ def main() -> None:
                 "level_exclusion_hours": chosen["exclusion_hours"],
                 "minimum_level_samples": chosen["minimum_level_samples"],
             }
-            # Compare the two key structural-shift protections across every
-            # candidate. The selected profile receives the remaining scenarios.
-            for scenario in ("persistent_up_30", "persistent_down_30"):
-                scenario_results = {}
-                for candidate in candidates:
-                    p = {
-                        "level_window_hours": candidate["window_hours"],
-                        "level_exclusion_hours": candidate["exclusion_hours"],
-                        "minimum_level_samples": candidate["minimum_level_samples"],
-                    }
-                    key = f"{candidate['window_hours']:g}h"
-                    scenario_results[key] = evaluate_anomaly_scenario(
-                        prepared, formula_cfg, series_id, p, scenario,
-                        baseline_model=candidate_frames[candidate["window_hours"]],
-                    )
-                    # Each walk-forward replay allocates sizeable temporary
-                    # NumPy/Pandas arrays. Collect between scenarios to avoid
-                    # cumulative memory pressure on long profile-selection runs.
-                    gc.collect()
-                stress_report[scenario] = scenario_results
-
+            # Guardrails are evaluated against the chosen profile only:
+            # evaluate_replay_guardrails reads exactly this profile key. Running
+            # persistent-shift counterfactuals for every losing candidate added
+            # 8 full 91-day model replays per paired run without changing any
+            # selection or acceptance decision.
             selected_window_hours = float(chosen["window_hours"])
+            persistent_started = time.perf_counter()
+            stress_report.update(evaluate_selected_persistent_scenarios(
+                prepared,
+                formula_cfg,
+                series_id,
+                chosen_profile,
+                selected_window_hours,
+                candidate_frames[selected_window_hours],
+            ))
+            gc.collect()
+            persistent_stress_seconds = time.perf_counter() - persistent_started
+
             for window_hours in list(candidate_frames):
                 if float(window_hours) != selected_window_hours:
                     del candidate_frames[window_hours]
             gc.collect()
 
+            event_stress_started = time.perf_counter()
             for scenario in ("spike_up_30", "spike_down_30", "ramp_up_30", "ramp_down_30"):
                 stress_report[scenario] = evaluate_anomaly_scenario(
                     prepared, formula_cfg, series_id, chosen_profile, scenario,
                     baseline_model=candidate_frames[selected_window_hours],
                 )
                 gc.collect()
+            event_stress_seconds = time.perf_counter() - event_stress_started
+            data_quality_started = time.perf_counter()
             schedule = collector_series.get(series_id, {}).get("schedule") or {}
             expected_lag = float(schedule.get("expected_lag_seconds", 300))
             retry_tolerance = max(0.0, float(schedule.get("retry_lag_tolerance_seconds", 0)))
@@ -1578,6 +1654,7 @@ def main() -> None:
                 reference_model=candidate_frames.get(selected_window_hours),
             )
             gc.collect()
+            data_quality_seconds = time.perf_counter() - data_quality_started
             replay_acceptance = evaluate_replay_guardrails(
                 stress_report, data_quality_report, float(chosen["window_hours"])
             )
@@ -1638,6 +1715,14 @@ def main() -> None:
                 "stress_replay": stress_report,
                 "data_quality_replay": data_quality_report,
                 "collector_audit": source_audit,
+                "performance": {
+                    "candidate_profiles_seconds": round(candidate_profiles_seconds, 3),
+                    "candidate_seconds_by_window": candidate_compute_seconds,
+                    "series_total_seconds": round(time.perf_counter() - series_started, 3),
+                    "persistent_stress_seconds": round(persistent_stress_seconds, 3),
+                    "spike_ramp_stress_seconds": round(event_stress_seconds, 3),
+                    "data_quality_seconds": round(data_quality_seconds, 3),
+                },
             }
 
             selected_model = candidate_frames.get(float(chosen["window_hours"]))

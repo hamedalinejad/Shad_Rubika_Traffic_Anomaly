@@ -11,6 +11,8 @@ import json
 import math
 import os
 import sqlite3
+import sys
+import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -128,24 +130,47 @@ def _utc_now() -> str:
 
 
 def _read_only(path: Path) -> sqlite3.Connection:
+    """Open a read-only SQLite snapshot, retrying only transient Windows sharing violations."""
     path = Path(path)
-    try:
-        if not path.is_file():
-            raise FileNotFoundError(f"Collector V4 SQLite database is missing: {path}")
-        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA query_only=ON")
-        conn.execute("PRAGMA busy_timeout=5000")
-        conn.execute("BEGIN")
-        return conn
-    except PermissionError as exc:
-        raise PermissionError(
-            f"Permission denied while opening Collector V4 SQLite database '{path}': {exc}"
-        ) from exc
-    except sqlite3.Error as exc:
-        raise RuntimeError(
-            f"SQLite read failed for Collector V4 database '{path}': {exc}"
-        ) from exc
+    attempts = 3
+    for attempt in range(attempts):
+        conn: sqlite3.Connection | None = None
+        try:
+            if not path.is_file():
+                raise FileNotFoundError(f"Collector V4 SQLite database is missing: {path}")
+            conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("PRAGMA busy_timeout=5000")
+            conn.execute("BEGIN")
+            return conn
+        except PermissionError as exc:
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
+            winerror = getattr(exc, "winerror", None)
+            retryable = sys.platform == "win32" and winerror in {32, 33}
+            if retryable and attempt + 1 < attempts:
+                time.sleep(0.10 * (2 ** attempt))
+                continue
+            raise PermissionError(
+                "Permission denied while opening Collector V4 SQLite database "
+                f"'{path}' (errno={getattr(exc, 'errno', None)}, "
+                f"winerror={winerror}, attempt={attempt + 1}/{attempts}, "
+                f"retryable_sharing_violation={retryable}): {exc}"
+            ) from exc
+        except sqlite3.Error as exc:
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
+            raise RuntimeError(
+                f"SQLite read failed for Collector V4 database '{path}': {exc}"
+            ) from exc
+    raise RuntimeError(f"Collector V4 SQLite read retries exhausted for '{path}'.")
 
 
 def _numeric_equal(left: Any, right: Any) -> bool:

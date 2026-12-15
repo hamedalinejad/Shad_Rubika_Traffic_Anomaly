@@ -19,7 +19,10 @@ import time
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
+from contextlib import nullcontext
 from typing import Any
+
+from collector_v4.storage import GraphStore
 
 from collector_v4.baseline_source import (
     load_v4_registry,
@@ -2166,6 +2169,25 @@ def _try_fast_append_live_revision(
     }
 
 
+def _formula_v4_live_process_lock(project_root: Path, registry: dict[str, dict[str, Any]]):
+    """Return a cross-process lock shared by dashboard, startup prewarm and Baseline worker.
+
+    The in-process RLock alone cannot coordinate the dashboard server with the
+    separate Baseline worker process. Both can otherwise rebuild and write the
+    same paired live cache/checkpoints concurrently. The Sessions graph lock is
+    used as a stable project-wide anchor for the paired Shad/Rubika calculation.
+    """
+    anchor = registry.get("SHAD_RUBIKA_SESSIONS") or next(iter(registry.values()), None)
+    if not isinstance(anchor, dict):
+        return nullcontext()
+    store = GraphStore(
+        anchor,
+        root=Path(project_root).resolve() / "data" / "graphs",
+        initialize=False,
+    )
+    return store._named_file_lock(".formula-live.lock", wait_seconds=300.0)
+
+
 def build_live_formula_v3_shadow(
     requested: dict[str, list[int]],
     project_root: Path,
@@ -2200,7 +2222,9 @@ def build_live_formula_v3_shadow(
     )
     cache_path = project_root / "data" / "baseline" / "formula_v3_live_cache.sqlite"
     results: dict[str, dict[str, Any]] = {}
-    with _LOCK:
+    lock_wait_started = time.perf_counter()
+    with _LOCK, _formula_v4_live_process_lock(project_root, registry):
+        paired_live_lock_wait_seconds = time.perf_counter() - lock_wait_started
         for series_id, raw_timestamps in requested.items():
             item = registry.get(series_id)
             if not item:
@@ -3004,4 +3028,17 @@ def build_live_formula_v3_shadow(
                     "frozen_reference_meta": frozen_meta,
                     "points": [],
                 }
+    for result in results.values():
+        if isinstance(result, dict):
+            result["paired_live_build_lock"] = "acquired"
+            result["paired_live_build_lock_wait_seconds"] = round(
+                paired_live_lock_wait_seconds, 3
+            )
+        formula_result = result.get("formula_v3") if isinstance(result, dict) else None
+        diagnostics = formula_result.get("diagnostics") if isinstance(formula_result, dict) else None
+        if isinstance(diagnostics, dict):
+            diagnostics["paired_live_build_lock"] = "acquired"
+            diagnostics["paired_live_build_lock_wait_seconds"] = round(
+                paired_live_lock_wait_seconds, 3
+            )
     return results
