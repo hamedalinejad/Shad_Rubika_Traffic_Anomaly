@@ -2107,6 +2107,7 @@ def run_worker(args: argparse.Namespace) -> int:
                 expected.append(registry_by_folder[folder])
 
             profile_replay_applied = False
+            profile_replay_skipped = False
             collector_v4_snapshots: dict[str, dict[str, Any]] = {}
             effective_baseline_window_days = int(args.window_days)
             effective_history_days = None
@@ -2329,30 +2330,30 @@ def run_worker(args: argparse.Namespace) -> int:
                         current_panel=series_id,
                     )
 
-                _emit(
-                    manifest_path=manifest_path,
-                    progress_path=progress_path,
-                    manifest=manifest,
-                    stage="formula_v4_profile_replay",
-                    current_panel="SHAD_RUBIKA_TRAFFIC + SHAD_RUBIKA_SESSIONS",
-                )
-                replay_summary = _run_formula_v4_profile_replay(
-                    run_dir, stop_file, collector_v4_snapshots
-                )
+                # Baseline publication and the six-hour operator view do not
+                # require an expensive 28-day selection + 7-day holdout profile
+                # replay. Keep the currently configured Level profile, build the
+                # historical artifact, then seed the live checkpoint from that
+                # exact artifact. Profile optimization remains a separate task.
+                profile_replay_skipped = True
+                replay_summary = {
+                    "status": "SKIPPED_FOR_BASELINE_PUBLICATION",
+                    "selection_applied": False,
+                    "reason": (
+                        "Automatic profile Replay is skipped in the Baseline publication workflow. "
+                        "The existing per-series Level profile is retained; the immutable historical "
+                        "artifact is built and used to seed the six-hour Live checkpoint."
+                    ),
+                    "selection_days": 28,
+                    "holdout_days": 7,
+                    "minimum_history_days": minimum_history_days,
+                }
                 manifest["formula_v4_profile_replay"] = replay_summary
-                profile_replay_applied = replay_summary.get("selection_applied") is True
-                if not profile_replay_applied:
-                    manifest.setdefault("warnings", []).append({
-                        "stage": "formula_v4_profile_replay",
-                        "warning_type": "ProfileReplayNotApproved",
-                        "message": replay_summary.get("reason") or replay_summary.get("error")
-                            or "The paired Formula V4 profile Replay did not approve a new profile; the existing profile is preserved.",
-                    })
                 _emit(
                     manifest_path=manifest_path,
                     progress_path=progress_path,
                     manifest=manifest,
-                    stage="formula_v4_profile_replay_completed",
+                    stage="formula_v4_profile_replay_skipped",
                     current_panel=None,
                 )
 
@@ -2488,7 +2489,7 @@ def run_worker(args: argparse.Namespace) -> int:
                 manifest["formula_v4_live_preparation"] = live_preparation
                 if live_preparation.get("status") == "PREPARED_FOR_VISUALS":
                     manifest["formula_v4_preparation_status"] = "READY_FOR_VISUALS"
-                    if not profile_replay_applied:
+                    if not profile_replay_applied and not profile_replay_skipped:
                         manifest.setdefault("warnings", []).append({
                             "stage": "formula_v4_profile_replay",
                             "message": (

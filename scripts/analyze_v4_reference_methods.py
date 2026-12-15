@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GRID_MS = 120_000
 PHASE_MS = 60_000
 WEEK_MS = 7 * 24 * 60 * 60 * 1000
-EXCLUDED = {"stale", "future_timestamp", "conflict", "interpolated", "invalid"}
+EXCLUDED = {"future_timestamp", "conflict", "interpolated", "invalid"}
 TEHRAN = ZoneInfo("Asia/Tehran")
 
 

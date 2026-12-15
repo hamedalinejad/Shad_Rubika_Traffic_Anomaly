@@ -32,7 +32,7 @@ The database remains the complete audit record. Exclusion is only from statistic
 | `accepted` | Include |
 | `historical_backfill` | Include; it is valid historical data |
 | `unknown`, `repaired` | Include and retain provenance |
-| `stale` | Exclude from model input; retain in SQLite and report |
+| `stale` | Include as a real historical observation; retain the delayed-ingest label for live freshness diagnostics |
 | `future_timestamp` | Exclude from model input; retain in SQLite and report |
 | Conflict timestamp | Exclude; retain original row and conflict observations |
 | Invalid timestamp/value | Exclude from model input; count in audit |
@@ -213,7 +213,7 @@ Otherwise the point is labelled `INSUFFICIENT_REFERENCE`, `INSUFFICIENT_LEVEL`, 
 - Recovery retries a bounded number of pending historical chunks per cycle while also fetching the incremental tail.
 - Incremental collection starts from the latest stored timestamp minus the configured 900-second overlap. This catches late-arriving samples and boundary jitter.
 - Same timestamp + same numeric value is an idempotent duplicate. Same timestamp + different value is a conflict; the original row is not overwritten.
-- The stale threshold is 1,800 seconds and future tolerance is 120 seconds. A normal few-second delay, and the known several-minute source lag, remain accepted. Historical backfill is not labelled stale solely because it is old.
+- The stale threshold is 1,800 seconds and future tolerance is 120 seconds. Stale is a collection-delay/freshness label, not a bad measurement: delayed observed values remain eligible for historical Baseline calculations. Feed freshness is evaluated separately. Future, conflict, interpolated and invalid rows remain excluded.
 - Hot→Cold movement copies bounded batches and verifies all stored fields before deleting the Hot copy. A failed verification leaves the Hot row intact.
 
 ## Operational acceptance checklist
@@ -221,7 +221,7 @@ Otherwise the point is labelled `INSUFFICIENT_REFERENCE`, `INSUFFICIENT_LEVEL`, 
 1. Both V4 databases exist and the initial chunk ledger has no unresolved failures.
 2. Snapshot manifests show the expected 100-day time range, nonzero row counts, sensible two-minute slot coverage and offset distribution.
 3. `historical_backfill` is counted as included, not excluded.
-4. Conflict, stale, future and invalid counts are visible and explainable.
+4. Conflict, future, interpolated and invalid rows remain excluded and visible; delayed/stale observations remain included in historical calculations and separately reported.
 5. Both artifacts contain READY rows in the mature tail; the manifest reports the first READY timestamp and READY coverage.
 6. Live Formula reports `collector_v4_sqlite` as its source and the same data version as the raw API snapshot.
 7. No API path silently falls back to the legacy Bus for the two Shad/Rubika series.

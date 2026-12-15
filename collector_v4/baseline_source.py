@@ -28,7 +28,10 @@ DAY_MS = 86_400_000
 GRID_MS = 120_000
 GRID_PHASE_MS = 60_000
 FUTURE_TOLERANCE_MS = 120_000
-EXCLUDED_QUALITY = {"stale", "future_timestamp", "conflict", "interpolated", "invalid"}
+# `stale` describes collection delay, not a bad historical measurement.
+# Keep delayed observations in historical model inputs; live-feed freshness is
+# evaluated separately. Only ambiguous, synthetic, future, or invalid rows are excluded.
+EXCLUDED_QUALITY = {"future_timestamp", "conflict", "interpolated", "invalid"}
 DEFAULT_FORMULA_V4_MIN_SOURCE_COVERAGE_RATIO = 0.90
 
 
@@ -739,7 +742,7 @@ def read_graph_points(
         "rows_sha256": digest.hexdigest(),
         "snapshot_created_at_utc": _utc_now(),
         "timestamp_policy": "preserve_exact_source_timestamp; map nearest 120s slot with 60000ms phase only for model features; never reject for offset",
-        "quality_policy": "exclude conflict/stale/future/invalid; include historical_backfill, accepted, unknown and repaired",
+        "quality_policy": "include accepted, historical_backfill, repaired, unknown and delayed/stale observed rows; exclude conflict, future_timestamp, interpolated and invalid; feed freshness is evaluated separately",
     }
     # Do not let collector ledger writes or file mtimes invalidate Live cache.
     # raw_data_revision tracks telemetry/conflict mutations; the digest verifies
@@ -842,7 +845,7 @@ def _read_window_slot_coverage(
                         MIN(p.timestamp_ms),
                         MAX(p.timestamp_ms),
                         SUM(CASE WHEN p.grid_status NOT IN
-                            ('stale','future_timestamp','conflict','interpolated','invalid')
+                            ('future_timestamp','conflict','interpolated','invalid')
                             AND NOT EXISTS (
                                 SELECT 1 FROM {schema_name}.conflicts c
                                 WHERE c.timestamp_ms=p.timestamp_ms
@@ -866,7 +869,7 @@ def _read_window_slot_coverage(
                     SELECT timestamp_ms
                     FROM raw_points
                     WHERE timestamp_ms >= ? AND timestamp_ms <= ?
-                      AND grid_status NOT IN ('stale','future_timestamp','conflict','interpolated','invalid')
+                      AND grid_status NOT IN ('future_timestamp','conflict','interpolated','invalid')
                       AND NOT EXISTS (
                           SELECT 1 FROM conflicts c WHERE c.timestamp_ms=raw_points.timestamp_ms
                       )
@@ -874,7 +877,7 @@ def _read_window_slot_coverage(
                     SELECT timestamp_ms
                     FROM cold_db.raw_points
                     WHERE timestamp_ms >= ? AND timestamp_ms <= ?
-                      AND grid_status NOT IN ('stale','future_timestamp','conflict','interpolated','invalid')
+                      AND grid_status NOT IN ('future_timestamp','conflict','interpolated','invalid')
                       AND NOT EXISTS (
                           SELECT 1 FROM cold_db.conflicts c
                           WHERE c.timestamp_ms=cold_db.raw_points.timestamp_ms
@@ -929,7 +932,7 @@ def _read_window_slot_coverage(
                              WHEN MAX(CASE WHEN c.timestamp_ms IS NOT NULL THEN 1 ELSE 0 END)=1
                              THEN 'conflict'
                              WHEN MAX(CASE WHEN r.grid_status NOT IN
-                               ('stale','future_timestamp','conflict','interpolated','invalid')
+                               ('future_timestamp','conflict','interpolated','invalid')
                                THEN 1 ELSE 0 END)=1
                              THEN 'eligible'
                              ELSE MIN(r.grid_status)

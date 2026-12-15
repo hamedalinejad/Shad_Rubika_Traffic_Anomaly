@@ -43,9 +43,9 @@ _GRID_MS = 120_000
 _GRID_PHASE_MS = 60_000
 _DAY_MS = 86_400_000
 _WEEK_MS = 7 * _DAY_MS
-_HISTORY_MS = 100 * _DAY_MS
+_HISTORY_MS = 91 * _DAY_MS
 _CACHE_TAIL_ROWS = 6_000
-_CACHE_MODEL_REVISION = 28
+_CACHE_MODEL_REVISION = 29
 _FORMULA_ALGORITHM_VERSION = 4
 _FORMULA_ALGORITHM_REVISION = ALGORITHM_REVISION
 _FORMULA_ARTIFACT_SCHEMA_VERSION = 3
@@ -1550,10 +1550,10 @@ def _normalise_observations(rows: list[dict[str, Any]]) -> pd.DataFrame:
     latest_by_slot: dict[int, tuple[int, int, float]] = {}
     for row in rows:
         status = str(row.get("grid_status") or "unknown").strip().casefold()
-        # historical_backfill is valid source history, not a bad-quality label.
-        # Exclude only explicit unusable quality states; delayed odd-minute
-        # timestamps remain eligible and are mapped to their nearest 120s slot.
-        if status in {"interpolated", "conflict", "stale", "future_timestamp", "invalid"}:
+        # Historical values remain valid even when they arrived late. `stale`
+        # is a live-feed freshness label, not a measurement-quality rejection.
+        # Exclude only ambiguous, synthetic, future, or invalid source rows.
+        if status in {"interpolated", "conflict", "future_timestamp", "invalid"}:
             continue
         try:
             timestamp = int(row["source_ts"])
@@ -2303,8 +2303,8 @@ def build_live_formula_v3_shadow(
             # Include only the canonical slot containing the latest requested
             # source point, not the next slot; no future slot can leak in.
             upper_ms = max(_slot(timestamp) for timestamp in timestamps) + _GRID_MS // 2
-            # Prefer the configured 100-day causal context. A 91-day minimum
-            # remains valid because the 42-day seasonal-reference warm-up plus
+            # Use the configured 91-day causal context. This is the exact
+            # minimum because the 42-day seasonal-reference warm-up plus
             # 14-day fallback calibration, 28-day selection and 7-day holdout
             # are sufficient; the 56-day primary calibration tier is preferred
             # but can operate on its available causal history.
@@ -2338,6 +2338,7 @@ def build_live_formula_v3_shadow(
                 ).hexdigest()
                 revision_token = read_graph_revision_token(item, project_root=project_root)
                 revision_fingerprint = None
+                preflight_checkpoint_result = None
                 if revision_token is not None:
                     # A valid raw revision token identifies the complete Hot/Cold
                     # snapshot for this graph. Request bounds are not part of cache
@@ -2355,77 +2356,91 @@ def build_live_formula_v3_shadow(
                         cache_path, series_id, revision_fingerprint, timestamps
                     )
                     if cached_result is not None:
-                        cached, cached_diagnostics = cached_result
-                        cached_diagnostics = dict(cached_diagnostics)
-                        cached_diagnostics.update({
-                            "cache_hit": True,
-                            "cache_preflight_hit": True,
-                            "cache_source": "collector_v4_raw_revision",
-                            "history_context_start_ms": lower_ms,
-                            "history_context_end_ms": upper_ms,
-                            "formula_config_sha256": formula_config_sha256,
-                            "algorithm_version": _FORMULA_ALGORITHM_VERSION,
-                            "algorithm_revision": _FORMULA_ALGORITHM_REVISION,
-                            "artifact_schema_version": _FORMULA_ARTIFACT_SCHEMA_VERSION,
-                            "source_data_version_id": (
-                                (cached_diagnostics.get("collector_v4_source_audit") or {}).get("data_version_id")
-                            ),
-                        })
-                        _apply_feed_freshness(
-                            cached, cached_diagnostics, project_root, series_id,
-                            _finite(cached_diagnostics.get("latest_input_timestamp_ms")),
+                        # A display cache is never sufficient on its own. The
+                        # durable checkpoint must exist, match this exact raw
+                        # revision/config/model, and contain every requested slot.
+                        # Otherwise bypass the cache and recover from the saved
+                        # Baseline artifact seed instead of leaving a false
+                        # CHECKPOINT_SIGNATURE_MISMATCH behind.
+                        preflight_checkpoint_result = _read_checkpoint(
+                            cache_path, series_id, config_signature, revision_token
                         )
-                        source_audit = cached_diagnostics.get("collector_v4_source_audit") or {}
-                        ready_count = sum(
-                            1 for point in cached
-                            if str(point.get("status") or "").upper() == "READY"
+                        checkpoint_points = (
+                            _checkpoint_points(preflight_checkpoint_result[0], timestamps)
+                            if preflight_checkpoint_result is not None else None
                         )
-                        requested_count = len(timestamps)
-                        matched_count = len(cached)
-                        readiness_status = _shadow_readiness_status(
-                            ready_count, matched_count, requested_count
-                        )
-                        frozen_meta = {
-                            "mode": "frozen_historical_v3_test_only",
-                            "status": "unavailable",
-                            "reason": "Frozen historical reference is not part of the live revision cache.",
-                            "not_operational_ready": True,
-                        }
-                        results[series_id] = {
-                            "status": readiness_status,
-                            "reason": (
-                                None if readiness_status == "shadow_ready"
-                                else f"Live Formula V4 is partially READY: {ready_count:,}/{requested_count:,} requested points are READY."
-                                if readiness_status == "shadow_partial_ready"
-                                else "Live Formula V4 has no READY samples in the requested timestamps."
-                            ),
-                            "source": "collector_v4_revision_cache",
-                            "historical_context_source": f"collector_v4_revision:{revision_token}",
-                            "historical_context_artifact": None,
-                            "historical_context_rows": int(cached_diagnostics.get("historical_context_rows") or 0),
-                            "collector_v4_source_audit": source_audit,
-                            "collector_v4_rows": int(cached_diagnostics.get("collector_v4_rows") or 0),
-                            "frozen_reference_points": [],
-                            "frozen_reference_meta": frozen_meta,
-                            "formula_v3": {
-                                "algorithm": "causal_weekly_reference_adaptive_level_hierarchical_error_calibration_v4",
-                                "algorithm_version": 4,
-                                "diagnostics": {
-                                    **cached_diagnostics,
-                                    "ready_points": ready_count,
-                                    "matched_points": matched_count,
-                                    "requested_points": requested_count,
-                                    "matched_coverage_ratio": round(matched_count / requested_count, 6) if requested_count else 0.0,
-                                    "ready_coverage_ratio": round(ready_count / requested_count, 6) if requested_count else 0.0,
-                                    "ready_coverage_of_matched_ratio": round(ready_count / matched_count, 6) if matched_count else 0.0,
+                        if checkpoint_points is not None:
+                            cached, cached_diagnostics = cached_result
+                            cached_diagnostics = dict(cached_diagnostics)
+                            cached_diagnostics.update({
+                                "cache_hit": True,
+                                "cache_preflight_hit": True,
+                                "cache_source": "collector_v4_raw_revision",
+                                "history_context_start_ms": lower_ms,
+                                "history_context_end_ms": upper_ms,
+                                "formula_config_sha256": formula_config_sha256,
+                                "algorithm_version": _FORMULA_ALGORITHM_VERSION,
+                                "algorithm_revision": _FORMULA_ALGORITHM_REVISION,
+                                "artifact_schema_version": _FORMULA_ARTIFACT_SCHEMA_VERSION,
+                                "source_data_version_id": (
+                                    (cached_diagnostics.get("collector_v4_source_audit") or {}).get("data_version_id")
+                                ),
+                            })
+                            _apply_feed_freshness(
+                                cached, cached_diagnostics, project_root, series_id,
+                                _finite(cached_diagnostics.get("latest_input_timestamp_ms")),
+                            )
+                            source_audit = cached_diagnostics.get("collector_v4_source_audit") or {}
+                            ready_count = sum(
+                                1 for point in cached
+                                if str(point.get("status") or "").upper() == "READY"
+                            )
+                            requested_count = len(timestamps)
+                            matched_count = len(cached)
+                            readiness_status = _shadow_readiness_status(
+                                ready_count, matched_count, requested_count
+                            )
+                            frozen_meta = {
+                                "mode": "frozen_historical_v3_test_only",
+                                "status": "unavailable",
+                                "reason": "Frozen historical reference is not part of the live revision cache.",
+                                "not_operational_ready": True,
+                            }
+                            results[series_id] = {
+                                "status": readiness_status,
+                                "reason": (
+                                    None if readiness_status == "shadow_ready"
+                                    else f"Live Formula V4 is partially READY: {ready_count:,}/{requested_count:,} requested points are READY."
+                                    if readiness_status == "shadow_partial_ready"
+                                    else "Live Formula V4 has no READY samples in the requested timestamps."
+                                ),
+                                "source": "collector_v4_revision_cache",
+                                "historical_context_source": f"collector_v4_revision:{revision_token}",
+                                "historical_context_artifact": None,
+                                "historical_context_rows": int(cached_diagnostics.get("historical_context_rows") or 0),
+                                "collector_v4_source_audit": source_audit,
+                                "collector_v4_rows": int(cached_diagnostics.get("collector_v4_rows") or 0),
+                                "frozen_reference_points": [],
+                                "frozen_reference_meta": frozen_meta,
+                                "formula_v3": {
+                                    "algorithm": "causal_weekly_reference_adaptive_level_hierarchical_error_calibration_v4",
+                                    "algorithm_version": 4,
+                                    "diagnostics": {
+                                        **cached_diagnostics,
+                                        "ready_points": ready_count,
+                                        "matched_points": matched_count,
+                                        "requested_points": requested_count,
+                                        "matched_coverage_ratio": round(matched_count / requested_count, 6) if requested_count else 0.0,
+                                        "ready_coverage_ratio": round(ready_count / requested_count, 6) if requested_count else 0.0,
+                                        "ready_coverage_of_matched_ratio": round(ready_count / matched_count, 6) if matched_count else 0.0,
+                                    },
                                 },
-                            },
-                            "matched_rows": requested_count,
-                            "points": cached,
-                        }
-                        continue
+                                "matched_rows": requested_count,
+                                "points": cached,
+                            }
+                            continue
                 if revision_token is not None:
-                    checkpoint_result = _read_checkpoint(
+                    checkpoint_result = preflight_checkpoint_result or _read_checkpoint(
                         cache_path, series_id, config_signature, revision_token
                     )
                     if checkpoint_result is not None:

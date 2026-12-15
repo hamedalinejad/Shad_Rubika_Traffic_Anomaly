@@ -98,6 +98,11 @@ type SeriesInput = {
   formula_v3_historical_points?: ModelPoint[];
   formula_v3_historical_run_id?: string | null;
   formula_v3_historical_build_metrics?: BuildMeta | null;
+  formula_v3_historical_compatibility?: {
+    compatible?: boolean;
+    display_overlay_allowed?: boolean;
+    reason?: string | null;
+  } | null;
   formula_v3_build_metrics?: BuildMeta | null;
   formula_v3_frozen_points?: ModelPoint[];
   formula_v3_frozen_meta?: Record<string, unknown> | null;
@@ -576,22 +581,81 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const livePoints = (series.formula_v3_points || [])
     .filter((point) => Number.isFinite(point.timestamp_ms))
     .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
-  // Keep the live model and the published historical artifact strictly
-  // separate. When Live V4 is still calculating, show the saved walk-forward
-  // curve as a clearly-labelled read-only preview; never count its rows as
-  // Live READY points or use them for S95/alert metrics.
-  const historicalPreviewPoints = !frozenMode && livePoints.length === 0
-    ? (series.formula_v3_historical_points || [])
-      .filter((point) => Number.isFinite(point.timestamp_ms) && finite(point.expected))
-      .map((point) => ({ ...point, status: "HISTORICAL_PREVIEW", anomaly_status: "NO_ALERT" }))
+  // The published historical artifact is the durable reference for the same
+  // model/config. Show it immediately while Live advances from its checkpoint.
+  // When the backend confirms that the artifact was the verified checkpoint
+  // seed, use it only to fill missing visual fields/slots; never promote those
+  // rows to Live READY or include them in S95/alert metrics.
+  const actualTimes = (series.points || [])
+    .map((point) => Number(point.timestamp_ms))
+    .filter((timestamp) => Number.isFinite(timestamp) && timestamp > 0);
+  const visibleStart = actualTimes.length ? Math.min(...actualTimes) - 120_000 : 0;
+  const visibleEnd = actualTimes.length ? Math.max(...actualTimes) + 120_000 : Number.POSITIVE_INFINITY;
+  const historicalInView = !frozenMode
+    ? (series.formula_v3_historical_points || []).filter((point) =>
+        Number.isFinite(point.timestamp_ms)
+        && point.timestamp_ms >= visibleStart
+        && point.timestamp_ms <= visibleEnd
+        && finite(point.expected),
+      )
+    : [];
+  const historicalPreviewPoints = historicalInView.map((point) => ({
+    ...point,
+    status: "HISTORICAL_PREVIEW",
+    anomaly_status: "NO_ALERT",
+    visual_source: "published_historical_artifact",
+  }));
+  const artifactOverlayAllowed = Boolean(
+    series.formula_v3_historical_compatibility?.display_overlay_allowed
+    ?? series.formula_v3_historical_compatibility?.compatible,
+  );
+  const liveBySlotForDisplay = new Map<number, ModelPoint>();
+  for (const point of livePoints) {
+    const slot = Number(point.baseline_slot_timestamp_ms || point.timestamp_ms);
+    if (Number.isFinite(slot) && slot > 0) liveBySlotForDisplay.set(slot, point);
+  }
+  const historicalBySlotForDisplay = new Map<number, ModelPoint>();
+  for (const point of historicalPreviewPoints) {
+    const slot = Number(point.baseline_slot_timestamp_ms || point.timestamp_ms);
+    if (Number.isFinite(slot) && slot > 0) historicalBySlotForDisplay.set(slot, point);
+  }
+  const mergedVisualPoints = artifactOverlayAllowed && livePoints.length
+    ? [...new Set([...historicalBySlotForDisplay.keys(), ...liveBySlotForDisplay.keys()])]
+        .sort((a, b) => a - b)
+        .map((slot) => {
+          const historical = historicalBySlotForDisplay.get(slot);
+          const live = liveBySlotForDisplay.get(slot);
+          if (!live) return historical as ModelPoint;
+          if (!historical) return live;
+          const merged = { ...historical, ...live } as ModelPoint & { visual_source?: string };
+          const visualFields: Array<keyof ModelPoint> = [
+            "base", "expected", "lower_50", "upper_50", "lower_80", "upper_80",
+            "lower_95", "upper_95", "s95", "expected_log1p", "calibration_q025",
+            "calibration_q10", "calibration_q25", "calibration_q75", "calibration_q90",
+            "calibration_q975",
+          ];
+          for (const field of visualFields) {
+            if (!finite(live[field]) && finite(historical[field])) {
+              (merged as any)[field] = historical[field];
+              merged.visual_source = "historical_artifact_fallback";
+            }
+          }
+          return merged;
+        })
     : [];
   const isHistoricalPreview = !frozenMode && livePoints.length === 0 && historicalPreviewPoints.length > 0;
   const points = frozenMode ? frozenPoints : livePoints;
   const chartPoints = frozenMode
     ? frozenPoints
-    : livePoints.length ? livePoints : historicalPreviewPoints;
+    : livePoints.length
+      ? (artifactOverlayAllowed ? mergedVisualPoints : livePoints)
+      : historicalPreviewPoints;
   const drawable = chartPoints.filter((point) =>
     (frozenMode ? point.status === "FROZEN_TEST" : finite(point.expected)) && finite(point.expected));
+  const historicalOverlayCount = chartPoints.filter((point) =>
+    point.status === "HISTORICAL_PREVIEW"
+    || (point as ModelPoint & { visual_source?: string }).visual_source === "historical_artifact_fallback",
+  ).length;
   const readyPoints = points.filter((point) => point.status === "READY" && finite(point.expected));
   const diagnostics = frozenMode
     ? series.formula_v3_frozen_meta || {}
@@ -1415,7 +1479,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       ? `${(historicalBuild.observed_ready_ratio * 100).toFixed(1)}% of observed rows READY`
       : null,
   ].filter(Boolean).join(" · ");
-  const historyDays = typeof diagnostics.history_context_days === "number" ? Number(diagnostics.history_context_days) : 100;
+  const historyDays = typeof diagnostics.history_context_days === "number" ? Number(diagnostics.history_context_days) : 91;
   const historyRows = typeof diagnostics.historical_context_rows === "number"
     ? Number(diagnostics.historical_context_rows)
     : typeof diagnostics.rows_input === "number" ? Number(diagnostics.rows_input) : null;
@@ -1430,19 +1494,22 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
           <span>{modelRows.toLocaleString("en-US")} live matched · {readyCount.toLocaleString("en-US")} live READY · {plottedCount.toLocaleString("en-US")} {isHistoricalPreview ? "saved historical points" : "Expected points"}</span>
         </div>
         <div className={"formula-v3-analysis-status " + (readyCount ? "is-ready" : "is-empty")}>
-          {isHistoricalPreview ? "SAVED HISTORICAL BASELINE PREVIEW" : frozenMode ? (plottedCount ? "FROZEN TEST CURVE" : "NO FROZEN TEST POINTS") : readyCount ? "MODEL POINTS READY" : plottedCount ? "PROVISIONAL CURVE · NOT READY" : series.formula_v3_status === "shadow_processing" ? "MODEL CALCULATION RUNNING" : series.formula_v3_status === "shadow_error" ? "MODEL CALCULATION FAILED" : "NO MODEL CURVE"}
+          {isHistoricalPreview ? "SAVED HISTORICAL BASELINE · LIVE EXTENSION SEPARATE" : frozenMode ? (plottedCount ? "FROZEN TEST CURVE" : "NO FROZEN TEST POINTS") : readyCount ? "MODEL POINTS READY" : plottedCount ? "PROVISIONAL CURVE · NOT READY" : series.formula_v3_status === "shadow_processing" ? "MODEL CALCULATION RUNNING" : series.formula_v3_status === "shadow_error" ? "MODEL CALCULATION FAILED" : "NO MODEL CURVE"}
         </div>
       </div>
 
       {(readyCount === 0 || isHistoricalPreview) && (
         <div className="formula-v3-analysis-empty">
           <strong>{isHistoricalPreview
-            ? "Published historical Baseline is displayed while Live Formula V4 calculates separately."
+            ? "The saved 91-day historical Baseline is displayed immediately while the Live extension advances separately."
             : plottedCount ? "Live Expected curve is provisional; calibrated decisions remain unavailable" : "Observed telemetry is shown independently; Formula V4 model points are not available yet"}</strong>
           <span>{isHistoricalPreview
-            ? `Read-only artifact ${series.formula_v3_historical_run_id || "from the latest completed Baseline build"}. ${historicalCoverageText ? historicalCoverageText + ". " : ""}This is a historical walk-forward preview, not a live forecast; it is not used for alerts.`
+            ? `Saved artifact ${series.formula_v3_historical_run_id || "from the latest completed Baseline build"}. ${historicalCoverageText ? historicalCoverageText + ". " : ""}It uses actual historical observations and is displayed as the reference curve; it does not claim Live READY or alert readiness.`
             : series.formula_v3_reason || (series.formula_v3_status === "shadow_processing" ? "Formula V4 is calculating in the background from Collector V4 history." : series.formula_v3_status === "shadow_error" ? "Formula V4 calculation failed; see the server log for the exact cause." : "No live Formula V4 point with a finite Expected value is available for this window.")}</span>
           {historyRows !== null && <small>Live history context: {historyRows.toLocaleString("en-US")} rows · {historyDays} days</small>}
+          {historicalOverlayCount > 0 && livePoints.length > 0 && (
+            <small>Published historical artifact supplies {historicalOverlayCount.toLocaleString("en-US")} visual fallback point(s); these are excluded from Live READY and alert calculations.</small>
+          )}
         </div>
       )}
 

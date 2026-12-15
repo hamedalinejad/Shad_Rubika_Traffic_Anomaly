@@ -76,7 +76,7 @@ def local_range_audit(store: GraphStore, start_ms: int, end_ms: int) -> dict[str
             eligible_rows = conn.execute(
                 """SELECT timestamp_ms FROM raw_points
                    WHERE timestamp_ms>=? AND timestamp_ms<?
-                     AND grid_status NOT IN ('stale','future_timestamp','conflict','interpolated','invalid')
+                     AND grid_status NOT IN ('future_timestamp','conflict','interpolated','invalid')
                      AND NOT EXISTS (
                        SELECT 1 FROM conflicts c WHERE c.timestamp_ms=raw_points.timestamp_ms
                      )""",

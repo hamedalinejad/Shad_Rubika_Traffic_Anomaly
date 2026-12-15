@@ -15,7 +15,7 @@ import pandas as pd
 GRID_INTERVAL_MS = 120_000
 DAY_MS = 86_400_000
 WEEK_MS = 7 * DAY_MS
-ALGORITHM_REVISION = "4.3.8"
+ALGORITHM_REVISION = "4.3.9"
 
 
 def _median(values: list[float] | np.ndarray) -> float:
@@ -688,15 +688,17 @@ def build_formula_v3_walk_forward(
         & level_is_fresh
     )
 
-    # Keep abnormal points out of future calibration using a robust local
-    # residual-scale guard, not the retired |Z|<3 filter.
+    # This project is synchronizing real telemetry, not filtering trades.
+    # Every finite, past-only forecast error with a valid seasonal reference
+    # and fresh Level contributes to empirical calibration. Extreme values are
+    # retained in the sample and naturally influence only the empirical tails;
+    # no extra residual-sigma rule silently drops observed measurements.
     calibration_limit = np.maximum(
         0.08, winsor_clip_scale * adaptation_scale
     )
-    calibration_inlier = (
-        forecast_error_valid
-        & ~seasonal_reference_freeze_active
-        & (np.abs(forecast_error) <= calibration_limit)
+    calibration_inlier = forecast_error_valid.copy()
+    calibration_retained_tail = (
+        calibration_inlier & (np.abs(forecast_error) > calibration_limit)
     )
     calibration_errors = np.where(
         calibration_inlier, forecast_error, np.nan
@@ -1386,6 +1388,8 @@ def build_formula_v3_walk_forward(
             np.count_nonzero(valid_residual & qualified_reference)
             - np.count_nonzero(level_admission_mask)
         ),
+        "calibration_tail_observations_retained": int(calibration_retained_tail.sum()),
+        "calibration_valid_observations_used": int(calibration_inlier.sum()),
         "level_winsorized": int(np.isfinite(clean_residual).sum()),
         "level_samples_clipped": int(np.count_nonzero(
             np.isfinite(clean_residual) & (

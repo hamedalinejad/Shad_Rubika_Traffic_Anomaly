@@ -98,6 +98,7 @@ type DcnSeries = {
   formula_v3_historical_points?: FormulaV3Point[];
   formula_v3_historical_source?: string | null;
   formula_v3_historical_run_id?: string | null;
+  formula_v3_historical_state?: string | null;
   formula_v3_historical_build_metrics?: FormulaV3BuildMetrics | null;
   formula_v3_historical_compatibility?: Record<string, any> | null;
   formula_v3_frozen_points?: FormulaV3Point[];
@@ -211,6 +212,54 @@ function mergeSeriesTimestampRows<T extends { timestamp_ms: number }>(
     incoming,
     SHAD_RUBIKA_FORMULA_SERIES_IDS.has(seriesId),
   );
+}
+
+function historicalArtifactStateUpdate(
+  series: DcnSeries,
+  incoming: Record<string, any>,
+): Pick<DcnSeries,
+  | "formula_v3_historical_points"
+  | "formula_v3_historical_source"
+  | "formula_v3_historical_run_id"
+  | "formula_v3_historical_state"
+  | "formula_v3_historical_build_metrics"
+  | "formula_v3_historical_compatibility"
+> {
+  const incomingRunId = typeof incoming.historical_artifact_id === "string"
+    ? incoming.historical_artifact_id
+    : null;
+  const currentRunId = series.formula_v3_historical_run_id ?? null;
+  const reset = incoming.historical_artifact_reset === true;
+  const artifactChanged = reset || (incomingRunId !== null && incomingRunId !== currentRunId);
+  const incomingPoints = Array.isArray(incoming.historical_artifact_points)
+    ? incoming.historical_artifact_points as FormulaV3Point[]
+    : [];
+  return {
+    // A different immutable artifact replaces the previous model's historical
+    // rows. Only polling the same artifact may append/merge visible timestamps.
+    formula_v3_historical_points: artifactChanged
+      ? incomingPoints
+      : mergeSeriesTimestampRows(
+          String(series.series_id || ""),
+          series.formula_v3_historical_points || [],
+          incomingPoints,
+        ),
+    formula_v3_historical_source: artifactChanged
+      ? incoming.historical_artifact_source ?? null
+      : incoming.historical_artifact_source ?? series.formula_v3_historical_source ?? null,
+    formula_v3_historical_run_id: artifactChanged
+      ? incomingRunId
+      : incomingRunId ?? currentRunId,
+    formula_v3_historical_state: artifactChanged
+      ? incoming.historical_artifact_state ?? (incomingRunId ? "current" : "unavailable")
+      : incoming.historical_artifact_state ?? series.formula_v3_historical_state ?? null,
+    formula_v3_historical_build_metrics: artifactChanged
+      ? incoming.historical_build_metrics ?? null
+      : incoming.historical_build_metrics ?? series.formula_v3_historical_build_metrics ?? null,
+    formula_v3_historical_compatibility: artifactChanged
+      ? incoming.historical_artifact_compatibility ?? null
+      : incoming.historical_artifact_compatibility ?? series.formula_v3_historical_compatibility ?? null,
+  };
 }
 
 function sourceRevisionSignature(audit: Record<string, any> | null | undefined): string {
@@ -965,6 +1014,13 @@ function QueryAnalytics({
                         : "kept separate from Live"} · {String(series.formula_v3_historical_compatibility.reason || "")}
                     </small>
                   )}
+                  {(!series.formula_v3_historical_run_id
+                    && ["stale", "stale_or_unavailable", "unavailable"].includes(String(series.formula_v3_historical_state || ""))
+                    && series.formula_v3_historical_compatibility?.reason) && (
+                    <small className="query-threshold-help">
+                      PREVIOUS BASELINE NOT SHOWN AS CURRENT · {String(series.formula_v3_historical_compatibility.reason)}
+                    </small>
+                  )}
                   <small style={{ color: "var(--muted)", fontSize: 9 }}>Read-only comparison · Live Formula V4 uses the validated Core Baseline or its own causal six-week reference. Studio CSV remains a separate candidate unless its source and configuration signatures match exactly.</small>
                 </section>
                 {!formulaOnly && hasThresholdInput && !hasBaselineMedian && (
@@ -1042,6 +1098,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
   const [rangeEndMs, setRangeEndMs] = useState<number | null>(null);
   const [historyOverview, setHistoryOverview] = useState<HistoryOverview | null>(null);
   const [historyOverviewError, setHistoryOverviewError] = useState("");
+  const [historyOverviewLoading, setHistoryOverviewLoading] = useState(false);
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -1057,6 +1114,23 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
   const dataRef = useRef<DcnPayload | null>(null);
   const refreshCallback = useRef<(() => Promise<void>) | null>(null);
   const componentMounted = useRef(true);
+  const loadHistoryOverview = useCallback(async () => {
+    if (dashboardType !== "shad-rubika" || historyOverview || historyOverviewLoading) return;
+    setHistoryOverviewLoading(true);
+    setHistoryOverviewError("");
+    try {
+      const payload = await fetchSourceDashboardOverview(90);
+      if (payload?.status === "ok" && Array.isArray(payload.series)) {
+        setHistoryOverview(payload as HistoryOverview);
+      } else {
+        setHistoryOverviewError(String(payload?.error || "The 90-day history overview is unavailable."));
+      }
+    } catch (reason) {
+      setHistoryOverviewError(errorMessage(reason));
+    } finally {
+      setHistoryOverviewLoading(false);
+    }
+  }, [dashboardType, historyOverview, historyOverviewLoading]);
   const formulaV4Pending = dashboardType === "shad-rubika" && (data?.panels || []).some(
     (panel) => (panel.series || []).some((series) =>
       series.formula_v3_status === "shadow_processing"
@@ -1084,21 +1158,8 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
     if (dashboardType !== "shad-rubika") {
       setHistoryOverview(null);
       setHistoryOverviewError("");
-      return;
+      setHistoryOverviewLoading(false);
     }
-    let active = true;
-    fetchSourceDashboardOverview(90).then((payload) => {
-      if (!active) return;
-      if (payload?.status === "ok" && Array.isArray(payload.series)) {
-        setHistoryOverview(payload as HistoryOverview);
-        setHistoryOverviewError("");
-      } else {
-        setHistoryOverviewError(String(payload?.error || "The 90-day history overview is unavailable."));
-      }
-    }).catch((reason) => {
-      if (active) setHistoryOverviewError(errorMessage(reason));
-    });
-    return () => { active = false; };
   }, [dashboardType]);
   const refresh = useCallback(async () => {
     // A manual or range-change refresh takes precedence over the lightweight
@@ -1241,6 +1302,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
             formula_v3_historical_points: formulaV3?.historical_artifact_points || [],
             formula_v3_historical_source: formulaV3?.historical_artifact_source || null,
             formula_v3_historical_run_id: formulaV3?.historical_artifact_id || null,
+            formula_v3_historical_state: formulaV3?.historical_artifact_state || null,
             formula_v3_historical_build_metrics: formulaV3?.historical_build_metrics || null,
             formula_v3_historical_compatibility: formulaV3?.historical_artifact_compatibility || null,
             formula_v3_frozen_points: formulaV3?.frozen_reference_points || [],
@@ -1681,13 +1743,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
                     formula_v3_points: mergeSeriesTimestampRows(
                       seriesId, series.formula_v3_points || [], formulaV4.points || [],
                     ),
-                    formula_v3_historical_points: mergeSeriesTimestampRows(
-                      seriesId, series.formula_v3_historical_points || [], formulaV4.historical_artifact_points || [],
-                    ),
-                    formula_v3_historical_source: formulaV4.historical_artifact_source ?? series.formula_v3_historical_source ?? null,
-                    formula_v3_historical_run_id: formulaV4.historical_artifact_id ?? series.formula_v3_historical_run_id ?? null,
-                    formula_v3_historical_build_metrics: formulaV4.historical_build_metrics ?? series.formula_v3_historical_build_metrics ?? null,
-                      formula_v3_historical_compatibility: formulaV4.historical_artifact_compatibility ?? series.formula_v3_historical_compatibility ?? null,
+                    ...historicalArtifactStateUpdate(series, formulaV4),
                     formula_v3_frozen_points: mergeSeriesTimestampRows(
                       seriesId, series.formula_v3_frozen_points || [], formulaV4.frozen_reference_points || [],
                     ),
@@ -1770,11 +1826,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
                     return {
                       ...series,
                       formula_v3_points: mergeSeriesTimestampRows(seriesId, series.formula_v3_points || [], formulaV4.points || []),
-                      formula_v3_historical_points: mergeSeriesTimestampRows(seriesId, series.formula_v3_historical_points || [], formulaV4.historical_artifact_points || []),
-                      formula_v3_historical_source: formulaV4.historical_artifact_source ?? series.formula_v3_historical_source ?? null,
-                      formula_v3_historical_run_id: formulaV4.historical_artifact_id ?? series.formula_v3_historical_run_id ?? null,
-                      formula_v3_historical_build_metrics: formulaV4.historical_build_metrics ?? series.formula_v3_historical_build_metrics ?? null,
-                    formula_v3_historical_compatibility: formulaV4.historical_artifact_compatibility ?? series.formula_v3_historical_compatibility ?? null,
+                      ...historicalArtifactStateUpdate(series, formulaV4),
                       formula_v3_frozen_points: mergeSeriesTimestampRows(seriesId, series.formula_v3_frozen_points || [], formulaV4.frozen_reference_points || []),
                       formula_v3_frozen_meta: formulaV4.frozen_reference_meta ?? series.formula_v3_frozen_meta ?? null,
                       formula_v3_status: formulaV4.status || "shadow_unavailable",
@@ -1885,6 +1937,11 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
               <button type="button" onClick={() => setRangeEndMs((value) => (value ?? Date.now()) - Number(rangeHours) * 3600000)} title="Move to the previous time window" aria-label="Previous time window"><ChevronLeft size={16} /> Earlier</button>
               <button type="button" onClick={() => setRangeEndMs((value) => { const next = (value ?? Date.now()) + Number(rangeHours) * 3600000; return next >= Date.now() - 30000 ? null : next; })} disabled={rangeEndMs === null} title="Move to the next time window" aria-label="Next time window">Later <ChevronRight size={16} /></button>
               <button type="button" onClick={() => setRangeEndMs(null)} disabled={rangeEndMs === null} title="Return to the latest data">Latest</button>
+              {!historyOverview && (
+                <button type="button" onClick={() => void loadHistoryOverview()} disabled={historyOverviewLoading} title="Load the 90-day history navigator only when needed">
+                  <Clock3 size={14} /> {historyOverviewLoading ? "Loading history…" : "Browse 90 days"}
+                </button>
+              )}
             </div>
           ) : (
             <select aria-label="Points per signal" value={limit} onChange={(event) => setLimit(event.target.value)}>
@@ -1897,7 +1954,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
           <button type="button" onClick={() => void refresh()} disabled={loading}><RefreshCw size={14} /> {loading ? "Refreshing…" : "Refresh"}</button>
         </div>
         {dashboardType === "shad-rubika" && (
-          <p className="dcn-source-note">Historical source: Collector V4 Hot + Cold SQLite · {rangeEndMs === null ? "Latest" : "Historical"} {rangeHours === "168" ? "7-day" : rangeHours + "-hour"} window · {timeLabel((rangeEndMs ?? Date.now()) - Number(rangeHours) * 3600000)} — {timeLabel(rangeEndMs ?? Date.now())} Iran · use Earlier / Later to navigate retained history.</p>
+          <p className="dcn-source-note">Initial view loads only the latest six hours from Collector V4 Hot + Cold SQLite. {rangeEndMs === null ? "Latest" : "Historical"} {rangeHours === "168" ? "7-day" : rangeHours + "-hour"} window · {timeLabel((rangeEndMs ?? Date.now()) - Number(rangeHours) * 3600000)} — {timeLabel(rangeEndMs ?? Date.now())} Iran · the 90-day history navigator loads only when requested.</p>
         )}
         {dashboardType === "shad-rubika" && shadSlotAlignment && (
           <p className="dcn-source-note">SERIES SLOT ALIGNMENT · Sessions {shadSlotAlignment.sessions.toLocaleString("en-US")} slots · Traffic {shadSlotAlignment.traffic.toLocaleString("en-US")} slots · shared {shadSlotAlignment.common.toLocaleString("en-US")} · Sessions-only {shadSlotAlignment.sessionsOnly.toLocaleString("en-US")} · Traffic-only {shadSlotAlignment.trafficOnly.toLocaleString("en-US")}. Formula V4 matches observations by canonical 2-minute slot.</p>

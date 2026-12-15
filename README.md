@@ -114,7 +114,7 @@ Formula V4 همچنان Preview/Shadow-only است و هیچ Active Baseline، A
 - تبدیل: `x = ln(1+y)`
 - مرجع: شش هفته گذشته، پنجره ±۳ اسلات دو دقیقه‌ای؛ حداکثر ۴۲ نمونه
 - مرکز و مقیاس: `Base = median(R)` و `sigma = max(1.4826 × MAD(R), 0.07)`
-- Level: median residualهای پذیرفته‌شده در بازه `[t-26h, t-2h]`؛ ماسک نسخه 3.1 با `abs((r_i - prior_level_i)/sigma_i) < 3` و `prior_level_i` از میانه علّی residualهای گذشته محاسبه می‌شود تا تغییر سطح پایدار نسبت به Base قدیمی برای همیشه حذف نشود.
+- Level: میانه residualهای واقعی در پنجره علّی یک‌ساعته `[t-1.1h, t-0.1h]`؛ برای Sessions و Traffic هیچ فیلتر سخت ۲-sigma اعمال نمی‌شود. Winsorization مقاوم فقط اثر تک‌نقطه‌های بسیار دور را محدود می‌کند؛ Level برای تغییرات پایدار سریع‌تر به‌روزرسانی می‌شود.
 - Expected و Z: `Expected = Base + Level` و `z = (x-Expected)/sigma`
 - Calibration: کوانتایل‌های ۵۰٪ و ۸۰٪ از `abs(z)` در ۱۴ روز گذشته، بدون استفاده از نقطه جاری
 - Expected در محاسبات داخلی در فضای `log1p` است؛ ستون `expected` در Artifact با `expm1` به مقیاس خام بازگردانده می‌شود تا با Observed و باندهای ۵۰/۸۰٪ هم‌مقیاس باشد. ستون `expected_log1p` مقدار داخلی را برای ممیزی نگه می‌دارد.
@@ -170,7 +170,7 @@ See:
 - `HOTFIX5_CHANGELOG_FA.md` — concise change list.
 - `BASELINE_OPERATION_GUIDE_FA.md` — updated Collector/Baseline/Dashboard operation guide.
 
-Formula V4 algorithm revision is `4.3.8`; rebuild Baseline once after installation. Keep existing Raw/Hot/Cold SQLite data.
+Formula V4 algorithm revision is `4.3.9`; rebuild the 91-day Baseline once after installation to publish the revised historical artifact and seed the Live checkpoint. Subsequent dashboard startup loads only the latest six hours and reuses the durable checkpoint. Keep existing Raw/Hot/Cold SQLite data.
 
 ## Initial Backfill readiness diagnostics
 
@@ -218,3 +218,14 @@ Stop Dashboard, Baseline Worker, Collector V4, Core and History Collector, extra
 ```
 
 The installer backs up only the coordinated changed Python files, runs the 16-check deployment verifier with the active project's Python interpreter, and preserves `run_dashboard.py`, `run_dashboard.bat` (including a custom port such as 8566), runtime SQLite/Parquet/Baseline/Checkpoint/Cache data and configuration. No npm build is required because the frontend is unchanged. See `HOTFIX17_NOTES.txt` for the performance changes, safety boundaries and validation scope. After installation, run the read-only SQLite probe with ` .\bin\Python\python.exe .\scripts\diagnose_v4_runtime.py ` before starting a new Baseline run.
+
+
+### Formula V4 synchronization revision 4.3.9
+
+- Initial Shad/Rubika dashboard view is six hours; the 90-day history navigator loads only when requested.
+- Delayed/stale observations remain valid historical measurements; feed freshness is reported separately. Conflicts, future timestamps, synthetic/interpolated and invalid values remain excluded.
+- Sessions no longer has the extra 2-sigma Level admission filter. Empirical calibration includes all finite past-only errors with valid reference and fresh Level; robust Winsorization remains.
+- Level step limit is 0.05 log1p per canonical sample to follow genuine changes faster.
+- Baseline publication skips the expensive automatic profile-selection Replay and uses the existing configured Level profile.
+- The published historical artifact is passed to the Live engine as a provenance-verified checkpoint seed. Cache hits are accepted only when the matching durable checkpoint is also valid.
+- Historical artifact points can fill missing visual values only after seed/provenance verification; they are never counted as Live READY or used for alerts.

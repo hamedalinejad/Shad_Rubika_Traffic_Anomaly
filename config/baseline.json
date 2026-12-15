@@ -110,17 +110,15 @@
       "level_profiles": {
         "SHAD_RUBIKA_TRAFFIC": {
           "level_window_hours": 1,
-          "level_exclusion_hours": 0.25,
-          "minimum_level_samples": 20,
+          "level_exclusion_hours": 0.1,
+          "minimum_level_samples": 15,
           "selection_status": "carry_forward_pending_replay",
           "validation_score": null
         },
         "SHAD_RUBIKA_SESSIONS": {
           "level_window_hours": 1,
-          "level_exclusion_hours": 0.25,
-          "minimum_level_samples": 20,
-          "level_admission_sigma_limit": 2.0,
-          "level_admission_sigma_floor_log": 0.07,
+          "level_exclusion_hours": 0.1,
+          "minimum_level_samples": 15,
           "level_winsorization_passes": 1,
           "level_winsor_radius_floor_log": 0.07,
           "selection_status": "single_pass_1h_pending_replay",
@@ -130,7 +128,7 @@
       "adaptation_scale_floor": 0.01,
       "winsor_clip_scale": 4,
       "max_level_abs_log": 0.8,
-      "max_level_step_log_per_sample": 0.003,
+      "max_level_step_log_per_sample": 0.05,
       "calibration_primary_days": 56,
       "calibration_fallback_days": 14,
       "calibration_min_primary_samples": 4,
@@ -157,9 +155,9 @@
         "hysteresis_min_relative_improvement": 0.05,
         "minimum_days_between_profile_changes": 7
       },
-      "description": "Formula V4 Shadow-only model. Per-series Level profiles are carried forward until an explicit 28-day walk-forward + 7-day holdout replay selects them automatically.",
+      "description": "Formula V4 historical/live synchronization model. Uses real observed history, keeps delayed observations, applies robust winsorization without hard sigma admission, and keeps empirical bands separate from feed freshness.",
       "calibration_width_floor_log": 0.01,
-      "history_context_days": 100,
+      "history_context_days": 91,
       "minimum_source_coverage_ratio": 0.9,
       "seasonal_reference_floor_log": 0.01,
       "seasonal_reference_freeze_release_samples": 3,

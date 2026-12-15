@@ -783,7 +783,7 @@ class GraphStore:
                     ) AS slot_index
                     FROM raw_points
                     WHERE timestamp_ms >= ? AND timestamp_ms < ?
-                      AND grid_status NOT IN ('stale','future_timestamp','conflict','interpolated','invalid')
+                      AND grid_status NOT IN ('future_timestamp','conflict','interpolated','invalid')
                       AND NOT EXISTS (
                           SELECT 1 FROM conflicts c WHERE c.timestamp_ms=raw_points.timestamp_ms
                       )
@@ -798,7 +798,7 @@ class GraphStore:
                     ) AS slot_index
                     FROM cold_db.raw_points
                     WHERE timestamp_ms >= ? AND timestamp_ms < ?
-                      AND grid_status NOT IN ('stale','future_timestamp','conflict','interpolated','invalid')
+                      AND grid_status NOT IN ('future_timestamp','conflict','interpolated','invalid')
                       AND NOT EXISTS (
                           SELECT 1 FROM cold_db.conflicts c WHERE c.timestamp_ms=cold_db.raw_points.timestamp_ms
                       )
@@ -862,7 +862,7 @@ class GraphStore:
                     SELECT timestamp_ms
                     FROM raw_points
                     WHERE timestamp_ms >= ? AND timestamp_ms < ?
-                      AND grid_status NOT IN ('stale','future_timestamp','conflict','interpolated','invalid')
+                      AND grid_status NOT IN ('future_timestamp','conflict','interpolated','invalid')
                       AND NOT EXISTS (
                           SELECT 1 FROM conflicts c WHERE c.timestamp_ms=raw_points.timestamp_ms
                       )
@@ -870,7 +870,7 @@ class GraphStore:
                     SELECT timestamp_ms
                     FROM cold_db.raw_points
                     WHERE timestamp_ms >= ? AND timestamp_ms < ?
-                      AND grid_status NOT IN ('stale','future_timestamp','conflict','interpolated','invalid')
+                      AND grid_status NOT IN ('future_timestamp','conflict','interpolated','invalid')
                       AND NOT EXISTS (
                           SELECT 1 FROM cold_db.conflicts c
                           WHERE c.timestamp_ms=cold_db.raw_points.timestamp_ms
