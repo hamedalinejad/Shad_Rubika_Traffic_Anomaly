@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import math
@@ -68,6 +69,7 @@ _CHECKPOINT_REQUIRED_COLUMNS = frozenset({
 })
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LOCK = threading.RLock()
+_ARTIFACT_CACHE_LOCK = threading.RLock()
 _ARTIFACT_CACHE: dict[str, tuple[int, int, str, list[dict[str, Any]]]] = {}
 _CORE_BASELINE_STORE_LOCK = threading.RLock()
 _CORE_BASELINE_STORES: dict[str, tuple[Any, tuple, tuple]] = {}
@@ -613,7 +615,8 @@ def _safe_point(row: Any) -> dict[str, Any]:
 
 def _cache_connection(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), timeout=15.0)
+    conn = sqlite3.connect(str(path), timeout=60.0)
+    conn.execute("PRAGMA busy_timeout=60000")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=FULL")
     conn.execute("""
@@ -1470,7 +1473,8 @@ def _historical_artifact_rows(
                 continue
             expected_hash = str(panel.get("baseline_artifact_sha256") or "").strip().casefold()
             cache_key = str(artifact)
-            cached = _ARTIFACT_CACHE.get(cache_key)
+            with _ARTIFACT_CACHE_LOCK:
+                cached = _ARTIFACT_CACHE.get(cache_key)
             if cached and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
                 artifact_hash, cached_rows = cached[2], cached[3]
             else:
@@ -1515,7 +1519,8 @@ def _historical_artifact_rows(
                             "calibration_sample_count": _finite(row.get("calibration_sample_count")),
                         })
                 cached_rows = rows
-                _ARTIFACT_CACHE[cache_key] = (stat.st_mtime_ns, stat.st_size, artifact_hash, cached_rows)
+                with _ARTIFACT_CACHE_LOCK:
+                    _ARTIFACT_CACHE[cache_key] = (stat.st_mtime_ns, stat.st_size, artifact_hash, cached_rows)
             if expected_hash and artifact_hash.casefold() != expected_hash:
                 continue
             eligible = [row for row in cached_rows if int(row["source_ts"]) < before_ms]
@@ -2169,15 +2174,20 @@ def _try_fast_append_live_revision(
     }
 
 
-def _formula_v4_live_process_lock(project_root: Path, registry: dict[str, dict[str, Any]]):
-    """Return a cross-process lock shared by dashboard, startup prewarm and Baseline worker.
+def _formula_v4_live_process_lock(
+    project_root: Path,
+    registry: dict[str, dict[str, Any]],
+    series_id: str,
+):
+    """Lock one graph's derived Formula V4 state across processes.
 
-    The in-process RLock alone cannot coordinate the dashboard server with the
-    separate Baseline worker process. Both can otherwise rebuild and write the
-    same paired live cache/checkpoints concurrently. The Sessions graph lock is
-    used as a stable project-wide anchor for the paired Shad/Rubika calculation.
+    Sessions and Traffic have independent raw stores and independent checkpoint
+    rows. A project-wide Sessions lock serialized both 100-day model builds and
+    made Traffic wait for Sessions even when the server had spare CPU. Locking
+    the matching graph preserves single-writer safety without cross-series
+    serialization.
     """
-    anchor = registry.get("SHAD_RUBIKA_SESSIONS") or next(iter(registry.values()), None)
+    anchor = registry.get(series_id) or next(iter(registry.values()), None)
     if not isinstance(anchor, dict):
         return nullcontext()
     store = GraphStore(
@@ -2204,6 +2214,39 @@ def build_live_formula_v3_shadow(
     A verified Baseline Studio artifact may seed the Checkpoint; the current
     Collector prefix is compared row-by-row before any incremental continuation.
     """
+    # The paired Shad/Rubika request contains two independent graph histories.
+    # Run them concurrently so a 100-day Sessions replay cannot hold Traffic
+    # behind it (or vice versa). Each child call uses its own graph lock and
+    # writes only its own Series ID in the shared SQLite cache.
+    paired_ids = {"SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC"}
+    if len(requested) == 2 and set(requested) == paired_ids:
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="formula-v4-series") as executor:
+            futures = {
+                series_id: executor.submit(
+                    build_live_formula_v3_shadow,
+                    {series_id: list(timestamps)},
+                    project_root,
+                    candidate_artifacts=candidate_artifacts,
+                )
+                for series_id, timestamps in requested.items()
+            }
+            parallel_results: dict[str, dict[str, Any]] = {}
+            for series_id, future in futures.items():
+                try:
+                    child = future.result()
+                    parallel_results[series_id] = child.get(series_id) or {
+                        "status": "live_shadow_error",
+                        "reason": "Parallel Formula V4 worker returned no result for this Series.",
+                        "points": [],
+                    }
+                except Exception as exc:
+                    parallel_results[series_id] = {
+                        "status": "live_shadow_error",
+                        "reason": f"{type(exc).__name__}: {exc}",
+                        "points": [],
+                    }
+            return parallel_results
+
     baseline_cfg = _read_json(project_root / "config" / "baseline.json")
     registry = load_v4_registry(project_root)
     formula_cfg = ((baseline_cfg.get("algorithm") or {}).get("formula_v3") or {})
@@ -2223,7 +2266,12 @@ def build_live_formula_v3_shadow(
     cache_path = project_root / "data" / "baseline" / "formula_v3_live_cache.sqlite"
     results: dict[str, dict[str, Any]] = {}
     lock_wait_started = time.perf_counter()
-    with _LOCK, _formula_v4_live_process_lock(project_root, registry):
+    lock_series_id = (
+        next(iter(requested))
+        if len(requested) == 1
+        else "SHAD_RUBIKA_SESSIONS"
+    )
+    with _formula_v4_live_process_lock(project_root, registry, lock_series_id):
         paired_live_lock_wait_seconds = time.perf_counter() - lock_wait_started
         for series_id, raw_timestamps in requested.items():
             item = registry.get(series_id)

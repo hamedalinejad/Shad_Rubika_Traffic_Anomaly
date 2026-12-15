@@ -1812,7 +1812,9 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
 
   useEffect(() => {
     if (!formulaV4Pending || dashboardType !== "shad-rubika") return;
-    const timer = window.setInterval(() => void pollFormulaV4(), 30000);
+    // Formula V4 runs in the background. Poll briefly so the completed curve
+    // is published to the chart promptly, without waiting another full minute.
+    const timer = window.setInterval(() => void pollFormulaV4(), 5000);
     return () => window.clearInterval(timer);
   }, [formulaV4Pending, dashboardType, pollFormulaV4]);
 

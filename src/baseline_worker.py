@@ -790,7 +790,20 @@ def _prepare_formula_v4_live_checkpoints(
         diagnostics = formula_meta.get("diagnostics") if isinstance(formula_meta.get("diagnostics"), dict) else {}
         source_feed_status = str(diagnostics.get("source_feed_status") or "UNKNOWN").upper()
         requested_view_feed_scope = str(diagnostics.get("requested_view_feed_scope") or "UNKNOWN").upper()
-        current_revision = current_revision_tokens.get(series_id)
+        # Refresh the cheap revision token after the model build. The model's
+        # own snapshot revision remains authoritative for checkpoint integrity;
+        # this second token only tells us whether Collector appended afterward.
+        try:
+            current_revision = read_graph_revision_token(
+                registry[series_id], project_root=ROOT
+            )
+        except Exception:
+            current_revision = current_revision_tokens.get(series_id)
+        model_source_audit = (
+            item.get("collector_v4_source_audit")
+            if isinstance(item.get("collector_v4_source_audit"), dict)
+            else source_audits[series_id]
+        )
         try:
             with sqlite3.connect(str(cache_path)) as connection:
                 checkpoint = connection.execute(
@@ -823,7 +836,16 @@ def _prepare_formula_v4_live_checkpoints(
             cache_diagnostics = {}
 
         expected_config_signature = diagnostics.get("checkpoint_config_signature")
-        expected_source_revision = diagnostics.get("checkpoint_source_revision")
+        # The Collector can append rows while the 100-day model is being built.
+        # The pre-build token above is therefore not necessarily the revision
+        # that the engine actually read and persisted. Validate against the
+        # exact immutable source snapshot recorded by the engine/checkpoint.
+        model_source_revision = str(
+            diagnostics.get("checkpoint_source_revision")
+            or diagnostics.get("collector_v4_revision_token")
+            or ""
+        )
+        checkpoint_source_revision = str(checkpoint[3]) if checkpoint else ""
         expected_model_revision = getattr(live_engine, "_CACHE_MODEL_REVISION", None)
         expected_checkpoint_schema = getattr(live_engine, "_CHECKPOINT_SCHEMA_VERSION", None)
         expected_latest_slot = requested_last_slots[series_id]
@@ -833,19 +855,18 @@ def _prepare_formula_v4_live_checkpoints(
 
         checkpoint_signature_valid = bool(
             checkpoint
-            and current_revision
+            and model_source_revision
             and expected_config_signature
             and str(checkpoint[2]) == str(expected_config_signature)
-            and str(checkpoint[3]) == str(current_revision)
-            and str(expected_source_revision) == str(current_revision)
+            and checkpoint_source_revision == model_source_revision
+            and str(diagnostics.get("collector_v4_revision_token") or model_source_revision) == model_source_revision
             and int(checkpoint[0]) == int(expected_checkpoint_schema)
             and int(checkpoint[1]) == int(expected_model_revision)
             and int(checkpoint[4]) == int(expected_latest_slot)
-            and str(diagnostics.get("collector_v4_revision_token") or "") == str(current_revision)
             and str(diagnostics.get("formula_config_sha256") or "") == formula_config_sha256
             and str(diagnostics.get("algorithm_revision") or "") == str(expected_algorithm_revision)
             and str(checkpoint_diagnostics.get("checkpoint_config_signature") or "") == str(expected_config_signature)
-            and str(checkpoint_diagnostics.get("checkpoint_source_revision") or "") == str(current_revision)
+            and str(checkpoint_diagnostics.get("checkpoint_source_revision") or "") == model_source_revision
             and int(checkpoint_diagnostics.get("checkpoint_model_revision") or -1) == int(expected_model_revision)
             and int(checkpoint_diagnostics.get("checkpoint_schema_version") or -1) == int(expected_checkpoint_schema)
             and int(checkpoint_diagnostics.get("latest_input_timestamp_ms") or 0) == int(expected_latest_slot)
@@ -855,7 +876,7 @@ def _prepare_formula_v4_live_checkpoints(
             and checkpoint_signature_valid
             and str(cache_diagnostics.get("live_cache_fingerprint") or "") == str(cached[0])
             and str(cache_diagnostics.get("checkpoint_config_signature") or "") == str(expected_config_signature)
-            and str(cache_diagnostics.get("checkpoint_source_revision") or "") == str(current_revision)
+            and str(cache_diagnostics.get("checkpoint_source_revision") or "") == model_source_revision
             and str(cache_diagnostics.get("formula_config_sha256") or "") == formula_config_sha256
             and str(cache_diagnostics.get("algorithm_revision") or "") == str(expected_algorithm_revision)
         )
@@ -877,12 +898,12 @@ def _prepare_formula_v4_live_checkpoints(
             and current_slot_match
             and checkpoint_persisted
             and cache_persisted
-            and current_revision is not None
+            and model_source_revision
         )
         summaries[series_id] = {
             "status": (
                 "VISUAL_READY" if complete_visual
-                else "SOURCE_REVISION_UNAVAILABLE" if current_revision is None
+                else "SOURCE_REVISION_UNAVAILABLE" if not model_source_revision
                 else "CHECKPOINT_SIGNATURE_MISMATCH" if not checkpoint_signature_valid
                 else "CACHE_SIGNATURE_MISMATCH" if not cache_signature_valid
                 else "PARTIAL_VISUAL" if visual_points > 0
@@ -923,6 +944,10 @@ def _prepare_formula_v4_live_checkpoints(
             "checkpoint_model_revision": int(checkpoint[1]) if checkpoint else None,
             "checkpoint_config_signature": checkpoint[2] if checkpoint else None,
             "checkpoint_source_revision": checkpoint[3] if checkpoint else None,
+            "model_source_revision": model_source_revision or None,
+            "source_revision_advanced_during_build": bool(
+                current_revision and model_source_revision and current_revision != model_source_revision
+            ),
             "checkpoint_last_timestamp_ms": int(checkpoint[4]) if checkpoint else None,
             "checkpoint_updated_at_utc": checkpoint[6] if checkpoint else None,
             "cache_persisted": cache_persisted,
@@ -933,13 +958,13 @@ def _prepare_formula_v4_live_checkpoints(
             "formula_config_sha256": diagnostics.get("formula_config_sha256"),
             "current_source_revision": current_revision,
             "history_context_rows": item.get("historical_context_rows") or item.get("collector_v4_rows"),
-            "source_audit": source_audits[series_id],
+            "source_audit": model_source_audit,
             "reason": (
                 item.get("reason")
                 or (
                     "The Collector logical source revision is unavailable."
-                    if current_revision is None
-                    else "The persisted Checkpoint does not match the current source Revision, Config, model version or latest slot."
+                    if not model_source_revision
+                    else "The persisted Checkpoint does not match the exact model input snapshot, Config, model version or latest slot."
                     if not checkpoint_signature_valid
                     else "The persisted Live Cache does not match the current Checkpoint fingerprint and signatures."
                     if not cache_signature_valid
