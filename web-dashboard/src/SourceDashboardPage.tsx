@@ -66,6 +66,9 @@ type FormulaV3BuildMetrics = {
   ready_slots?: number;
   observed_slots?: number;
   ready_coverage_ratio?: number | null;
+  observed_ready_ratio?: number | null;
+  source_coverage_ratio?: number | null;
+  slot_coverage_ratio?: number | null;
   compute_seconds?: number | null;
   total_build_seconds?: number | null;
   window_start?: string | null;
@@ -751,6 +754,9 @@ function QueryAnalytics({
               .filter((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value))
               .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
             const latest = ordered.length ? ordered[ordered.length - 1] : null;
+            const hasSavedHistoricalPreview = (series.formula_v3_historical_points || []).some(
+              (point) => Number.isFinite(point.timestamp_ms) && typeof point.expected === "number" && Number.isFinite(point.expected),
+            );
             const first = ordered.length ? ordered[0] : null;
             const delta = latest && first ? latest.value - first.value : null;
             const status = series.status === "ready" ? "ready" : series.status === "no_data" ? "waiting" : "attention";
@@ -905,7 +911,11 @@ function QueryAnalytics({
                 )}
                 <section aria-label={"Formula V4 analysis for " + series.label} style={{ borderTop: "1px solid var(--line)", paddingTop: 12, marginTop: 12, display: "grid", gap: 8 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <strong style={{ fontSize: 11, letterSpacing: ".06em" }}>{formulaOnly ? "LIVE BASELINE VIEW · FORMULA V4 SHADOW" : "EXPERIMENTAL MODEL · FORMULA V4"}</strong>
+                    <strong style={{ fontSize: 11, letterSpacing: ".06em" }}>{formulaOnly
+                      ? hasSavedHistoricalPreview && !(series.formula_v3_points || []).length
+                        ? "PUBLISHED HISTORICAL BASELINE · LIVE V4 SEPARATE"
+                        : "LIVE BASELINE VIEW · FORMULA V4 SHADOW"
+                      : "EXPERIMENTAL MODEL · FORMULA V4"}</strong>
                     <span className={"query-status " + (
                       formulaOnly
                         ? series.formula_v3_status === "shadow_ready" ? "query-status-ready" : "query-status-waiting"
@@ -913,7 +923,9 @@ function QueryAnalytics({
                           : series.formula_v3_status === "shadow_ready" ? "query-status-ready" : "query-status-waiting"
                     )}>
                       {formulaOnly
-                        ? series.formula_v3_status === "shadow_processing" ? "LIVE · MODEL CALCULATING"
+                        ? hasSavedHistoricalPreview && !(series.formula_v3_points || []).length && series.formula_v3_status === "shadow_processing"
+                          ? "SAVED BASELINE VISIBLE · LIVE CALCULATING SEPARATELY"
+                          : series.formula_v3_status === "shadow_processing" ? "LIVE · MODEL CALCULATING"
                           : series.formula_v3_status === "shadow_warmup" && series.formula_v3_source === "collector_v4_initial_backfill_gate" ? "LIVE · WAITING FOR HISTORY"
                           : series.formula_v3_status === "shadow_error" ? "LIVE · CALCULATION FAILED"
                           : series.formula_v3_status === "shadow_ready" ? "LIVE · FULLY READY"
@@ -1812,8 +1824,6 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
 
   useEffect(() => {
     if (!formulaV4Pending || dashboardType !== "shad-rubika") return;
-    // Formula V4 runs in the background. Poll briefly so the completed curve
-    // is published to the chart promptly, without waiting another full minute.
     const timer = window.setInterval(() => void pollFormulaV4(), 5000);
     return () => window.clearInterval(timer);
   }, [formulaV4Pending, dashboardType, pollFormulaV4]);

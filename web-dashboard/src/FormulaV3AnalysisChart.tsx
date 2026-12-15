@@ -114,6 +114,9 @@ type BuildMeta = {
   ready_slots?: number;
   observed_slots?: number;
   ready_coverage_ratio?: number | null;
+  observed_ready_ratio?: number | null;
+  source_coverage_ratio?: number | null;
+  slot_coverage_ratio?: number | null;
   total_build_seconds?: number | null;
 };
 type Props = { series: SeriesInput; mode?: "live" | "frozen" };
@@ -573,11 +576,21 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const livePoints = (series.formula_v3_points || [])
     .filter((point) => Number.isFinite(point.timestamp_ms))
     .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
-  // The live dashboard must never substitute a saved historical artifact when
-  // Formula V4 is pending or has no READY points. Keep all live model rows for
-  // provisional Expected visualization; only READY rows qualify for metrics/alerts.
+  // Keep the live model and the published historical artifact strictly
+  // separate. When Live V4 is still calculating, show the saved walk-forward
+  // curve as a clearly-labelled read-only preview; never count its rows as
+  // Live READY points or use them for S95/alert metrics.
+  const historicalPreviewPoints = !frozenMode && livePoints.length === 0
+    ? (series.formula_v3_historical_points || [])
+      .filter((point) => Number.isFinite(point.timestamp_ms) && finite(point.expected))
+      .map((point) => ({ ...point, status: "HISTORICAL_PREVIEW", anomaly_status: "NO_ALERT" }))
+    : [];
+  const isHistoricalPreview = !frozenMode && livePoints.length === 0 && historicalPreviewPoints.length > 0;
   const points = frozenMode ? frozenPoints : livePoints;
-  const drawable = points.filter((point) =>
+  const chartPoints = frozenMode
+    ? frozenPoints
+    : livePoints.length ? livePoints : historicalPreviewPoints;
+  const drawable = chartPoints.filter((point) =>
     (frozenMode ? point.status === "FROZEN_TEST" : finite(point.expected)) && finite(point.expected));
   const readyPoints = points.filter((point) => point.status === "READY" && finite(point.expected));
   const diagnostics = frozenMode
@@ -632,7 +645,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       });
   }, [series.points]);
   const latestObserved = observedRows[observedRows.length - 1] ?? null;
-  const latest = points.length ? points[points.length - 1] : null;
+  const latest = chartPoints.length ? chartPoints[chartPoints.length - 1] : null;
   const latestTimestamp = latest?.timestamp_ms ?? latestObserved?.timestamp_ms ?? 0;
   const chartInput = useMemo(() => ({
     bands: chartRows.map(({ point, time }) => ({
@@ -735,7 +748,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   }, [logScale]);
 
   useEffect(() => {
-    dataByTimeRef.current = new Map(points.map((point) => [Number(toChartTime(point.timestamp_ms)), point]));
+    dataByTimeRef.current = new Map(chartPoints.map((point) => [Number(toChartTime(point.timestamp_ms)), point]));
     latestPointRef.current = latest ?? null;
     latestTimestampRef.current = latestTimestamp;
     const selectedTime = selectedChartTimeRef.current;
@@ -750,7 +763,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       setSelectedPoint(latest ?? null);
       setSelectedTimestampMs(latestTimestamp > 0 ? latestTimestamp : null);
     }
-  }, [points, latest, latestTimestamp]);
+  }, [chartPoints, latest, latestTimestamp]);
 
   useEffect(() => {
     const mainNode = mainContainerRef.current;
@@ -1390,6 +1403,18 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const modelRows = points.length;
   const readyCount = frozenMode ? drawable.length : readyPoints.length;
   const plottedCount = drawable.length;
+  const historicalBuild = series.formula_v3_historical_build_metrics || null;
+  const historicalCoverageText = [
+    typeof historicalBuild?.source_coverage_ratio === "number"
+      ? `source coverage ${(historicalBuild.source_coverage_ratio * 100).toFixed(1)}%`
+      : null,
+    typeof historicalBuild?.ready_coverage_ratio === "number"
+      ? `READY coverage ${(historicalBuild.ready_coverage_ratio * 100).toFixed(1)}% of expected slots`
+      : null,
+    typeof historicalBuild?.observed_ready_ratio === "number"
+      ? `${(historicalBuild.observed_ready_ratio * 100).toFixed(1)}% of observed rows READY`
+      : null,
+  ].filter(Boolean).join(" · ");
   const historyDays = typeof diagnostics.history_context_days === "number" ? Number(diagnostics.history_context_days) : 100;
   const historyRows = typeof diagnostics.historical_context_rows === "number"
     ? Number(diagnostics.historical_context_rows)
@@ -1402,17 +1427,21 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       <div className="formula-v3-analysis-heading">
         <div>
           <strong>{frozenMode ? "FROZEN HISTORICAL V4 · LIVE TEST" : "FORMULA V4 · LIVE WALK-FORWARD"}</strong>
-          <span>{modelRows.toLocaleString("en-US")} matched · {readyCount.toLocaleString("en-US")} READY · {plottedCount.toLocaleString("en-US")} Expected points</span>
+          <span>{modelRows.toLocaleString("en-US")} live matched · {readyCount.toLocaleString("en-US")} live READY · {plottedCount.toLocaleString("en-US")} {isHistoricalPreview ? "saved historical points" : "Expected points"}</span>
         </div>
         <div className={"formula-v3-analysis-status " + (readyCount ? "is-ready" : "is-empty")}>
-          {frozenMode ? (plottedCount ? "FROZEN TEST CURVE" : "NO FROZEN TEST POINTS") : readyCount ? "MODEL POINTS READY" : plottedCount ? "PROVISIONAL CURVE · NOT READY" : series.formula_v3_status === "shadow_processing" ? "MODEL CALCULATION RUNNING" : series.formula_v3_status === "shadow_error" ? "MODEL CALCULATION FAILED" : "NO MODEL CURVE"}
+          {isHistoricalPreview ? "SAVED HISTORICAL BASELINE PREVIEW" : frozenMode ? (plottedCount ? "FROZEN TEST CURVE" : "NO FROZEN TEST POINTS") : readyCount ? "MODEL POINTS READY" : plottedCount ? "PROVISIONAL CURVE · NOT READY" : series.formula_v3_status === "shadow_processing" ? "MODEL CALCULATION RUNNING" : series.formula_v3_status === "shadow_error" ? "MODEL CALCULATION FAILED" : "NO MODEL CURVE"}
         </div>
       </div>
 
-      {readyCount === 0 && (
+      {(readyCount === 0 || isHistoricalPreview) && (
         <div className="formula-v3-analysis-empty">
-          <strong>{plottedCount ? "Live Expected curve is provisional; calibrated decisions remain unavailable" : "Observed telemetry is shown independently; Formula V4 model points are not available yet"}</strong>
-          <span>{series.formula_v3_reason || (series.formula_v3_status === "shadow_processing" ? "Formula V4 is calculating in the background from Collector V4 history." : series.formula_v3_status === "shadow_error" ? "Formula V4 calculation failed; see the server log for the exact cause." : "No live Formula V4 point with a finite Expected value is available for this window.")}</span>
+          <strong>{isHistoricalPreview
+            ? "Published historical Baseline is displayed while Live Formula V4 calculates separately."
+            : plottedCount ? "Live Expected curve is provisional; calibrated decisions remain unavailable" : "Observed telemetry is shown independently; Formula V4 model points are not available yet"}</strong>
+          <span>{isHistoricalPreview
+            ? `Read-only artifact ${series.formula_v3_historical_run_id || "from the latest completed Baseline build"}. ${historicalCoverageText ? historicalCoverageText + ". " : ""}This is a historical walk-forward preview, not a live forecast; it is not used for alerts.`
+            : series.formula_v3_reason || (series.formula_v3_status === "shadow_processing" ? "Formula V4 is calculating in the background from Collector V4 history." : series.formula_v3_status === "shadow_error" ? "Formula V4 calculation failed; see the server log for the exact cause." : "No live Formula V4 point with a finite Expected value is available for this window.")}</span>
           {historyRows !== null && <small>Live history context: {historyRows.toLocaleString("en-US")} rows · {historyDays} days</small>}
         </div>
       )}

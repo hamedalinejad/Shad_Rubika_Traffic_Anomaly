@@ -20,7 +20,7 @@ import time
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from typing import Any
 
 from collector_v4.storage import GraphStore
@@ -68,11 +68,23 @@ _CHECKPOINT_REQUIRED_COLUMNS = frozenset({
     "band_volatility_multiplier",
 })
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_LOCK = threading.RLock()
+_SERIES_LOCKS_GUARD = threading.Lock()
+_SERIES_LOCKS: dict[str, Any] = {}
 _ARTIFACT_CACHE_LOCK = threading.RLock()
 _ARTIFACT_CACHE: dict[str, tuple[int, int, str, list[dict[str, Any]]]] = {}
 _CORE_BASELINE_STORE_LOCK = threading.RLock()
 _CORE_BASELINE_STORES: dict[str, tuple[Any, tuple, tuple]] = {}
+
+
+def _series_build_lock(series_id: str):
+    """Return a stable in-process lock for one independent telemetry series."""
+    key = str(series_id or "").strip() or "__unknown__"
+    with _SERIES_LOCKS_GUARD:
+        lock = _SERIES_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _SERIES_LOCKS[key] = lock
+        return lock
 def _unactivated_baseline_version_signature(
     baseline_root: Path,
     panel_map: dict[str, str],
@@ -2266,12 +2278,15 @@ def build_live_formula_v3_shadow(
     cache_path = project_root / "data" / "baseline" / "formula_v3_live_cache.sqlite"
     results: dict[str, dict[str, Any]] = {}
     lock_wait_started = time.perf_counter()
-    lock_series_id = (
-        next(iter(requested))
-        if len(requested) == 1
-        else "SHAD_RUBIKA_SESSIONS"
-    )
-    with _formula_v4_live_process_lock(project_root, registry, lock_series_id):
+    # Lock each graph independently. A project-wide in-process lock here would
+    # serialize the paired Sessions/Traffic workers even though they have
+    # separate raw SQLite stores and separate checkpoint rows.
+    with ExitStack() as lock_stack:
+        for series_id in sorted(str(value) for value in requested):
+            lock_stack.enter_context(_series_build_lock(series_id))
+            lock_stack.enter_context(
+                _formula_v4_live_process_lock(project_root, registry, series_id)
+            )
         paired_live_lock_wait_seconds = time.perf_counter() - lock_wait_started
         for series_id, raw_timestamps in requested.items():
             item = registry.get(series_id)

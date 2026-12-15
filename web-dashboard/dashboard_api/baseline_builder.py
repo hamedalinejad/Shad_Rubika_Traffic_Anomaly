@@ -32,7 +32,7 @@ _ACTIVE_JOB: dict[str, Any] | None = None
 _SHADOW_CACHE_LOCK = threading.RLock()
 _SHADOW_ARTIFACT_CACHE: OrderedDict[str, tuple[int, int, dict[int, dict[str, Any]]]] = OrderedDict()
 _SHADOW_ARTIFACT_CACHE_MAX = 256
-_SHADOW_ARTIFACT_CACHE_ROWS = 240
+_SHADOW_ARTIFACT_CACHE_ROWS = 5_040  # seven days at the canonical two-minute cadence
 # Formula V4's first 100-day walk-forward build is CPU-heavy. Keep it off the
 # HTTP request thread; subsequent identical requests poll this process-local job.
 _SHADOW_BACKGROUND_LOCK = threading.RLock()
@@ -1513,6 +1513,151 @@ def _read_shadow_artifact_tail(
     return rows_by_timestamp
 
 
+def _shadow_historical_preview_items(
+    payload: dict[str, Any],
+    series_ids: list[str],
+) -> dict[str, dict[str, Any]]:
+    """Load the latest published historical curves without waiting for Live V4.
+
+    This is a read-only display path. These rows are never merged into Live
+    points, never mark a Live point READY, and never participate in alerts.
+    """
+    requested = payload.get("series_timestamps") or {}
+    upper_by_series: dict[str, int] = {}
+    for series_id in series_ids:
+        values: list[int] = []
+        for raw in requested.get(series_id, []) if isinstance(requested, dict) else []:
+            try:
+                value = int(raw)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if value > 0:
+                values.append(value)
+        if values:
+            upper_by_series[series_id] = max(values)
+
+    if not upper_by_series:
+        return {}
+
+    registry_config = _read_json(COLLECTOR_CONFIG_PATH)
+    registered_folders = {
+        str(row.get("series_id") or "").strip(): str(
+            row.get("baseline_folder") or ""
+        ).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+        for row in (registry_config.get("series") or [])
+        if isinstance(row, dict) and row.get("series_id") and row.get("baseline_folder")
+    }
+
+    previews: dict[str, dict[str, Any]] = {}
+    for run_dir in _iter_runs(_reports_root()):
+        if len(previews) >= len(upper_by_series):
+            break
+        try:
+            run_manifest = _read_json(run_dir / "manifest.json")
+        except BaselineStudioError:
+            continue
+        if str(run_manifest.get("status") or "").upper() not in {
+            "COMPLETED", "COMPLETED_WITH_ERRORS", "STOPPED"
+        }:
+            continue
+
+        for panel in run_manifest.get("panels") or []:
+            if not isinstance(panel, dict) or str(panel.get("status") or "").upper() != "COMPLETED":
+                continue
+            series_id = str(panel.get("series_id") or "").strip()
+            if series_id not in upper_by_series or series_id in previews:
+                continue
+            folder = str(panel.get("panel_folder") or "").strip()
+            expected_folder = registered_folders.get(series_id)
+            if (
+                not _FOLDER_RE.fullmatch(folder)
+                or not expected_folder
+                or folder.casefold() != expected_folder.casefold()
+            ):
+                continue
+            try:
+                artifact = _resolve_formula_artifact(panel)
+                artifact_manifest = _read_formula_candidate_manifest(panel, artifact)
+                model_meta = artifact_manifest.get("formula_v3") or {}
+                schema_version = int(
+                    artifact_manifest.get("artifact_schema_version")
+                    or model_meta.get("artifact_schema_version")
+                    or 1
+                )
+                rows_by_timestamp = _read_shadow_artifact_tail(
+                    artifact,
+                    expected_is_log1p=schema_version < 2,
+                    artifact_schema_version=schema_version,
+                )
+            except (BaselineStudioError, OSError, csv.Error, UnicodeError, TypeError, ValueError):
+                continue
+
+            upper_ms = upper_by_series[series_id]
+            historical_points = sorted(
+                (
+                    dict(point)
+                    for timestamp, point in rows_by_timestamp.items()
+                    if int(timestamp) <= upper_ms
+                    and isinstance(point.get("expected"), (int, float))
+                    and math.isfinite(float(point["expected"]))
+                ),
+                key=lambda point: int(point.get("timestamp_ms") or 0),
+            )
+            if not historical_points:
+                continue
+
+            previews[series_id] = {
+                "historical_artifact_points": historical_points,
+                "historical_artifact_source": "historical_artifact_preview",
+                "historical_artifact_id": f"{run_dir.parent.name}/{run_dir.name}",
+                "historical_artifact": str(artifact.relative_to(PROJECT_ROOT)),
+                "historical_formula_v3": artifact_manifest.get("formula_v3") or {},
+                "historical_build_metrics": {
+                    "ready_slots": int(panel.get("baseline_ready_slots") or 0),
+                    "observed_slots": int(
+                        panel.get("baseline_observed_slots")
+                        or panel.get("baseline_rows")
+                        or len(historical_points)
+                    ),
+                    "ready_coverage_ratio": panel.get("baseline_ready_coverage_ratio"),
+                    "observed_ready_ratio": panel.get("baseline_observed_ready_ratio"),
+                    "source_coverage_ratio": artifact_manifest.get("source_window_coverage_ratio"),
+                    "slot_coverage_ratio": panel.get("baseline_slot_coverage_ratio"),
+                    "total_build_seconds": panel.get("baseline_total_seconds"),
+                    "window_start": panel.get("baseline_window_start"),
+                    "window_end": panel.get("baseline_window_end"),
+                    "source_data_version_id": artifact_manifest.get("source_data_version_id"),
+                    "formula_config_sha256": artifact_manifest.get("formula_config_sha256"),
+                },
+                "historical_artifact_preview_only": True,
+                "historical_artifact_compatibility": {
+                    "compatible": False,
+                    "reason": "Read-only published historical preview; not merged into Live Formula V4 and not used for alerts.",
+                    "used_for_live_gap_fill": False,
+                    "gap_fill_rows": 0,
+                },
+            }
+    return previews
+
+
+def _attach_shadow_historical_preview(
+    response: dict[str, Any],
+    previews: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Attach saved historical curves to an immediate processing/warmup response."""
+    if not previews:
+        return response
+    result = dict(response)
+    items = dict(result.get("items") or {})
+    for series_id, preview in previews.items():
+        item = dict(items.get(series_id) or {})
+        if not item.get("historical_artifact_points"):
+            item.update(preview)
+        items[series_id] = item
+    result["items"] = items
+    return result
+
+
 def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Return causal live Formula v3 curves, with historical artifact fallback.
 
@@ -1674,6 +1819,9 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
                     or len(historical_points)
                 ),
                 "ready_coverage_ratio": panel.get("baseline_ready_coverage_ratio"),
+                "observed_ready_ratio": panel.get("baseline_observed_ready_ratio"),
+                "source_coverage_ratio": artifact_manifest.get("source_window_coverage_ratio"),
+                "slot_coverage_ratio": panel.get("baseline_slot_coverage_ratio"),
                 "total_build_seconds": panel.get("baseline_total_seconds"),
                 "window_start": panel.get("baseline_window_start"),
                 "window_end": panel.get("baseline_window_end"),
@@ -2002,7 +2150,17 @@ def _shadow_initial_backfill_gate(series_ids: list[str]) -> dict[str, Any] | Non
 def _shadow_curves_background(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     """Start Formula V4 or register a pollable source-readiness wait."""
     group_key, identity, series_ids = _shadow_background_identity(payload)
+    try:
+        historical_previews = _shadow_historical_preview_items(payload, series_ids)
+    except Exception:
+        # A missing/invalid saved artifact must not block the authoritative Live
+        # calculation. It only means there is no immediate historical preview.
+        historical_previews = {}
     waiting_response = _shadow_initial_backfill_gate(series_ids)
+    if waiting_response is not None:
+        waiting_response = _attach_shadow_historical_preview(
+            waiting_response, historical_previews
+        )
     if waiting_response is not None:
         with _SHADOW_BACKGROUND_LOCK:
             active_state = _SHADOW_BACKGROUND_JOBS.get(group_key)
@@ -2016,6 +2174,7 @@ def _shadow_curves_background(payload: dict[str, Any]) -> tuple[int, dict[str, A
                 preview = _shadow_previous_revision_preview(
                     active_state.get("last_completed_result"), payload, series_ids
                 )
+                preview = _attach_shadow_historical_preview(preview, historical_previews)
                 return 202, _shadow_response_with_calculation_id(
                     preview, identity, "shadow_processing"
                 )
@@ -2041,6 +2200,7 @@ def _shadow_curves_background(payload: dict[str, Any]) -> tuple[int, dict[str, A
                     preview = _shadow_previous_revision_preview(
                         state.get("last_completed_result"), payload, series_ids
                     )
+                    preview = _attach_shadow_historical_preview(preview, historical_previews)
                     return 202, _shadow_response_with_calculation_id(
                         preview, identity, "shadow_processing"
                     )
@@ -2063,6 +2223,7 @@ def _shadow_curves_background(payload: dict[str, Any]) -> tuple[int, dict[str, A
                 preview = _shadow_previous_revision_preview(
                     previous_completed, payload, series_ids
                 )
+                preview = _attach_shadow_historical_preview(preview, historical_previews)
                 return 202, _shadow_response_with_calculation_id(
                     preview, identity, "shadow_processing"
                 )
@@ -2089,6 +2250,7 @@ def _shadow_curves_background(payload: dict[str, Any]) -> tuple[int, dict[str, A
                 "started_at_monotonic": time.monotonic(),
             }
             preview = _shadow_previous_revision_preview(completed, payload, series_ids)
+            preview = _attach_shadow_historical_preview(preview, historical_previews)
             return 202, _shadow_response_with_calculation_id(
                 preview, identity, "shadow_processing"
             )
@@ -2099,8 +2261,11 @@ def _shadow_curves_background(payload: dict[str, Any]) -> tuple[int, dict[str, A
             "last_completed_result": None,
             "started_at_monotonic": time.monotonic(),
         }
+        initial_response = _attach_shadow_historical_preview(
+            _shadow_processing_payload(series_ids), historical_previews
+        )
         return 202, _shadow_response_with_calculation_id(
-            _shadow_processing_payload(series_ids), identity, "shadow_processing"
+            initial_response, identity, "shadow_processing"
         )
 
 
