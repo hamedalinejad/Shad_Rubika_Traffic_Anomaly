@@ -285,6 +285,78 @@ function visibleTimeFormatter(time: Time): string {
   }).format(new Date(Number(time) * 1000));
 }
 
+// The two charts share one exact time-domain series. Convert timestamps to
+// logical coordinates instead of passing interpolated visible timestamps to
+// setVisibleRange(), which can fail when a boundary is not an exact data item.
+function timestampToLogical(timestamp: number, timeline: readonly UTCTimestamp[]): number | null {
+  if (!Number.isFinite(timestamp) || timeline.length < 2) return null;
+  const first = Number(timeline[0]);
+  const lastIndex = timeline.length - 1;
+  const last = Number(timeline[lastIndex]);
+  if (timestamp <= first) {
+    const step = Number(timeline[1]) - first;
+    return step > 0 ? (timestamp - first) / step : 0;
+  }
+  if (timestamp >= last) {
+    const step = last - Number(timeline[lastIndex - 1]);
+    return step > 0 ? lastIndex + (timestamp - last) / step : lastIndex;
+  }
+  let low = 0;
+  let high = lastIndex;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (Number(timeline[mid]) < timestamp) low = mid + 1;
+    else high = mid;
+  }
+  const right = low;
+  const left = right - 1;
+  const leftTime = Number(timeline[left]);
+  const width = Number(timeline[right]) - leftTime;
+  return width > 0 ? left + (timestamp - leftTime) / width : left;
+}
+
+function logicalToTimestamp(logical: number, timeline: readonly UTCTimestamp[]): number | null {
+  if (!Number.isFinite(logical) || timeline.length < 2) return null;
+  const lastIndex = timeline.length - 1;
+  if (logical <= 0) {
+    const step = Number(timeline[1]) - Number(timeline[0]);
+    return Number(timeline[0]) + logical * step;
+  }
+  if (logical >= lastIndex) {
+    const step = Number(timeline[lastIndex]) - Number(timeline[lastIndex - 1]);
+    return Number(timeline[lastIndex]) + (logical - lastIndex) * step;
+  }
+  const left = Math.floor(logical);
+  const fraction = logical - left;
+  const from = Number(timeline[left]);
+  const to = Number(timeline[left + 1]);
+  return from + (to - from) * fraction;
+}
+
+function getChartTimestampRange(
+  chart: IChartApi,
+  timeline: readonly UTCTimestamp[],
+): { from: UTCTimestamp; to: UTCTimestamp } | null {
+  const logical = chart.timeScale().getVisibleLogicalRange();
+  if (!logical) return null;
+  const from = logicalToTimestamp(Number(logical.from), timeline);
+  const to = logicalToTimestamp(Number(logical.to), timeline);
+  if (from === null || to === null || !(to > from)) return null;
+  return { from: from as UTCTimestamp, to: to as UTCTimestamp };
+}
+
+function setChartTimestampRange(
+  chart: IChartApi,
+  range: { from: Time; to: Time },
+  timeline: readonly UTCTimestamp[],
+): boolean {
+  const from = timestampToLogical(Number(range.from), timeline);
+  const to = timestampToLogical(Number(range.to), timeline);
+  if (from === null || to === null || !Number.isFinite(from) || !Number.isFinite(to) || !(to > from)) return false;
+  chart.timeScale().setVisibleLogicalRange({ from: from as Logical, to: to as Logical });
+  return true;
+}
+
 class PredictionBandRenderer implements IPrimitivePaneRenderer {
   private readonly segments: RenderPoint[][];
   private readonly show50: boolean;
@@ -711,8 +783,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const latestObserved = observedRows[observedRows.length - 1] ?? null;
   const latest = chartPoints.length ? chartPoints[chartPoints.length - 1] : null;
   const latestTimestamp = latest?.timestamp_ms ?? latestObserved?.timestamp_ms ?? 0;
-  const chartInput = useMemo(() => ({
-    bands: chartRows.map(({ point, time }) => ({
+  const chartInput = useMemo(() => {
+    const bands = chartRows.map(({ point, time }) => ({
       time,
       timestamp_ms: point.timestamp_ms,
       baseline_slot_timestamp_ms: point.baseline_slot_timestamp_ms ?? canonicalGridSlot(point.timestamp_ms),
@@ -722,54 +794,58 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       upper80: point.upper_80,
       lower95: point.lower_95 ?? null,
       upper95: point.upper_95 ?? null,
-    })),
-    expected: withCanonicalGaps(chartRows.map(({ point, time }) => ({
+    }));
+    const expected = withCanonicalGaps(chartRows.map(({ point, time }) => ({
       timestamp_ms: point.timestamp_ms, time, value: point.expected as number,
-    }))),
+    })));
     // `base` is stored in log1p space by the model; convert it back to the
     // metric's native unit so operators can compare it directly with Observed.
-    base: withCanonicalGaps(chartRows
+    const base = withCanonicalGaps(chartRows
       .filter(({ point }) => finite(point.base))
       .map(({ point, time }) => ({
         timestamp_ms: point.timestamp_ms,
         time,
         value: Math.max(0, Math.expm1(point.base as number)),
       }))
-      .filter((point) => Number.isFinite(point.value))),
+      .filter((point) => Number.isFinite(point.value)));
     // Observed telemetry is independent of model readiness and is always drawn
     // from Collector V4, even while the Formula V4 calculation is pending.
-    observed: withCanonicalGaps(observedRows),
-    score: withCanonicalGaps(chartRows
+    const observed = withCanonicalGaps(observedRows);
+    const score = withCanonicalGaps(chartRows
       .filter((row) => row.point.status === "READY" && finite(row.point.s95))
       .map(({ point, time }) => ({
         timestamp_ms: point.timestamp_ms,
         time,
         value: Math.max(-8, Math.min(8, point.s95 as number)),
-      }))),
-    scoreBandUpperData: chartRows.filter((row) => row.point.status === "READY" && finite(row.point.s95))
-      .map(({ time }) => ({ time, value: 1 })),
-    scoreBandLowerData: chartRows.filter((row) => row.point.status === "READY" && finite(row.point.s95))
-      .map(({ time }) => ({ time, value: -1 })),
-    scoreCriticalUpperData: chartRows.filter((row) => row.point.status === "READY" && finite(row.point.s95))
-      .map(({ time }) => ({ time, value: 1.5 })),
-    scoreCriticalLowerData: chartRows.filter((row) => row.point.status === "READY" && finite(row.point.s95))
-      .map(({ time }) => ({ time, value: -1.5 })),
-    // Both charts receive the same complete timestamp domain. S95 values can
-    // legitimately be unavailable before calibration is READY; those missing
-    // values must remain visual gaps, not compress the horizontal time axis.
-    timeline: [...new Set<number>([
-      ...observedRows.map((point) => Number(point.time)),
-      ...chartRows.map((row) => Number(row.time)),
-    ])].sort((left, right) => left - right) as UTCTimestamp[],
-    firstTime: (() => {
-      const times = [observedRows[0]?.time, chartRows[0]?.time].filter((value): value is UTCTimestamp => value !== undefined);
-      return times.length ? times.reduce((left, right) => Number(left) < Number(right) ? left : right) : null;
-    })(),
-    lastTime: (() => {
-      const times = [observedRows[observedRows.length - 1]?.time, chartRows[chartRows.length - 1]?.time].filter((value): value is UTCTimestamp => value !== undefined);
-      return times.length ? times.reduce((left, right) => Number(left) > Number(right) ? left : right) : null;
-    })(),
-  }), [chartRows, observedRows]);
+      })));
+    // Include every actual series timestamp, including explicit gap markers.
+    // Both charts receive a whitespace anchor series over this exact domain.
+    const timeline = [...new Set<number>([
+      ...expected.map((point) => Number(point.time)),
+      ...base.map((point) => Number(point.time)),
+      ...observed.map((point) => Number(point.time)),
+      ...score.map((point) => Number(point.time)),
+      ...bands.map((point) => Number(point.time)),
+    ])].filter(Number.isFinite).sort((left, right) => left - right) as UTCTimestamp[];
+    return {
+      bands,
+      expected,
+      base,
+      observed,
+      score,
+      scoreBandUpperData: chartRows.filter((row) => row.point.status === "READY" && finite(row.point.s95))
+        .map(({ time }) => ({ time, value: 1 })),
+      scoreBandLowerData: chartRows.filter((row) => row.point.status === "READY" && finite(row.point.s95))
+        .map(({ time }) => ({ time, value: -1 })),
+      scoreCriticalUpperData: chartRows.filter((row) => row.point.status === "READY" && finite(row.point.s95))
+        .map(({ time }) => ({ time, value: 1.5 })),
+      scoreCriticalLowerData: chartRows.filter((row) => row.point.status === "READY" && finite(row.point.s95))
+        .map(({ time }) => ({ time, value: -1.5 })),
+      timeline,
+      firstTime: timeline[0] ?? null,
+      lastTime: timeline[timeline.length - 1] ?? null,
+    };
+  }, [chartRows, observedRows]);
 
   const chartYValues = [
     ...chartInput.base.filter(isFiniteGapAwarePoint).map(point => point.value),
@@ -783,6 +859,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const zContainerRef = useRef<HTMLDivElement | null>(null);
   const mainChartRef = useRef<IChartApi | null>(null);
   const zChartRef = useRef<IChartApi | null>(null);
+  const mainTimeDomainRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const zTimeDomainRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const timeDomainRef = useRef<UTCTimestamp[]>([]);
+  const suppressTimeSyncRef = useRef(false);
   const baseSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const expectedSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const observedSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
@@ -819,7 +899,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const [brush, setBrush] = useState<{ startX: number; currentX: number } | null>(null);
   const [hasPreviousRange, setHasPreviousRange] = useState(false);
   const dragStartRef = useRef<{ time: UTCTimestamp; x: number } | null>(null);
-  const previousRangeRef = useRef<{ from: Time; to: Time } | null>(null);
+  const previousRangeRef = useRef<{ from: UTCTimestamp; to: UTCTimestamp } | null>(null);
 
   useEffect(() => {
     logScaleRef.current = logScale;
@@ -850,8 +930,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
 
     const chartOptions = {
       autoSize: true,
-      // TradingView attribution is provided as a visible linked notice in the
-      // application footer and in THIRD_PARTY_NOTICES.md.
+      // Keep the chart canvas clean; the required library credit remains in
+      // the application footer rather than over the plot itself.
       layout: { background: { color: "transparent" }, textColor: "#64748b", fontSize: 11, attributionLogo: false },
       grid: {
         vertLines: { color: "rgba(148, 163, 184, 0.12)" },
@@ -896,6 +976,16 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
 
     const main = createChart(mainNode, { ...chartOptions, height: 330 });
     const zChart = createChart(zNode, { ...chartOptions, height: 160 });
+    // Whitespace-only anchor series ensure both charts have identical time
+    // points without adding synthetic values or affecting either Y scale.
+    const mainTimeDomain = main.addSeries(LineSeries, {
+      color: "rgba(0,0,0,0)", lineWidth: 1, lastValueVisible: false,
+      priceLineVisible: false, crosshairMarkerVisible: false,
+    });
+    const zTimeDomain = zChart.addSeries(LineSeries, {
+      color: "rgba(0,0,0,0)", lineWidth: 1, lastValueVisible: false,
+      priceLineVisible: false, crosshairMarkerVisible: false,
+    });
     const base = main.addSeries(LineSeries, {
       color: "#0d9488",
       lineWidth: 1,
@@ -1021,29 +1111,31 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     scoreCriticalLowerRef.current = scoreCriticalLower;
     mainChartRef.current = main;
     zChartRef.current = zChart;
+    mainTimeDomainRef.current = mainTimeDomain;
+    zTimeDomainRef.current = zTimeDomain;
     bandPrimitiveRef.current = bandPrimitive;
 
     let syncingTimeRange = false;
     const syncRange = (source: IChartApi, target: IChartApi) => {
-      if (syncingTimeRange) return;
-      const range = source.timeScale().getVisibleRange();
-      const current = target.timeScale().getVisibleRange();
+      if (syncingTimeRange || suppressTimeSyncRef.current) return;
+      const range = source.timeScale().getVisibleLogicalRange();
+      const current = target.timeScale().getVisibleLogicalRange();
       if (!range) return;
-      if (current && Math.abs(Number(current.from) - Number(range.from)) < 1 &&
-          Math.abs(Number(current.to) - Number(range.to)) < 1) return;
+      if (current && Math.abs(Number(current.from) - Number(range.from)) < 0.001 &&
+          Math.abs(Number(current.to) - Number(range.to)) < 0.001) return;
       syncingTimeRange = true;
       try {
-        // Synchronize by actual timestamps, never by logical bar indices:
-        // S95 may have fewer finite values than the main telemetry chart.
-        target.timeScale().setVisibleRange(range);
+        // Both charts are anchored to the same complete timestamp domain, so
+        // logical coordinates are now identical and safe to synchronize.
+        target.timeScale().setVisibleLogicalRange(range);
       } finally {
         syncingTimeRange = false;
       }
     };
     const syncMainRange = () => syncRange(main, zChart);
     const syncZRange = () => syncRange(zChart, main);
-    main.timeScale().subscribeVisibleTimeRangeChange(syncMainRange);
-    zChart.timeScale().subscribeVisibleTimeRangeChange(syncZRange);
+    main.timeScale().subscribeVisibleLogicalRangeChange(syncMainRange);
+    zChart.timeScale().subscribeVisibleLogicalRangeChange(syncZRange);
 
     // Lightweight Charts does not expose whether a visible-range change came
     // from a user gesture or a programmatic update. Detect actual wheel/drag
@@ -1139,8 +1231,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     return () => {
       main.unsubscribeCrosshairMove(mainCrosshair);
       zChart.unsubscribeCrosshairMove(zCrosshair);
-      main.timeScale().unsubscribeVisibleTimeRangeChange(syncMainRange);
-      zChart.timeScale().unsubscribeVisibleTimeRangeChange(syncZRange);
+      main.timeScale().unsubscribeVisibleLogicalRangeChange(syncMainRange);
+      zChart.timeScale().unsubscribeVisibleLogicalRangeChange(syncZRange);
       for (const node of [mainNode, zNode]) {
         node.removeEventListener("wheel", onWheel);
         node.removeEventListener("pointerdown", onPointerDown);
@@ -1154,6 +1246,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       zChart.remove();
       mainChartRef.current = null;
       zChartRef.current = null;
+      mainTimeDomainRef.current = null;
+      zTimeDomainRef.current = null;
+      timeDomainRef.current = [];
+      suppressTimeSyncRef.current = false;
       baseSeriesRef.current = null;
       expectedSeriesRef.current = null;
       observedSeriesRef.current = null;
@@ -1187,39 +1283,50 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     if (!main || !zChart || !base || !expected || !observed || !z || !zUpper || !zLower || !zZero ||
         !scoreBandUpperData || !scoreBandLowerData || !scoreCriticalUpperData || !scoreCriticalLowerData || !band) return;
 
-    const previousRange = main.timeScale().getVisibleRange();
-    base.setData(chartInput.base);
-    expected.setData(chartInput.expected);
-    observed.setData(chartInput.observed);
-    band.setData(chartInput.bands);
-    z.setData(chartInput.score);
+    const previousRange = timeDomainRef.current.length > 1
+      ? getChartTimestampRange(main, timeDomainRef.current)
+      : null;
+    suppressTimeSyncRef.current = true;
+    try {
+      base.setData(chartInput.base);
+      expected.setData(chartInput.expected);
+      observed.setData(chartInput.observed);
+      band.setData(chartInput.bands);
+      z.setData(chartInput.score);
 
-    // Guide series intentionally carry every main-chart timestamp. They keep
-    // the S95 time scale complete even when early/middle S95 values are null.
-    const guideData = chartInput.timeline.map((time) => ({ time, value: 1.5 }));
-    zUpper.setData(guideData);
-    zLower.setData(guideData.map((item) => ({ time: item.time, value: -1.5 })));
-    zZero.setData(guideData.map((item) => ({ time: item.time, value: 0 })));
-    scoreBandUpperData.setData(chartInput.scoreBandUpperData);
-    scoreBandLowerData.setData(chartInput.scoreBandLowerData);
-    scoreCriticalUpperData.setData(chartInput.scoreCriticalUpperData);
-    scoreCriticalLowerData.setData(chartInput.scoreCriticalLowerData);
+      // Whitespace anchors give both charts exactly the same ordered time
+      // domain, including timestamps where S95 is legitimately unavailable.
+      const anchorData = chartInput.timeline.map((time) => ({ time }));
+      mainTimeDomainRef.current?.setData(anchorData as any);
+      zTimeDomainRef.current?.setData(anchorData as any);
+
+      const guideData = chartInput.timeline.map((time) => ({ time, value: 1.5 }));
+      zUpper.setData(guideData);
+      zLower.setData(guideData.map((item) => ({ time: item.time, value: -1.5 })));
+      zZero.setData(guideData.map((item) => ({ time: item.time, value: 0 })));
+      scoreBandUpperData.setData(chartInput.scoreBandUpperData);
+      scoreBandLowerData.setData(chartInput.scoreBandLowerData);
+      scoreCriticalUpperData.setData(chartInput.scoreCriticalUpperData);
+      scoreCriticalLowerData.setData(chartInput.scoreCriticalLowerData);
+      timeDomainRef.current = chartInput.timeline;
+    } finally {
+      suppressTimeSyncRef.current = false;
+    }
 
     if (fitModeRef.current || !previousRange) {
       main.timeScale().fitContent();
-      const range = main.timeScale().getVisibleRange();
-      if (range) zChart.timeScale().setVisibleRange(range);
+      const logicalRange = main.timeScale().getVisibleLogicalRange();
+      if (logicalRange) zChart.timeScale().setVisibleLogicalRange(logicalRange);
       else zChart.timeScale().fitContent();
     } else {
-      try {
-        // Both charts now have an identical timestamp domain, so restoring a
-        // real-time range preserves the operator's exact view after live updates.
-        main.timeScale().setVisibleRange(previousRange);
-        zChart.timeScale().setVisibleRange(previousRange);
-      } catch {
+      const restored = setChartTimestampRange(main, previousRange, chartInput.timeline);
+      if (restored) {
+        const logicalRange = main.timeScale().getVisibleLogicalRange();
+        if (logicalRange) zChart.timeScale().setVisibleLogicalRange(logicalRange);
+      } else {
         main.timeScale().fitContent();
-        const range = main.timeScale().getVisibleRange();
-        if (range) zChart.timeScale().setVisibleRange(range);
+        const logicalRange = main.timeScale().getVisibleLogicalRange();
+        if (logicalRange) zChart.timeScale().setVisibleLogicalRange(logicalRange);
       }
     }
   }, [chartInput]);
@@ -1429,7 +1536,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     const x = Math.max(0, Math.min(plotWidth, event.clientX - rect.left));
     const endTime = chart.timeScale().coordinateToTime(x);
     if (typeof endTime === "number" && Math.abs(endTime - start.time) >= 120) {
-      const current = chart.timeScale().getVisibleRange();
+      const current = getChartTimestampRange(chart, chartInput.timeline);
       if (current) {
         previousRangeRef.current = current;
         setHasPreviousRange(true);
@@ -1437,8 +1544,9 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       const from = Math.min(start.time, endTime) as UTCTimestamp;
       const to = Math.max(start.time, endTime) as UTCTimestamp;
       if (to > from) {
-        chart.timeScale().setVisibleRange({ from, to });
-        zChartRef.current?.timeScale().setVisibleRange({ from, to });
+        setChartTimestampRange(chart, { from, to }, chartInput.timeline);
+        const logicalRange = chart.timeScale().getVisibleLogicalRange();
+        if (logicalRange) zChartRef.current?.timeScale().setVisibleLogicalRange(logicalRange);
         setRangePreset("custom");
         fitModeRef.current = false;
       }
@@ -1467,9 +1575,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     const chart = mainChartRef.current;
     const previous = previousRangeRef.current;
     if (!chart || !previous) return;
-    const current = chart.timeScale().getVisibleRange();
-    chart.timeScale().setVisibleRange(previous);
-    zChartRef.current?.timeScale().setVisibleRange(previous);
+    const current = getChartTimestampRange(chart, chartInput.timeline);
+    if (!setChartTimestampRange(chart, previous, chartInput.timeline)) return;
+    const logicalRange = chart.timeScale().getVisibleLogicalRange();
+    if (logicalRange) zChartRef.current?.timeScale().setVisibleLogicalRange(logicalRange);
     previousRangeRef.current = current;
     setHasPreviousRange(Boolean(current));
     setRangePreset("custom");
@@ -1480,7 +1589,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     const main = mainChartRef.current;
     const zChart = zChartRef.current;
     if (!main || !zChart) return;
-    const currentRange = main.timeScale().getVisibleRange();
+    const currentRange = getChartTimestampRange(main, chartInput.timeline);
     if (currentRange) {
       previousRangeRef.current = currentRange;
       setHasPreviousRange(true);
@@ -1489,8 +1598,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     fitModeRef.current = durationMs === null;
     if (durationMs === null || chartInput.firstTime === null || chartInput.lastTime === null) {
       main.timeScale().fitContent();
-      const range = main.timeScale().getVisibleRange();
-      if (range) zChart.timeScale().setVisibleRange(range);
+      const logicalRange = main.timeScale().getVisibleLogicalRange();
+      if (logicalRange) zChart.timeScale().setVisibleLogicalRange(logicalRange);
       else zChart.timeScale().fitContent();
       return;
     }
@@ -1498,14 +1607,16 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     const first = Number(chartInput.firstTime) as UTCTimestamp;
     const from = Math.max(Number(first), Number(last) - durationMs / 1000) as UTCTimestamp;
     const range = { from, to: last };
-    main.timeScale().setVisibleRange(range);
-    zChart.timeScale().setVisibleRange(range);
+    if (setChartTimestampRange(main, range, chartInput.timeline)) {
+      const logicalRange = main.timeScale().getVisibleLogicalRange();
+      if (logicalRange) zChart.timeScale().setVisibleLogicalRange(logicalRange);
+    }
   };
 
   const zoomTime = (factor: number) => {
     const main = mainChartRef.current;
     const zChart = zChartRef.current;
-    const range = main?.timeScale().getVisibleRange();
+    const range = main ? getChartTimestampRange(main, chartInput.timeline) : null;
     if (!main || !zChart || !range || chartInput.firstTime === null || chartInput.lastTime === null) return;
     const minTime = Number(chartInput.firstTime);
     const maxTime = Number(chartInput.lastTime);
@@ -1524,24 +1635,33 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     setHasPreviousRange(true);
     fitModeRef.current = false;
     setRangePreset("custom");
-    main.timeScale().setVisibleRange(nextRange);
-    zChart.timeScale().setVisibleRange(nextRange);
+    if (setChartTimestampRange(main, nextRange, chartInput.timeline)) {
+      const logicalRange = main.timeScale().getVisibleLogicalRange();
+      if (logicalRange) zChart.timeScale().setVisibleLogicalRange(logicalRange);
+    }
   };
 
   const zoomPrice = (chart: IChartApi | null, factor: number) => {
-    if (!chart) return;
+    if (!chart || !Number.isFinite(factor) || factor <= 0) return;
     const scale = chart.priceScale("right");
     const range = scale.getVisibleRange();
-    if (!range) { scale.setAutoScale(true); return; }
-    const from = Number(range.from);
-    const to = Number(range.to);
-    const center = (from + to) / 2;
-    const half = Math.max(1e-9, (to - from) * factor / 2);
+    if (!range || !finite(range.from) || !finite(range.to) || !(range.to > range.from)) {
+      scale.setAutoScale(true);
+      return;
+    }
+    const center = (range.from + range.to) / 2;
+    const half = Math.max(1e-9, (range.to - range.from) * factor / 2);
     const minValue = chart === mainChartRef.current
       ? (logScaleRef.current ? Number.MIN_VALUE : 0)
       : -Infinity;
+    const from = Math.max(minValue, center - half);
+    const to = center + half;
+    if (!Number.isFinite(from) || !Number.isFinite(to) || !(to > from)) {
+      scale.setAutoScale(true);
+      return;
+    }
     scale.setAutoScale(false);
-    scale.setVisibleRange({ from: Math.max(minValue, center - half), to: center + half });
+    scale.setVisibleRange({ from, to });
   };
 
   const fitPrice = (chart: IChartApi | null) => {

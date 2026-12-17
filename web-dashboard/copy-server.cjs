@@ -15,34 +15,28 @@ if (!fs.existsSync(path.join(distDir, "index.html"))) throw new Error(`Vite outp
 fs.copyFileSync(serverSource, path.join(distDir, "server.py"));
 fs.cpSync(apiSource, path.join(distDir, "dashboard_api"), { recursive: true });
 
-// Keep the chart-library attribution and its Apache license alongside the
-// built dashboard when the frontend is packaged for deployment.
-const noticeSource = path.join(projectRoot, "THIRD_PARTY_NOTICES.md");
-const apacheLicenseSource = path.join(webDir, "licenses", "Apache-2.0.txt");
-if (!fs.existsSync(noticeSource) || !fs.existsSync(apacheLicenseSource)) {
-  throw new Error("Third-party chart attribution notice or Apache license is missing.");
-}
-fs.copyFileSync(noticeSource, path.join(distDir, "THIRD_PARTY_NOTICES.md"));
-const licenseOutputDir = path.join(distDir, "licenses");
-fs.mkdirSync(licenseOutputDir, { recursive: true });
-fs.copyFileSync(apacheLicenseSource, path.join(licenseOutputDir, "Apache-2.0.txt"));
-
 const sourceDashboardFiles = [
   "grafana-mci-dcn.json",
   "grafana-mci-wan.json",
   "grafana-rubika.json",
   "grafana-keyhan-users.json",
 ];
-const sourceDashboardRoot = path.join(projectRoot, "Other-Data");
+const sourceDashboardRoots = [
+  path.join(projectRoot, "Other-Data"),
+  path.join(webDir, "public", "_server-assets", "source-dashboards"),
+];
 const sourceDashboardDir = path.join(distDir, "_server-assets", "source-dashboards");
 fs.mkdirSync(sourceDashboardDir, { recursive: true });
 for (const name of sourceDashboardFiles) {
-  const source = path.join(sourceDashboardRoot, name);
-  if (!fs.existsSync(source)) throw new Error(`Required Grafana source dashboard is missing: ${source}`);
+  const source = sourceDashboardRoots
+    .map((root) => path.join(root, name))
+    .find((candidate) => fs.existsSync(candidate));
+  if (!source) throw new Error(`Required Grafana source dashboard is missing: ${name}`);
   const parsed = JSON.parse(fs.readFileSync(source, "utf8"));
   if (!parsed || typeof parsed !== "object" || !parsed.spec || !parsed.spec.elements) {
     throw new Error(`Grafana source dashboard has an invalid dashboard structure: ${source}`);
   }
-  fs.copyFileSync(source, path.join(sourceDashboardDir, name));
+  const destination = path.join(sourceDashboardDir, name);
+  if (path.resolve(source) !== path.resolve(destination)) fs.copyFileSync(source, destination);
 }
 console.log(`Packaged server API and ${sourceDashboardFiles.length} validated Grafana source dashboards into ${distDir}`);

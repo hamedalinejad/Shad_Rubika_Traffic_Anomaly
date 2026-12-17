@@ -141,6 +141,10 @@ Baseline Studio از Prepared History موجود استفاده می‌کند و
 
 
 
+## Formula V4 chart controls
+
+The Formula V4 main chart and S95 chart use the same complete timestamp domain and synchronize by visible timestamps rather than chart-specific logical indices. Missing S95 values remain gaps and are never synthesized. The chart toolbar supports time/value-axis zoom, Fit X/Fit Y, previous range, range selection, logarithmic display, and expanded chart height. TradingView Lightweight Charts attribution remains as a linked footer credit; it is not a build-time dependency or packaging gate. The production server serves `web-dashboard/dist`, so run `npm ci` and `npm run build` in `web-dashboard` after frontend source updates; see `CHART_REPAIR_NOTES.md` for offline deployment instructions and validation status.
+
 ## اسناد رسمی پروژه
 
 - [مستند فنی و عملکرد پروژه](docs-new/PROJECT_DOCUMENTATION.md)

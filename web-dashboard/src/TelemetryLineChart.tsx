@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createChart, LineSeries, LineStyle, PriceScaleMode, type AutoscaleInfo, type IChartApi, type ISeriesApi, type Time } from "lightweight-charts";
+import { createChart, LineSeries, LineStyle, PriceScaleMode, type AutoscaleInfo, type IChartApi, type ISeriesApi, type Time, type Logical } from "lightweight-charts";
 
 const numberFormat = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
 const fmt = (value?: number, unit?: string) => {
@@ -108,7 +108,7 @@ export function TelemetryLineChart({series,bands,thresholds,label}:TelemetryProp
       autoScale: true,
     });
   };
-  const zoom=(factor:number)=>{const c=chartRef.current,r=c?.timeScale().getVisibleRange();if(!c||!r||typeof r.from!=="number"||typeof r.to!=="number")return;const mid=(r.from+r.to)/2,half=(r.to-r.from)*factor/2;c.timeScale().setVisibleRange({from:Math.max(allTimes[0]/1000,mid-half) as Time,to:Math.min(allTimes[allTimes.length-1]/1000,mid+half) as Time});};
+  const zoom=(factor:number)=>{const c=chartRef.current,r=c?.timeScale().getVisibleLogicalRange();if(!c||!r)return;const mid=(r.from+r.to)/2,half=(r.to-r.from)*factor/2;c.timeScale().setVisibleLogicalRange({from:(mid-half) as Logical,to:(mid+half) as Logical});};
   return <section className="formula-v3-pro-chart" aria-label={"Interactive line chart for "+label}>
     <div className="formula-v3-pro-toolbar"><span className="formula-v3-z-heading">TELEMETRY · LINE SERIES · VISIBLE-RANGE AUTOSCALE</span><div className="formula-v3-chart-actions"><button type="button" onClick={()=>zoom(.65)}>Time +</button><button type="button" onClick={()=>zoom(1.55)}>Time −</button><button type="button" onClick={()=>chartRef.current?.priceScale("right").applyOptions({autoScale:true})}>Fit Y</button><button type="button" className={logScale?"is-active":""} aria-pressed={logScale} disabled={!canUseLogScale} title={canUseLogScale?"Logarithmic Y scale · equal percentage changes use equal vertical distance":"Log scale requires positive plotted values and a lower threshold below 100%"} onClick={toggleLogScale}>Log Y</button><button type="button" onClick={()=>chartRef.current?.timeScale().fitContent()}>Reset</button></div></div>
     <div ref={host} className="formula-v3-pro-canvas"/>
