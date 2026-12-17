@@ -10,11 +10,15 @@
 .formula-v3-analysis-empty{display:grid;gap:4px;padding:12px;border:1px dashed var(--line-strong);border-radius:9px;background:var(--surface-soft);color:var(--muted);font-size:10px;}
 .formula-v3-analysis-empty strong{color:var(--ink);}
 .formula-v3-analysis-empty small{font-size:9px;}
-.formula-v3-analysis-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 0;}
+.formula-v3-analysis-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:8px 0;}
 .formula-v3-analysis-controls>span:first-child{margin-right:3px;color:var(--muted);font-size:8px;font-weight:900;letter-spacing:.09em;}
 .formula-v3-analysis-controls button,.formula-v3-chart-legend button{min-height:27px;padding:4px 8px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--ink-secondary);font:inherit;font-size:9px;font-weight:800;cursor:pointer;}
 .formula-v3-analysis-controls button.is-active{border-color:color-mix(in srgb,var(--blue) 55%,var(--line));background:color-mix(in srgb,var(--blue) 8%,var(--surface));color:var(--blue);}
-.formula-v3-analysis-hint{margin-left:auto;color:var(--muted);font-size:8px;}
+.formula-v3-analysis-hint{width:100%;margin-left:0;color:var(--muted);font-size:8px;line-height:1.45;}
+.formula-v3-chart-actions{display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding:4px 6px;border:1px solid var(--line);border-radius:9px;background:var(--surface-soft);}
+.formula-v3-chart-actions>span{padding:0 4px;color:var(--muted);font-size:8px;font-weight:950;letter-spacing:.08em;}
+.formula-v3-analysis-controls .formula-v3-chart-actions button,.formula-v3-score-actions button{min-width:34px;min-height:27px;padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink-secondary);font:inherit;font-size:9px;font-weight:850;cursor:pointer;}
+.formula-v3-analysis-controls .formula-v3-chart-actions button:hover,.formula-v3-score-actions button:hover{border-color:color-mix(in srgb,var(--blue) 55%,var(--line));background:color-mix(in srgb,var(--blue) 8%,var(--surface));color:var(--blue);}
 .formula-v3-chart-legend{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:3px 0 5px;}
 .formula-v3-chart-legend button{display:inline-flex;align-items:center;gap:6px;border-color:transparent;background:transparent;color:var(--muted);padding:3px 4px;min-height:24px;}
 .formula-v3-chart-legend button[aria-pressed=false]{opacity:.42;text-decoration:line-through;}
@@ -25,11 +29,16 @@
 .formula-v3-chart-legend i.band50{height:9px;width:13px;border:1px solid #0d9488;background:#0d948833;border-radius:2px;}
 .formula-v3-chart-legend i.band80{height:9px;width:13px;border:1px solid #3b82f6;background:#3b82f622;border-radius:2px;}
 .formula-v3-chart-legend i.zscore{color:#7c3aed;border-top-style:solid;}
-.formula-v3-chart-main{width:100%;height:282px;min-width:0;overflow:hidden;border:1px solid var(--line);border-radius:9px;background:var(--surface);}
-.formula-v3-z-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-top:5px;}
+.formula-v3-chart-main{width:100%;height:330px;min-width:0;overflow:hidden;border:1px solid var(--line);border-radius:10px;background:var(--surface);box-shadow:0 2px 10px rgba(15,35,60,.035);}
+.formula-v3-z-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:7px;}
+.formula-v3-z-heading-copy{display:grid;gap:3px;min-width:0;}
+.formula-v3-score-actions{display:flex;align-items:center;gap:4px;}
+.formula-v3-score-actions button{min-height:25px;padding:3px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink-secondary);font:inherit;font-size:8px;font-weight:850;cursor:pointer;}
 .formula-v3-z-heading strong{font-size:9px;font-weight:950;letter-spacing:.07em;}
 .formula-v3-z-heading span{font-size:8px;color:var(--muted);}
-.formula-v3-chart-z{width:100%;height:126px;min-width:0;overflow:hidden;border:1px solid var(--line);border-radius:9px;background:var(--surface);}
+.formula-v3-chart-z{width:100%;height:160px;min-width:0;overflow:hidden;border:1px solid var(--line);border-radius:10px;background:var(--surface);box-shadow:0 2px 10px rgba(15,35,60,.035);}
+.formula-v3-analysis.is-expanded .formula-v3-chart-main{height:440px;}
+.formula-v3-analysis.is-expanded .formula-v3-chart-z{height:220px;}
 .formula-v3-crosshair-tooltip{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:6px;padding:9px;border:1px solid var(--line);border-radius:9px;background:var(--surface-soft);}
 .formula-v3-crosshair-tooltip>div{min-width:0;padding:5px 7px;border-radius:6px;background:var(--surface);}
 .formula-v3-crosshair-tooltip>div>span{display:block;color:var(--muted);font-size:7px;font-weight:900;letter-spacing:.06em;}
@@ -71,7 +80,7 @@
 .formula-v3-how-it-works{display:grid;gap:5px;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface-soft);font-size:8px;color:var(--muted);line-height:1.45;}
 .formula-v3-how-it-works strong{color:var(--ink);font-size:9px;letter-spacing:.04em;}
 .formula-v3-analysis-foot{color:var(--muted);font-size:8px;line-height:1.5;}
-@media(max-width:700px){.formula-v3-analysis-hint{width:100%;margin-left:0;}.formula-v3-calibration-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.formula-v3-validation-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.formula-v3-crosshair-tooltip{grid-template-columns:repeat(2,minmax(0,1fr));}}
+@media(max-width:700px){.formula-v3-analysis-controls{gap:5px;}.formula-v3-chart-actions{width:100%;}.formula-v3-chart-actions>span{width:100%;}.formula-v3-z-heading{align-items:flex-start;}.formula-v3-calibration-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.formula-v3-validation-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.formula-v3-crosshair-tooltip{grid-template-columns:repeat(2,minmax(0,1fr));}}
 
 
 .formula-v3-main-wrapper{position:relative;min-width:0;}

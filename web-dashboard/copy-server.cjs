@@ -15,6 +15,18 @@ if (!fs.existsSync(path.join(distDir, "index.html"))) throw new Error(`Vite outp
 fs.copyFileSync(serverSource, path.join(distDir, "server.py"));
 fs.cpSync(apiSource, path.join(distDir, "dashboard_api"), { recursive: true });
 
+// Keep the chart-library attribution and its Apache license alongside the
+// built dashboard when the frontend is packaged for deployment.
+const noticeSource = path.join(projectRoot, "THIRD_PARTY_NOTICES.md");
+const apacheLicenseSource = path.join(webDir, "licenses", "Apache-2.0.txt");
+if (!fs.existsSync(noticeSource) || !fs.existsSync(apacheLicenseSource)) {
+  throw new Error("Third-party chart attribution notice or Apache license is missing.");
+}
+fs.copyFileSync(noticeSource, path.join(distDir, "THIRD_PARTY_NOTICES.md"));
+const licenseOutputDir = path.join(distDir, "licenses");
+fs.mkdirSync(licenseOutputDir, { recursive: true });
+fs.copyFileSync(apacheLicenseSource, path.join(licenseOutputDir, "Apache-2.0.txt"));
+
 const sourceDashboardFiles = [
   "grafana-mci-dcn.json",
   "grafana-mci-wan.json",

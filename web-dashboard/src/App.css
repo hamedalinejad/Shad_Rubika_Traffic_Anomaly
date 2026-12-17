@@ -579,6 +579,9 @@ button { -webkit-tap-highlight-color: transparent; }
   border-radius: 50%;
   background: var(--blue);
 }
+.page-footer-meta { display:inline-flex;align-items:center;gap:10px;flex-wrap:wrap; }
+.page-footer-meta a { color:inherit;text-decoration:underline;text-decoration-color:color-mix(in srgb,currentColor 45%,transparent);text-underline-offset:2px;letter-spacing:inherit; }
+.page-footer-meta a:hover { color:var(--blue); }
 
 * { scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent; }
 ::-webkit-scrollbar { width: 8px; height: 8px; }

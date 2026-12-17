@@ -264,7 +264,7 @@ export default function App() {
 
           <footer className="page-footer">
             <span>TRAFFICWATCH <i /> SHAD / RUBIKA</span>
-            <span>OPERATIONAL INTERFACE · PHASE D</span>
+            <span className="page-footer-meta">OPERATIONAL INTERFACE · PHASE D <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer" aria-label="TradingView Lightweight Charts attribution">TradingView Lightweight Charts™ · Copyright (с) 2025 TradingView, Inc.</a></span>
           </footer>
         </div>
       </main>
