@@ -657,8 +657,11 @@ export function FormulaV3AnalysisChart({
   }, [chartRows, isSessionsSeries, windowFromMs, windowToMs]);
   const canUseLogScale = useMemo(() => {
     const chartYValues = [
-      ...chartInput.expected.map(point => point.value),
-      ...chartInput.observed.map(point => point.value),
+      // withWindowWhitespace intentionally adds time-only points at the
+      // requested window edges. Keep those points in chart series data, but
+      // exclude them from Y-scale calculations because they have no value.
+      ...chartInput.expected.flatMap((point) => "value" in point ? [point.value] : []),
+      ...chartInput.observed.flatMap((point) => "value" in point ? [point.value] : []),
       ...chartInput.bands.flatMap(point => [point.lower50, point.upper50, point.lower80, point.upper80].filter(finite)),
     ];
     return chartYValues.length > 0 && chartYValues.every(value => value > 0);
