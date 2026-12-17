@@ -174,7 +174,7 @@ const IMPULSE_DISPLAY_PEAK_THRESHOLD = 5;
 const IMPULSE_DISPLAY_MAX_GAP_MS = 180_000;
 
 /**
- * Display-only smoothing for the Sessions impulse line.
+ * Display-only smoothing for the Shad/Rubika short-term impulse line.
  * Raw model scores and detector event flags remain available for tooltips
  * and audit; the original up/down event flags drive visible event markers.
  */
@@ -556,8 +556,9 @@ export function FormulaV3AnalysisChart({
   const diagnostics = frozenMode
     ? series.formula_v3_frozen_meta || {}
     : (series.formula_v3_live_meta?.diagnostics as Record<string, unknown> | undefined) || {};
-  const isSessionsSeries = series.series_id === "SHAD_RUBIKA_SESSIONS";
-  const isShadRubikaSeries = isSessionsSeries || series.series_id === "SHAD_RUBIKA_TRAFFIC";
+  const hasImpulseSeries = series.series_id === "SHAD_RUBIKA_SESSIONS" ||
+    series.series_id === "SHAD_RUBIKA_TRAFFIC";
+  const isShadRubikaSeries = hasImpulseSeries;
   const levelParameters = diagnostics.effective_level_parameters as Record<string, unknown> | undefined;
   const levelProfileText = levelParameters &&
     finite(levelParameters.window_hours) &&
@@ -634,13 +635,13 @@ export function FormulaV3AnalysisChart({
         time,
         value: Math.max(-8, Math.min(8, point.z as number)),
       })), fromTime, toTime),
-      spikeScore: isSessionsSeries
+      spikeScore: hasImpulseSeries
         ? withWindowWhitespace(smoothImpulseForDisplay(chartRows), fromTime, toTime)
         : withWindowWhitespace([], fromTime, toTime),
-      spikeUp: withWindowWhitespace(isSessionsSeries ? chartRows.filter((row) =>
+      spikeUp: withWindowWhitespace(hasImpulseSeries ? chartRows.filter((row) =>
         row.point.spike_detected === true && row.point.spike_direction === "UP" && finite(row.actual)
       ).map(({ actual, time }) => ({ time, value: actual as number })) : [], fromTime, toTime),
-      spikeDown: withWindowWhitespace(isSessionsSeries ? chartRows.filter((row) =>
+      spikeDown: withWindowWhitespace(hasImpulseSeries ? chartRows.filter((row) =>
         row.point.spike_detected === true && row.point.spike_direction === "DOWN" && finite(row.actual)
       ).map(({ actual, time }) => ({ time, value: actual as number })) : [], fromTime, toTime),
       zM50Upper: withWindowWhitespace(chartRows.filter((row) => finite(row.point.m50))
@@ -654,7 +655,7 @@ export function FormulaV3AnalysisChart({
       firstTime,
       lastTime,
     };
-  }, [chartRows, isSessionsSeries, windowFromMs, windowToMs]);
+  }, [chartRows, hasImpulseSeries, windowFromMs, windowToMs]);
   const canUseLogScale = useMemo(() => {
     const chartYValues = [
       // withWindowWhitespace intentionally adds time-only points at the
@@ -1523,7 +1524,7 @@ export function FormulaV3AnalysisChart({
         <button type="button" aria-pressed={show50} title="Show or hide the calibrated 50% band" onClick={() => setShow50((value) => !value)}><i className="band50" />50% band</button>
         <button type="button" aria-pressed={show80} title="Show or hide the outer empirical band" onClick={() => setShow80((value) => !value)}><i className="band80" />Outer band</button>
         <button type="button" aria-pressed={showZ} title="Show or hide the lower Z-Score chart" onClick={() => setShowZ((value) => !value)}><i className="zscore" />Z-Score</button>
-        {isSessionsSeries && <span className="formula-v3-spike-legend"><i className="up" /><i className="down" /> Up-spike / down-drop markers</span>}
+        {hasImpulseSeries && <span className="formula-v3-spike-legend"><i className="up" /><i className="down" /> Upward / downward impulse markers</span>}
       </div>
 
       <div className="formula-v3-main-wrapper">
@@ -1554,17 +1555,17 @@ export function FormulaV3AnalysisChart({
       {showZ && (
         <>
           <div className="formula-v3-z-heading">
-            <strong>{isSessionsSeries ? "BASELINE Z-SCORE + SESSION IMPULSE" : "WALK-FORWARD Z-SCORE"}</strong>
-            <span>{isSessionsSeries
-              ? "Purple · historical Baseline Z  |  Amber · smoothed impulse; normal ≤2× reversals return to zero, stronger reversals remain visible"
+            <strong>{hasImpulseSeries ? "BASELINE Z-SCORE + SHORT-TERM IMPULSE" : "WALK-FORWARD Z-SCORE"}</strong>
+            <span>{hasImpulseSeries
+              ? "Purple · historical Baseline Z  |  Amber · smoothed, past-only local impulse score; raw event detection is preserved"
               : "Dynamic ±m50 / ±effective m80 limits match the bands above; ±3σ remains a separate guardrail"}</span>
           </div>
           <div className="formula-v3-z-legend" aria-label="Z-score reference limits">
             <span><i className="z-m50" /> ±m50 · calibrated 50%</span>
             <span><i className="z-m80" /> ±effective m80 · outer band</span>
-            <span><i className="z-guardrail" /> {isSessionsSeries ? "±3 · Baseline Z guardrail / impulse threshold" : "±3σ · guardrail only"}</span>
+            <span><i className="z-guardrail" /> {hasImpulseSeries ? "±3 · Baseline Z guardrail / impulse threshold" : "±3σ · guardrail only"}</span>
             <span><i className="z-center" /> 0 · expected level</span>
-            {isSessionsSeries && <span><i className="z-spike" /> Short-term impulse · ±3 local threshold</span>}
+            {hasImpulseSeries && <span><i className="z-spike" /> Short-term impulse · ±3 local threshold</span>}
           </div>
         </>
       )}
@@ -1580,11 +1581,11 @@ export function FormulaV3AnalysisChart({
         <div><span>50% BAND</span><strong>{formatMetric(selected?.lower_50, series.unit)} — {formatMetric(selected?.upper_50, series.unit)}</strong></div>
         <div><span>OUTER BAND</span><strong>{formatMetric(selected?.lower_80, series.unit)} — {formatMetric(selected?.upper_80, series.unit)}</strong></div>
         <div><span>BASELINE Z-SCORE</span><strong>{formatNumber(selected?.z)}σ</strong></div>
-        {isSessionsSeries && <>
+        {hasImpulseSeries && <>
           <div><span>SHORT-TERM IMPULSE</span><strong>{formatNumber(selected?.spike_score)} local σ</strong></div>
-          <div><span>SESSION SPIKE EVENT</span><strong>{selected?.spike_detected
-            ? (selected.spike_direction === "UP" ? "UPWARD SPIKE" : "SUDDEN DROP")
-            : "NO SPIKE DETECTED"}</strong></div>
+          <div><span>{series.series_id === "SHAD_RUBIKA_TRAFFIC" ? "TRAFFIC IMPULSE EVENT" : "SESSION IMPULSE EVENT"}</span><strong>{selected?.spike_detected
+            ? (selected.spike_direction === "UP" ? "UPWARD IMPULSE" : "DOWNWARD IMPULSE")
+            : "NO IMPULSE DETECTED"}</strong></div>
           <div><span>2-MINUTE CHANGE</span><strong>{finite(selected?.spike_step_log1p) ? formatPercent(Math.expm1(selected?.spike_step_log1p as number) * 100) : "—"}</strong></div>
           <div><span>EXCESS VS RECENT TREND</span><strong>{finite(selected?.spike_deviation_log1p) ? formatPercent(Math.expm1(selected?.spike_deviation_log1p as number) * 100) : "—"}</strong></div>
         </>}
@@ -1619,7 +1620,7 @@ export function FormulaV3AnalysisChart({
               <div><span>MEDIAN Z</span><strong>{formatNumber(zMedian)}σ</strong></div>
               <div><span>P95 ABSOLUTE Z</span><strong>{formatNumber(absZ95)}σ</strong></div>
               <div><span>OUTSIDE OUTER BAND · ABOVE / BELOW</span><strong>{outsideAbove} / {outsideBelow}</strong></div>
-              {isSessionsSeries && <div><span>SHORT-TERM SPIKES · UP / DOWN</span><strong>{spikeDetectedCount} · {spikeUpCount} / {spikeDownCount}</strong><small>Past-only local impulse detector · max |score| {formatNumber(maxAbsSpikeScore)}σ</small></div>}
+              {hasImpulseSeries && <div><span>SHORT-TERM IMPULSES · UP / DOWN</span><strong>{spikeDetectedCount} · {spikeUpCount} / {spikeDownCount}</strong><small>Same past-only local impulse detector · max |score| {formatNumber(maxAbsSpikeScore)}σ</small></div>}
             </div>
           </section>
 

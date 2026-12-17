@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from collector_v4.baseline_source import latest_eligible_timestamp_ms
+from collector_v4.baseline_source import latest_eligible_timestamp_ms, latest_raw_point_metadata
 from collector_v4.storage import GraphStore
 
 
@@ -35,7 +35,8 @@ class LatestEligibleTimestampTests(unittest.TestCase):
                         (3_000_000, 32_000_000.0, "2026-01-01T00:00:00Z", 0.0, "stale", "c", "32000000"),
                         (9_500_000, 33_000_000.0, "2026-01-01T00:00:00Z", 0.0, "accepted", "d", "33000000"),
                         (9_700_000, float("inf"), "2026-01-01T00:00:00Z", 0.0, "accepted", "e", "inf"),
-                        (10_200_001, 34_000_000.0, "2026-01-01T00:00:00Z", 0.0, "accepted", "f", "34000000"),
+                        (9_900_000, 34_000_000.0, "2026-01-01T00:00:00Z", 1900.0, "stale", "f", "34000000"),
+                        (10_200_001, 35_000_000.0, "2026-01-01T00:00:00Z", 0.0, "accepted", "g", "35000000"),
                     ],
                 )
                 conn.execute(
@@ -65,6 +66,10 @@ class LatestEligibleTimestampTests(unittest.TestCase):
                 before_ms=3_000_000,
             )
             self.assertEqual(previous, 2_000_000)
+            raw_meta = latest_raw_point_metadata(graph, project_root=root, now_ms=10_000_000)
+            self.assertEqual(raw_meta["timestamp_ms"], 9_900_000)
+            self.assertEqual(raw_meta["quality"], "stale")
+            self.assertEqual(raw_meta["source_lag_seconds"], 1900.0)
 
     def test_returns_none_when_both_stores_have_no_eligible_points(self):
         with tempfile.TemporaryDirectory() as temporary:

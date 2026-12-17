@@ -135,6 +135,10 @@ type DcnPayload = {
     latest_data_timestamp_ms?: number | null;
     latest_data_by_series?: Record<string, number | null>;
     latest_data_errors?: Record<string, string>;
+    latest_raw_data_timestamp_ms?: number | null;
+    latest_raw_by_series?: Record<string, number | null>;
+    latest_raw_quality_by_series?: Record<string, string | null>;
+    latest_data_age_seconds?: number | null;
     previous_data_timestamp_ms?: number | null;
     previous_data_by_series?: Record<string, number | null>;
     previous_data_errors?: Record<string, string>;
@@ -987,6 +991,13 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
   })();
 
   useEffect(() => {
+    if (dashboardType === "shad-rubika") {
+      setRangeHours("24");
+      setRangeEndMs(null);
+    }
+  }, [dashboardType]);
+
+  useEffect(() => {
     componentMounted.current = true;
     return () => {
       componentMounted.current = false;
@@ -1017,14 +1028,17 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
   }, [dashboardType]);
   const refresh = useCallback(async (options: { includeShadow?: boolean } = {}) => {
     const includeShadow = options.includeShadow !== false;
-    // Coalesce overlapping refreshes. If an explicit refresh is queued behind
-    // a background poll, preserve the request to update the Formula V3 snapshot.
-    const requestId = ++requestSequence.current;
+    // Coalesce overlapping refreshes without invalidating the in-flight request.
+    // Previously requestSequence was incremented before this guard, so every
+    // background poll marked the active request stale. A slow Formula V3 build
+    // could therefore be cancelled and re-queued repeatedly, delaying the first
+    // complete graph/model update until polling happened to stop.
     if (refreshInFlight.current) {
       refreshPending.current = true;
       refreshPendingIncludeShadow.current = refreshPendingIncludeShadow.current || includeShadow;
       return;
     }
+    const requestId = ++requestSequence.current;
     refreshInFlight.current = true;
     setLoading(true);
     try {
@@ -1061,39 +1075,50 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       }
 
       let baselineItems: Record<string, any> = {};
-      // A full Formula V3 refresh must never carry points from a previous
-      // window when the new source window has no eligible samples (or the
-      // source read failed before timestamps could be collected). Background
-      // polls that intentionally skip Formula V3 may retain the last snapshot,
-      // but those points are filtered to the current raw timestamps below.
       let formulaV3Items: Record<string, any> = includeShadow ? {} : formulaV3ItemsRef.current;
       if (includeShadow) formulaV3ItemsRef.current = {};
-      if (Object.keys(seriesTimestamps).length) {
-        const baselineResult = await fetchBaselineCurves(seriesTimestamps).catch(() => null);
-        baselineItems = baselineResult?.items || {};
 
-        // Only Shad/Rubika Traffic and Sessions are registered Formula V3
-        // live candidates. The evaluator checks the Collector V4 raw revision
-        // first: unchanged data uses the derived cache; new telemetry triggers
-        // a fresh causal evaluation so the live model does not remain frozen.
-        if (includeShadow) {
-          const shadowSeriesIds = new Set(["SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"]);
-          const shadowEntries = Object.entries(seriesTimestamps).filter(([seriesId]) =>
-            shadowSeriesIds.has(seriesId),
-          );
-          if (shadowEntries.length) {
-            try {
-              const shadowResult = await fetchFormulaV3ShadowCurves(Object.fromEntries(shadowEntries));
-              formulaV3Items = shadowResult?.items || {};
-            } catch (reason) {
-              formulaV3Items = Object.fromEntries(shadowEntries.map(([seriesId]) => [
-                seriesId,
-                { status: "shadow_unavailable", reason: errorMessage(reason), points: [] },
-              ]));
-            }
-            formulaV3ItemsRef.current = formulaV3Items;
-          }
-        }
+      // Publish raw telemetry immediately. The operator should not wait for
+      // the historical model or the legacy baseline endpoint before seeing
+      // the actual Collector V4 points on the main chart.
+      if (isShadRubika && requestId === requestSequence.current) {
+        const rawFirstPanels = (result.panels || []).map((panel: DcnPanel) => ({
+          ...panel,
+          series: (panel.series || []).map((series) => ({
+            ...series,
+            baseline_points: [],
+            baseline_status: "loading",
+            baseline_reason: null,
+            formula_v3_points: [],
+            formula_v3_status: "loading_history",
+            formula_v3_reason: "Raw data is visible. Formula V3 is calculating from the existing Collector V4 history.",
+          })),
+        }));
+        setData({ ...result, panels: rawFirstPanels } as DcnPayload);
+        setLastUpdatedAt(Date.now());
+        setError("");
+      }
+
+      const shadowSeriesIds = new Set(["SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"]);
+      const shadowEntries = Object.entries(seriesTimestamps).filter(([seriesId]) =>
+        shadowSeriesIds.has(seriesId),
+      );
+      const baselinePromise = Object.keys(seriesTimestamps).length
+        ? fetchBaselineCurves(seriesTimestamps).catch(() => null)
+        : Promise.resolve(null);
+      const shadowPromise = includeShadow && shadowEntries.length
+        ? fetchFormulaV3ShadowCurves(Object.fromEntries(shadowEntries)).catch((reason) => ({
+            items: Object.fromEntries(shadowEntries.map(([seriesId]) => [
+              seriesId,
+              { status: "shadow_unavailable", reason: errorMessage(reason), points: [] },
+            ])),
+          }))
+        : Promise.resolve(null);
+      const [baselineResult, shadowResult] = await Promise.all([baselinePromise, shadowPromise]);
+      baselineItems = baselineResult?.items || {};
+      if (includeShadow) {
+        formulaV3Items = shadowResult?.items || {};
+        formulaV3ItemsRef.current = formulaV3Items;
       }
       if (requestId !== requestSequence.current) return;
       const panelsWithBaselines = (result.panels || []).map((panel: DcnPanel) => ({
@@ -1186,14 +1211,14 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
 
   useEffect(() => {
     void refresh({ includeShadow: true });
-    // Poll raw dashboard data at the normal cadence. For Shad/Rubika, also
-    // refresh Formula V3: its server-side raw-revision preflight serves the
-    // cached result when SQLite is unchanged and recomputes only after new data.
+    // Poll Shad/Rubika every 30s so a newly committed Collector V4 sample is
+    // reflected promptly. Formula V3 uses the server-side raw-revision cache
+    // preflight, so unchanged SQLite revisions do not trigger a full rebuild.
     const timer = dashboardType === "shad-rubika" && rangeEndMs !== null
       ? null
       : window.setInterval(
           () => void refresh({ includeShadow: dashboardType === "shad-rubika" }),
-          dashboardType === "shad-rubika" ? 120000 : 30000,
+          dashboardType === "shad-rubika" ? 30000 : 30000,
         );
     return () => {
       if (timer !== null) window.clearInterval(timer);
@@ -1256,6 +1281,21 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       traffic: summarize("SHAD_RUBIKA_TRAFFIC"),
     };
   }, [data?.panels]);
+  const latestEligibleMs = positiveTimestamp(data?.time_window?.latest_data_timestamp_ms);
+  const latestRawMs = positiveTimestamp(data?.time_window?.latest_raw_data_timestamp_ms);
+  const latestRawQuality = data?.time_window?.latest_raw_quality_by_series
+    ? Object.entries(data.time_window.latest_raw_by_series || {})
+        .filter(([, timestamp]) => positiveTimestamp(timestamp) !== null)
+        .sort((left, right) => Number(right[1]) - Number(left[1]))[0]?.[0]
+    : undefined;
+  const latestRawQualityLabel = latestRawQuality
+    ? data?.time_window?.latest_raw_quality_by_series?.[latestRawQuality] || "unknown"
+    : null;
+  const latestEligibleAgeMinutes = latestEligibleMs === null
+    ? null
+    : Math.max(0, (Date.now() - latestEligibleMs) / 60_000);
+  const latestRawIsNewerThanEligible = latestRawMs !== null &&
+    (latestEligibleMs === null || latestRawMs > latestEligibleMs);
 
   return (
     <div className={"dcn-dashboard" + (dashboardType === "shad-rubika" ? " dcn-dashboard-shad-rubika" : "")}>
@@ -1302,6 +1342,19 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
         </div>
         {dashboardType === "shad-rubika" && (
           <p className="dcn-source-note">Historical source: Collector V4 Hot + Cold SQLite · {rangeEndMs === null ? "Following latest stored data" : "Historical"} {rangeWindowLabel.toLowerCase()} window · {timeLabel(effectiveRangeEndMs - Number(rangeHours) * 3600000)} — {timeLabel(effectiveRangeEndMs)} Iran · earlier navigation skips empty data gaps and opens the previous available history window.</p>
+        )}
+        {dashboardType === "shad-rubika" && data?.time_window && (
+          <p className="dcn-source-note" role="status" aria-live="polite">
+            {latestEligibleMs === null
+              ? "No eligible Collector V4 timestamp is available. The dashboard will not invent or extrapolate live samples."
+              : `Latest eligible source sample · ${timeLabel(latestEligibleMs)} Iran · ${latestEligibleAgeMinutes !== null && latestEligibleAgeMinutes >= 1 ? `${latestEligibleAgeMinutes.toFixed(1)} min behind current time` : "current"}.`}
+            {latestRawIsNewerThanEligible && latestRawMs !== null
+              ? ` Newer raw record exists at ${timeLabel(latestRawMs)} (${latestRawQualityLabel}); it is excluded from plotted/model input by source-quality rules.`
+              : ""}
+            {latestEligibleAgeMinutes !== null && latestEligibleAgeMinutes > 5
+              ? " Collector V4 has not committed a fresh eligible sample recently; check the Collector run status rather than waiting for the dashboard model."
+              : ""}
+          </p>
         )}
         {dashboardType === "shad-rubika" && shadSlotAlignment && (
           <p className="dcn-source-note">SERIES SLOT ALIGNMENT · Sessions {shadSlotAlignment.sessions.toLocaleString("en-US")} slots · Traffic {shadSlotAlignment.traffic.toLocaleString("en-US")} slots · shared {shadSlotAlignment.common.toLocaleString("en-US")} · Sessions-only {shadSlotAlignment.sessionsOnly.toLocaleString("en-US")} · Traffic-only {shadSlotAlignment.trafficOnly.toLocaleString("en-US")}. Formula V3 matches observations by canonical 2-minute slot.</p>

@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 
 from src.baseline_v3_model import build_formula_v3_walk_forward
-from src.session_spike import compute_session_spike_signal
+from src.session_spike import compute_short_term_impulse_signal
 
 _GRID_MS = 120_000
 _GRID_PHASE_MS = 60_000
@@ -34,7 +34,7 @@ _DAY_MS = 86_400_000
 _WEEK_MS = 7 * _DAY_MS
 _HISTORY_MS = 84 * _DAY_MS
 _CACHE_TAIL_ROWS = 6_000
-_CACHE_MODEL_REVISION = 19
+_CACHE_MODEL_REVISION = 20
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LOCK = threading.RLock()
 _ARTIFACT_CACHE: dict[str, tuple[int, int, str, list[dict[str, Any]]]] = {}
@@ -622,6 +622,7 @@ def build_live_formula_v3_shadow(
     results: dict[str, dict[str, Any]] = {}
     with _LOCK:
         for series_id, raw_timestamps in requested.items():
+            series_started = time.perf_counter()
             item = registry.get(series_id)
             if not item:
                 results[series_id] = {"status": "series_unregistered", "reason": "Series is absent from Collector Registry.", "points": []}
@@ -728,9 +729,11 @@ def build_live_formula_v3_shadow(
                             "points": cached,
                         }
                         continue
+                source_read_started = time.perf_counter()
                 source_rows, source_audit = read_graph_points(
                     item, project_root=project_root, lower_ms=lower_ms, upper_ms=upper_ms
                 )
+                source_read_seconds = time.perf_counter() - source_read_started
                 v4_rows = [
                     {
                         "row_id": index,
@@ -883,20 +886,23 @@ def build_live_formula_v3_shadow(
                     continue
                 frame["series_id"] = series_id
                 frame = frame.sort_values("baseline_slot_timestamp_ms").reset_index(drop=True)
+                model_started = time.perf_counter()
                 model, metadata = build_formula_v3_walk_forward(frame, config=formula_cfg)
+                model_compute_seconds = time.perf_counter() - model_started
                 diagnostics = dict(metadata.get("diagnostics") or {})
-                if series_id == "SHAD_RUBIKA_SESSIONS":
-                    # Add a separate, causal short-term impulse signal for Sessions.
-                    # It never changes Base, Level, Sigma, Expected, calibrated bands,
-                    # READY status, or the original historical Z-Score.
-                    spike_signal = compute_session_spike_signal(
+                if series_id in {"SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC"}:
+                    # The same past-only local impulse detector is applied to
+                    # both series. It is display/diagnostic-only: it never
+                    # changes Base, Level, Sigma, Expected, calibrated bands,
+                    # READY status, or the original historical Baseline Z.
+                    spike_signal = compute_short_term_impulse_signal(
                         pd.to_numeric(frame["baseline_slot_timestamp_ms"], errors="coerce").to_numpy(dtype=np.int64),
                         pd.to_numeric(frame["value"], errors="coerce").to_numpy(dtype=np.float64),
                     )
                     for column, values in spike_signal.items():
                         model[column] = values
                     detected_count = int(np.count_nonzero(spike_signal["spike_detected"]))
-                    diagnostics["session_spike_detection"] = {
+                    impulse_diagnostics = {
                         "enabled": True,
                         "method": "past_only_robust_median_of_2m_log_changes",
                         "lookback_steps": 7,
@@ -910,6 +916,9 @@ def build_live_formula_v3_shadow(
                         "downward_points": int(np.count_nonzero(spike_signal["spike_direction"] == "DOWN")),
                         "future_samples_used": 0,
                     }
+                    diagnostics["short_term_impulse_detection"] = impulse_diagnostics
+                    if series_id == "SHAD_RUBIKA_SESSIONS":
+                        diagnostics["session_spike_detection"] = impulse_diagnostics
                 diagnostics.update({
                     "series_id": metadata.get("series_id") or series_id,
                     "algorithm_revision": metadata.get("algorithm_revision"),
@@ -929,6 +938,12 @@ def build_live_formula_v3_shadow(
                     "historical_context_rows": len(v4_rows),
                     "collector_v4_rows": len(v4_rows),
                     "model_input_rows": len(frame),
+                    "history_context_first_timestamp_ms": int(frame["baseline_slot_timestamp_ms"].min()) if not frame.empty else None,
+                    "history_context_last_timestamp_ms": int(frame["baseline_slot_timestamp_ms"].max()) if not frame.empty else None,
+                    "history_context_span_days": round((int(frame["baseline_slot_timestamp_ms"].max()) - int(frame["baseline_slot_timestamp_ms"].min())) / _DAY_MS, 3) if len(frame) > 1 else 0.0,
+                    "source_read_seconds": round(source_read_seconds, 4),
+                    "model_compute_seconds": round(model_compute_seconds, 4),
+                    "total_series_seconds": round(time.perf_counter() - series_started, 4),
                     "history_source": "collector_v4_hot_cold_sqlite",
                     "collector_v4_source_audit": source_audit,
                     "collector_v4_rows": len(v4_rows),

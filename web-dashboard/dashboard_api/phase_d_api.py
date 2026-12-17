@@ -1651,7 +1651,11 @@ def api_source_dashboard(
     v4_registry: dict[str, dict[str, Any]] = {}
     latest_data_by_series: dict[str, int | None] = {}
     latest_data_errors: dict[str, str] = {}
+    latest_raw_by_series: dict[str, int | None] = {}
+    latest_raw_quality_by_series: dict[str, str | None] = {}
+    latest_raw_errors: dict[str, str] = {}
     latest_data_timestamp_ms: int | None = None
+    latest_raw_data_timestamp_ms: int | None = None
     if is_shad_rubika:
         # The dashboard follows the newest eligible Collector V4 source
         # timestamp, not the wall-clock time or the time this process started.
@@ -1660,6 +1664,7 @@ def api_source_dashboard(
             from collector_v4.baseline_source import (
                 load_v4_registry,
                 latest_eligible_timestamp_ms,
+                latest_raw_point_metadata,
             )
             v4_registry = load_v4_registry(ROOT)
             for series_id in ("SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC"):
@@ -1674,11 +1679,24 @@ def api_source_dashboard(
                 except Exception as exc:
                     latest_data_by_series[series_id] = None
                     latest_data_errors[series_id] = f"{type(exc).__name__}: {exc}"
+                try:
+                    raw_meta = latest_raw_point_metadata(graph, project_root=ROOT, now_ms=now_ms)
+                    latest_raw_by_series[series_id] = raw_meta.get("timestamp_ms")
+                    latest_raw_quality_by_series[series_id] = raw_meta.get("quality")
+                except Exception as exc:
+                    latest_raw_by_series[series_id] = None
+                    latest_raw_quality_by_series[series_id] = None
+                    latest_raw_errors[series_id] = f"{type(exc).__name__}: {exc}"
             available_latest = [
                 value for value in latest_data_by_series.values()
                 if isinstance(value, int) and value > 0
             ]
             latest_data_timestamp_ms = max(available_latest) if available_latest else None
+            available_raw = [
+                value for value in latest_raw_by_series.values()
+                if isinstance(value, int) and value > 0
+            ]
+            latest_raw_data_timestamp_ms = max(available_raw) if available_raw else None
         except Exception as exc:
             latest_data_errors["registry"] = f"{type(exc).__name__}: {exc}"
 
@@ -2097,6 +2115,11 @@ def api_source_dashboard(
                 "latest_data_timestamp_ms": latest_data_timestamp_ms,
                 "latest_data_by_series": latest_data_by_series,
                 "latest_data_errors": latest_data_errors,
+                "latest_raw_data_timestamp_ms": latest_raw_data_timestamp_ms,
+                "latest_raw_by_series": latest_raw_by_series,
+                "latest_raw_quality_by_series": latest_raw_quality_by_series,
+                "latest_raw_errors": latest_raw_errors,
+                "latest_data_age_seconds": max(0.0, (now_ms - latest_data_timestamp_ms) / 1000.0) if latest_data_timestamp_ms is not None else None,
                 "previous_data_timestamp_ms": previous_data_timestamp_ms,
                 "previous_data_by_series": previous_data_by_series,
                 "previous_data_errors": previous_data_errors,

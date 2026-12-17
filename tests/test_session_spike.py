@@ -4,7 +4,7 @@ import unittest
 
 import numpy as np
 
-from src.session_spike import compute_session_spike_signal
+from src.session_spike import compute_session_spike_signal, compute_short_term_impulse_signal
 
 
 class SessionSpikeSignalTests(unittest.TestCase):
@@ -80,6 +80,31 @@ class SessionSpikeSignalTests(unittest.TestCase):
             abs(float(lower["spike_score"][15]) - float(higher["spike_score"][15])),
             1.0,
         )
+
+    def test_same_detector_finds_13_digit_traffic_impulse_without_absolute_scale_assumptions(self):
+        timestamps = self.timestamps(48)
+        phase = np.arange(48, dtype=np.float64)
+        traffic = 13_000_000_000_000.0 * (1.0 + 0.002 * np.sin(phase * 0.7))
+        traffic[30] = 13_000_000_000_000.0 * 1.15
+        traffic[31] = 13_000_000_000_000.0 * 1.005
+
+        result = compute_short_term_impulse_signal(timestamps, traffic)
+
+        self.assertTrue(bool(result["spike_detected"][30]))
+        self.assertEqual(result["spike_direction"][30], "UP")
+        self.assertGreater(float(result["spike_score"][30]), 3.0)
+        self.assertTrue(bool(result["spike_detected"][31]))
+        self.assertEqual(result["spike_direction"][31], "DOWN")
+        self.assertLess(float(result["spike_score"][31]), -3.0)
+
+    def test_legacy_sessions_function_is_an_exact_alias_of_shared_detector(self):
+        timestamps = self.timestamps(48)
+        values = np.full(48, 30_000_000.0)
+        values[30] = 34_000_000.0
+        legacy = compute_session_spike_signal(timestamps, values)
+        shared = compute_short_term_impulse_signal(timestamps, values)
+        for key in shared:
+            np.testing.assert_equal(legacy[key], shared[key])
 
     def test_regular_one_million_step_ramp_is_not_flagged(self):
         timestamps = self.timestamps(60)

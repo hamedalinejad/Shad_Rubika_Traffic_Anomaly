@@ -1,9 +1,10 @@
-"""Short-term impulse detection for Shad/Rubika Sessions.
+"""Causal short-term impulse detection for Shad/Rubika Traffic and Sessions.
 
 This is deliberately independent of Formula V3's historical Base, Sigma,
 Expected, calibrated bands and baseline Z-Score. It measures an abrupt change
 between adjacent two-minute observations against the recent, strictly-past
-distribution of one-step log changes.
+distribution of one-step log changes. The log1p transform makes the detector
+scale-aware for both million-scale Sessions and trillion-scale Traffic.
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ DEFAULT_MIN_DEVIATION_LOG1P = 0.05
 DEFAULT_THRESHOLD = 3.0
 
 
-def compute_session_spike_signal(
+def compute_short_term_impulse_signal(
     timestamps_ms: Any,
     values: Any,
     *,
@@ -126,3 +127,8 @@ def compute_session_spike_signal(
         "spike_deviation_log1p": deviation,
         "spike_scale_log1p": local_scale,
     }
+
+
+# Backwards-compatible name retained for existing tests and callers.
+# The implementation is now shared by Sessions and Traffic.
+compute_session_spike_signal = compute_short_term_impulse_signal

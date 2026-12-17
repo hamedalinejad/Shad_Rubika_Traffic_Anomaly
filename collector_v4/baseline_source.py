@@ -266,6 +266,53 @@ def latest_eligible_timestamp_ms(
     return max(candidates) if candidates else None
 
 
+def latest_raw_point_metadata(
+    graph: dict[str, Any],
+    *,
+    project_root: Path = ROOT,
+    now_ms: int | None = None,
+) -> dict[str, Any]:
+    """Return the newest stored raw point and its quality label across Hot/Cold.
+
+    Unlike latest_eligible_timestamp_ms, this diagnostic intentionally includes
+    rows excluded from model/chart use. It helps distinguish a frozen dashboard
+    from a Collector that is writing newer but stale/invalid source records.
+    It never makes those rows eligible or plots them.
+    """
+    project_root = Path(project_root).resolve()
+    now_ms = int(now_ms if now_ms is not None else datetime.now(timezone.utc).timestamp() * 1000)
+    store = GraphStore(graph, root=project_root / "data" / "graphs", initialize=False)
+    candidates: list[dict[str, Any]] = []
+    with store.data_snapshot_lock(wait_seconds=60):
+        for path in (store.hot_path, store.cold_path):
+            try:
+                _stat_with_retry(path)
+            except FileNotFoundError:
+                continue
+            conn = _read_only(path)
+            try:
+                row = conn.execute(
+                    """SELECT timestamp_ms, grid_status, source_lag_seconds
+                       FROM raw_points
+                       WHERE timestamp_ms > 0 AND timestamp_ms <= ?
+                       ORDER BY timestamp_ms DESC LIMIT 1""",
+                    (now_ms + FUTURE_TOLERANCE_MS,),
+                ).fetchone()
+                if row is not None:
+                    candidates.append({
+                        "timestamp_ms": int(row[0]),
+                        "quality": str(row[1] or "unknown").strip().casefold(),
+                        "source_lag_seconds": float(row[2]) if row[2] is not None else None,
+                        "store": "hot" if path == store.hot_path else "cold",
+                    })
+            finally:
+                conn.rollback()
+                conn.close()
+    return max(candidates, key=lambda item: int(item["timestamp_ms"])) if candidates else {
+        "timestamp_ms": None, "quality": None, "source_lag_seconds": None, "store": None
+    }
+
+
 def read_graph_points(
     graph: dict[str, Any],
     *,

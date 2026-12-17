@@ -498,7 +498,7 @@
 }
 
 
-/* Sessions-only short-term impulse diagnostics. These are separate from the
+/* Shad/Rubika short-term impulse diagnostics. These are separate from the
    historical Baseline Z-Score and do not alter its calibrated m50/m80 bands. */
 .formula-v3-z-legend .z-spike,
 .formula-v3-spike-legend i {
