@@ -577,13 +577,19 @@ class PredictionBandPrimitive implements ISeriesPrimitive<Time> {
   }
 
   autoscaleInfo(startTimePoint: Logical, endTimePoint: Logical): AutoscaleInfo | null {
-    const start = Math.max(0, Math.floor(Number(startTimePoint)));
-    const end = Math.min(this.sourceData.length - 1, Math.ceil(Number(endTimePoint)));
+    const rawStart = Number(startTimePoint);
+    const rawEnd = Number(endTimePoint);
+    if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd) || !this.sourceData.length) return null;
+    const start = Math.max(0, Math.floor(rawStart));
+    const end = Math.min(this.sourceData.length - 1, Math.ceil(rawEnd));
     if (end < start) return null;
     let minValue = Number.POSITIVE_INFINITY;
     let maxValue = Number.NEGATIVE_INFINITY;
     for (let index = start; index <= end; index += 1) {
       const point = this.sourceData[index];
+      // Logical ranges may briefly extend beyond the current data while a
+      // historical chunk is being prepended. Ignore out-of-range entries.
+      if (!point) continue;
       if (this.paneView.isShowing95 && finite(point.lower95)) minValue = Math.min(minValue, point.lower95);
       if (this.paneView.isShowing95 && finite(point.upper95)) maxValue = Math.max(maxValue, point.upper95);
       if (this.paneView.isShowing80 && finite(point.lower80)) minValue = Math.min(minValue, point.lower80);
@@ -598,17 +604,28 @@ class PredictionBandPrimitive implements ISeriesPrimitive<Time> {
 }
 
 function buildSegmentStats(points: ModelPoint[], actualByTime: Map<number, number>): SegmentStats[] {
-  const matched = points.map((point) => ({
-    point,
-    actual: actualByTime.get(point.timestamp_ms) ?? (finite(point.actual) ? point.actual : null),
-  })).filter((item): item is { point: ModelPoint; actual: number } =>
-    item.point.status === "READY" && finite(item.point.expected) && finite(item.actual));
+  const matched: Array<{ point: ModelPoint; actual: number }> = [];
+  for (const point of points) {
+    if (!point || !Number.isFinite(point.timestamp_ms)) continue;
+    const actual = actualByTime.get(point.timestamp_ms) ?? (finite(point.actual) ? point.actual : null);
+    if (point.status === "READY" && finite(point.expected) && finite(actual)) {
+      matched.push({ point, actual });
+    }
+  }
 
   if (!matched.length) return [];
-  return Array.from({ length: 3 }, (_, index) => {
-    const startIndex = Math.floor(index * matched.length / 3);
-    const endIndex = Math.floor((index + 1) * matched.length / 3);
+
+  // Do not create empty segments when the chart is still receiving its first
+  // READY points. With 1 or 2 matched samples, the old fixed 3-way split
+  // produced empty rows and dereferenced rows[0].point during render.
+  const segmentCount = Math.min(3, matched.length);
+  const segments: SegmentStats[] = [];
+  for (let index = 0; index < segmentCount; index += 1) {
+    const startIndex = Math.floor(index * matched.length / segmentCount);
+    const endIndex = Math.floor((index + 1) * matched.length / segmentCount);
     const rows = matched.slice(startIndex, endIndex);
+    if (!rows.length) continue;
+
     let absoluteActual = 0;
     let signedError = 0;
     let hits50 = 0;
@@ -636,7 +653,8 @@ function buildSegmentStats(points: ModelPoint[], actualByTime: Map<number, numbe
       }
       if (finite(point.s95)) scoreValues.push(point.s95);
     }
-    return {
+
+    segments.push({
       label: "Window " + (index + 1),
       from: rows[0].point.timestamp_ms,
       to: rows[rows.length - 1].point.timestamp_ms,
@@ -646,8 +664,9 @@ function buildSegmentStats(points: ModelPoint[], actualByTime: Map<number, numbe
       coverage95: valid95 ? hits95 / valid95 * 100 : null,
       bias: absoluteActual > 1e-12 ? signedError / absoluteActual * 100 : null,
       medianScore: median(scoreValues),
-    };
-  }).filter((segment) => segment.count > 0);
+    });
+  }
+  return segments;
 }
 
 export function FormulaV3AnalysisChart({ series, mode = "live", onNeedOlderHistory }: Props) {
