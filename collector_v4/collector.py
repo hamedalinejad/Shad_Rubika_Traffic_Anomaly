@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 import sys
 import time
 import threading
@@ -633,6 +634,118 @@ def _fetch(
     return totals
 
 
+
+def _import_legacy_bus_history(
+    store: GraphStore, cfg: dict[str, Any], graph: dict[str, Any],
+    *, project_root: Path = ROOT, batch_size: int = 10_000,
+) -> dict[str, Any]:
+    """Import matching historical Bus rows once; the old DB is strictly read-only."""
+    metadata = json.loads(store.metadata_path.read_text(encoding="utf-8"))
+    marker = metadata.get("legacy_bus_history_import") or {}
+    marker_key = f"{graph.get('series_id')}:{graph.get('itemid')}"
+    if marker.get("key") == marker_key and marker.get("status") == "complete":
+        return dict(marker)
+
+    try:
+        legacy_config = json.loads(
+            (Path(project_root) / "config" / "collector.json").read_text(encoding="utf-8-sig")
+        )
+        bus = legacy_config.get("bus") or {}
+        bus_path = Path(str(bus.get("sqlite_path") or ""))
+        if not bus_path.is_absolute():
+            bus_path = Path(project_root) / bus_path
+        series_id = str(graph.get("series_id") or "")
+        itemid = str(graph.get("itemid") or "")
+        series = next((
+            item for item in legacy_config.get("series", [])
+            if isinstance(item, dict) and str(item.get("series_id") or "") == series_id
+        ), None)
+        if not isinstance(series, dict) or not bus_path.is_file():
+            return {"status": "legacy_bus_unavailable", "imported": 0}
+        if (
+            str(series.get("itemid") or "") != itemid
+            or str(series.get("collection_owner") or "").casefold() != "collector_v4"
+            or str(series.get("source_dataset") or "zabbix").casefold() != "zabbix"
+            or str(series.get("source_table") or "history_uint").casefold() != "history_uint"
+        ):
+            return {"status": "source_identity_mismatch", "imported": 0}
+        query_template = json.loads(
+            (Path(project_root) / str(graph.get("query_file") or "")).read_text(encoding="utf-8")
+        )
+        queries = query_template.get("queries") or []
+        v4_uid = str((queries[0].get("datasource") or {}).get("uid") or "") if queries else ""
+        if not v4_uid or str(series.get("datasource_uid") or "") != v4_uid:
+            return {"status": "datasource_identity_mismatch", "imported": 0}
+        table = str(series.get("bus_table") or "")
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table):
+            return {"status": "invalid_legacy_table", "imported": 0}
+
+        uri = bus_path.resolve().as_uri() + "?mode=ro"
+        with sqlite3.connect(uri, uri=True, timeout=15) as connection:
+            columns = {str(row[1]) for row in connection.execute(f"PRAGMA table_info([{table}])")}
+            if not {"series_id", "timestamp_ms", "value"}.issubset(columns):
+                return {"status": "legacy_bus_schema_mismatch", "imported": 0}
+            ts = "COALESCE(source_timestamp_ms,timestamp_ms)" if "source_timestamp_ms" in columns else "timestamp_ms"
+            value = "COALESCE(value_raw,value)" if "value_raw" in columns else "value"
+            now_ms = int(time.time() * 1000)
+            lower_ms = max(0, now_ms - max(1, int(cfg.get("initial_history_days", 100))) * 86_400_000)
+            upper_ms = now_ms - max(900_000, int(cfg.get("incremental_overlap_seconds", 900)) * 1000)
+            cursor = connection.execute(
+                f"SELECT {ts},{value} FROM [{table}] "
+                f"WHERE series_id=? AND {ts}>=? AND {ts}<? ORDER BY {ts} ASC",
+                (series_id, lower_ms, upper_ms),
+            )
+            imported = inserted = already_present = conflicts = 0
+            batch_size = max(500, min(20_000, int(batch_size)))
+            while rows := cursor.fetchmany(batch_size):
+                points = [(int(row[0]), row[1]) for row in rows if row[0] is not None]
+                if not points:
+                    continue
+                # Preserve the history contract before the first imported batch.
+                current = json.loads(store.metadata_path.read_text(encoding="utf-8"))
+                initial = current.get("initial_collection") or {}
+                has_bounds = (
+                    initial.get("requested_from_ms") is not None
+                    and initial.get("requested_to_ms") is not None
+                    and int(initial.get("requested_to_ms") or 0) > int(initial.get("requested_from_ms") or 0)
+                )
+                if not has_bounds:
+                    store.mark_initial_collection_started(
+                        lower_ms, now_ms, chunk_days=max(1, int(cfg.get("chunk_days", 5)))
+                    )
+                result = store.insert_points(
+                    points, f"legacy-bus-import:{table}:{itemid}",
+                    historical_backfill=True,
+                    max_source_lag_seconds=float(cfg.get("max_source_lag_seconds", 1800)),
+                    future_tolerance_seconds=float(cfg.get("future_timestamp_tolerance_seconds", 120)),
+                )
+                imported += len(points)
+                inserted += int(result.get("inserted") or 0)
+                already_present += int(result.get("already_present") or 0)
+                conflicts += int(result.get("conflicts") or 0)
+
+        final_marker = {
+            "key": marker_key, "status": "complete", "path": str(bus_path),
+            "table": table, "series_id": series_id, "itemid": itemid,
+            "requested_from_ms": lower_ms, "requested_to_ms": upper_ms,
+            "imported": imported, "inserted": inserted,
+            "already_present": already_present, "conflicts": conflicts,
+            "completed_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        }
+        metadata = json.loads(store.metadata_path.read_text(encoding="utf-8"))
+        metadata["legacy_bus_history_import"] = final_marker
+        store._write_metadata(metadata)
+        if imported:
+            print(
+                f"{graph['graph_id']}: legacy history imported into V4 "
+                f"rows={imported} inserted={inserted} existing={already_present} conflicts={conflicts}",
+                flush=True,
+            )
+        return final_marker
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
+        print(f"{graph['graph_id']}: legacy history import skipped: {type(exc).__name__}: {exc}", flush=True)
+        return {"status": "import_error", "imported": 0, "error": f"{type(exc).__name__}: {exc}"[:500]}
+
 def _collect_graph_with_store(
     cfg, graph, store, request_semaphore=None, recovery_semaphore=None
 ):
@@ -743,8 +856,12 @@ def _collect_graph_with_store(
                     "Completed initial-history metadata failed the current Hot/Cold bounds, coverage or exact chunk-ledger integrity check."
                 )
 
-        if initial_in_progress:
+        if initial_in_progress and has_initial_bounds:
             mode = "recovery"
+        elif initial_in_progress:
+            # A partial status without durable requested bounds cannot be
+            # recovered safely; establish a fresh full history contract.
+            mode = "initial"
         elif initial_complete and not initial_window_healthy:
             # A success marker is historical metadata, not proof that the
             # current Hot/Cold stores still contain the imported history.
@@ -754,11 +871,14 @@ def _collect_graph_with_store(
                 mode = "initial"
             else:
                 mode = "recovery"
-        elif last is not None:
+        elif last is not None and has_initial_bounds:
             mode = "incremental"
         else:
-            # Empty or recreated stores always receive the configured initial
-            # history window; never substitute the short incremental overlap.
+            # Existing raw points are not proof that the configured historical
+            # window was ever collected. If the durable Initial Backfill bounds
+            # are absent, rebuild the history contract even when a live tail is
+            # already present; otherwise the store can remain permanently stuck
+            # at the timestamp of its first run. Existing points are idempotent.
             mode = "initial"
 
         if mode == "initial":
@@ -778,6 +898,12 @@ def _collect_graph_with_store(
             )
             start_ms = max(0, int(last) - overlap_seconds * 1000)
 
+        if mode == "recovery":
+            # Historical recovery is handled by its bounded chunk queue. Keep
+            # the ordinary current-data request near the live tail instead of
+            # replaying the entire gap from an old last_timestamp on every cycle.
+            recovery_tail_ms = max(interval_ms * 3, min(max_source_lag_ms, 30 * 60_000))
+            start_ms = max(start_ms, now_ms - recovery_tail_ms)
         current_ranges = _chunk_ranges(start_ms, now_ms, chunk_days)
         if initial_complete and not initial_window_healthy:
             print(
@@ -1026,6 +1152,10 @@ def collect_graph(cfg, graph, request_semaphore=None, recovery_semaphore=None):
                 with store.data_snapshot_lock(wait_seconds=30):
                     store.initialize()
                 _INITIALIZED_GRAPH_IDS.add(graph_id)
+            # Recover history previously collected by the legacy Bus. This is a
+            # read-only source import, guarded by exact series/item identity and
+            # idempotent timestamps; V4 remains the only live/model read path.
+            _import_legacy_bus_history(store, cfg, graph)
             return _collect_graph_with_store(
                 cfg, graph, store,
                 request_semaphore=request_semaphore,

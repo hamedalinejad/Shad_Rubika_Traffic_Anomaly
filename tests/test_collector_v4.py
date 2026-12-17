@@ -38,6 +38,144 @@ class FormulaV4CollectorTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+
+    def test_existing_live_rows_without_initial_bounds_trigger_full_initial_backfill(self):
+        graph = {**GRAPH, "query_file": "collector_v4/registry.json"}
+        now_ms = int(time.time() * 1000)
+        self.store.insert_points([(now_ms - 60_000, "12.5")], "existing-live-tail")
+        cfg = {
+            "initial_history_days": 10,
+            "chunk_days": 5,
+            "incremental_overlap_seconds": 900,
+            "max_source_lag_seconds": 1800,
+            "max_recovery_chunks_per_cycle": 2,
+            "minimum_initial_history_coverage_ratio": 0.98,
+        }
+        captured = {}
+        empty_summary = {
+            "received": 0, "inserted": 0, "already_present": 0,
+            "duplicates_in_batch": 0, "conflicts": 0, "invalid": 0,
+            "failed_chunks": 0, "retried_chunks": 0, "retries_total": 0,
+            "expected_points": 0, "missing_points": 0, "off_grid_points": 0,
+        }
+
+        def fake_fetch(_client, _graph, ranges, _cfg, _store, _query_hash, **kwargs):
+            captured["ranges"] = list(ranges)
+            captured["historical_ranges"] = set(kwargs.get("historical_ranges") or ())
+            return dict(empty_summary)
+
+        with patch.object(collector, "_client", return_value=object()), \
+             patch.object(collector, "_fetch", side_effect=fake_fetch):
+            collector._collect_graph_with_store(cfg, graph, self.store)
+
+        metadata = json.loads(self.store.metadata_path.read_text(encoding="utf-8"))
+        initial = metadata["initial_collection"]
+        self.assertEqual(initial["status"], "partial_history")
+        self.assertLess(initial["requested_from_ms"], now_ms - 9 * 86_400_000)
+        self.assertTrue(captured["historical_ranges"])
+        self.assertTrue(any(end - start >= 4 * 86_400_000 for start, end in captured["historical_ranges"]))
+
+
+    def test_initial_recovery_keeps_live_request_near_now_when_last_stored_point_is_old(self):
+        graph = {**GRAPH, "query_file": "collector_v4/registry.json"}
+        now_ms = int(time.time() * 1000)
+        self.store.mark_initial_collection_started(
+            now_ms - 10 * 86_400_000, now_ms, chunk_days=5
+        )
+        self.store.insert_points(
+            [(now_ms - 5 * 86_400_000, "12.5")], "old-history-point",
+            historical_backfill=True,
+        )
+        cfg = {
+            "initial_history_days": 10, "chunk_days": 5,
+            "incremental_overlap_seconds": 900, "max_source_lag_seconds": 1800,
+            "max_recovery_chunks_per_cycle": 2,
+            "minimum_initial_history_coverage_ratio": 0.98,
+        }
+        captured = {}
+        empty_summary = {
+            "received": 0, "inserted": 0, "already_present": 0,
+            "duplicates_in_batch": 0, "conflicts": 0, "invalid": 0,
+            "failed_chunks": 0, "retried_chunks": 0, "retries_total": 0,
+            "expected_points": 0, "missing_points": 0, "off_grid_points": 0,
+        }
+
+        def fake_fetch(_client, _graph, ranges, _cfg, _store, _query_hash, **kwargs):
+            captured["ranges"] = list(ranges)
+            captured["historical_ranges"] = set(kwargs.get("historical_ranges") or ())
+            return dict(empty_summary)
+
+        with patch.object(collector, "_client", return_value=object()), \
+             patch.object(collector, "_fetch", side_effect=fake_fetch):
+            collector._collect_graph_with_store(cfg, graph, self.store)
+
+        live_ranges = [
+            (start, end) for start, end in captured["ranges"]
+            if (start, end) not in captured["historical_ranges"]
+        ]
+        self.assertTrue(live_ranges)
+        self.assertTrue(all(end - start <= 32 * 60_000 for start, end in live_ranges))
+        self.assertTrue(captured["historical_ranges"])
+
+    def test_legacy_bus_history_is_imported_read_only_into_v4_and_is_idempotent(self):
+        project_root = Path(self.temp.name) / "legacy-project"
+        (project_root / "config").mkdir(parents=True)
+        (project_root / "data" / "bus").mkdir(parents=True)
+        bus_path = project_root / "data" / "bus" / "points.sqlite"
+        with sqlite3.connect(bus_path) as connection:
+            connection.execute(
+                """CREATE TABLE legacy_points(
+                    id INTEGER PRIMARY KEY, series_id TEXT NOT NULL,
+                    timestamp_ms INTEGER NOT NULL, value REAL NOT NULL,
+                    source_timestamp_ms INTEGER, value_raw REAL,
+                    UNIQUE(series_id,timestamp_ms)
+                )"""
+            )
+            now_ms = int(time.time() * 1000)
+            older = now_ms - 2 * 86_400_000
+            connection.executemany(
+                "INSERT INTO legacy_points(series_id,timestamp_ms,value,source_timestamp_ms,value_raw) VALUES(?,?,?,?,?)",
+                [("TEST", older, 10.5, older, 10.5), ("TEST", older + 120_000, 11.5, older + 120_000, 11.5)],
+            )
+        (project_root / "config" / "queries").mkdir(parents=True)
+        (project_root / "config" / "queries" / "test.json").write_text(json.dumps({
+            "queries": [{"datasource": {"uid": "same-datasource"}}],
+        }), encoding="utf-8")
+        test_graph = {**GRAPH, "query_file": "config/queries/test.json"}
+        (project_root / "config" / "collector.json").write_text(json.dumps({
+            "bus": {"sqlite_path": "data/bus/points.sqlite"},
+            "series": [{
+                "series_id": "TEST", "itemid": "1", "bus_table": "legacy_points",
+                "source_dataset": "zabbix", "source_table": "history_uint",
+                "datasource_uid": "same-datasource", "collection_owner": "collector_v4",
+            }],
+        }), encoding="utf-8")
+        graph_store = GraphStore(
+            GRAPH, root=project_root / "data" / "graphs", hot_days=100
+        )
+        result = collector._import_legacy_bus_history(
+            graph_store, {"initial_history_days": 10, "chunk_days": 5},
+            test_graph, project_root=project_root, batch_size=500,
+        )
+        self.assertEqual(result["status"], "complete")
+        self.assertEqual(result["imported"], 2)
+        self.assertEqual(result["inserted"], 2)
+        rows, _audit = __import__("collector_v4.baseline_source", fromlist=["read_graph_points"]).read_graph_points(
+            test_graph, project_root=project_root, lower_ms=now_ms - 3 * 86_400_000,
+            upper_ms=now_ms,
+        )
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(row["source_quality"] == "historical_backfill" for row in rows))
+        second = collector._import_legacy_bus_history(
+            graph_store, {"initial_history_days": 10, "chunk_days": 5},
+            test_graph, project_root=project_root, batch_size=500,
+        )
+        self.assertEqual(second["imported"], 2)
+        self.assertEqual(second["inserted"], 2)
+        with sqlite3.connect(graph_store.hot_path) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM raw_points").fetchone()[0], 2)
+        self.assertTrue((project_root / "config" / "collector.json").is_file())
+
     def test_sqlite_connections_are_closed_after_context_exit(self):
         with self.store._connect(self.store.hot_path) as conn:
             conn.execute("SELECT 1").fetchone()

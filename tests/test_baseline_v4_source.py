@@ -305,10 +305,13 @@ class CollectorV4BaselineSourceTests(unittest.TestCase):
         self.assertEqual(by_ts[base]["value_raw"], "100.25")  # exact source text retained
         self.assertEqual(by_ts[base]["baseline_slot_offset_ms"], 4_000)
         self.assertEqual(by_ts[backfill_ts]["source_quality"], "historical_backfill")
-        self.assertNotIn(stale_ts, by_ts)
+        # Delayed/stale observations remain valid historical telemetry; feed
+        # freshness is diagnosed separately from model eligibility.
+        self.assertIn(stale_ts, by_ts)
+        self.assertEqual(by_ts[stale_ts]["source_quality"], "stale")
         self.assertNotIn(future_ts, by_ts)
         self.assertNotIn(conflict_ts, by_ts)
-        self.assertEqual(audit["rows_excluded_by_reason"]["stale"], 1)
+        self.assertEqual(audit["rows_included_by_quality"]["stale"], 1)
         self.assertEqual(audit["rows_excluded_by_reason"]["future_timestamp"], 1)
         self.assertEqual(audit["rows_excluded_by_reason"]["conflict"], 1)
 

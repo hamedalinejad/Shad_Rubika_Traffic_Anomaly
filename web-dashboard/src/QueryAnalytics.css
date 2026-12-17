@@ -152,6 +152,8 @@
 .shad-history-navigator-head span{color:var(--muted);font-size:8px;line-height:1.45;}
 .shad-history-navigator-head>small{color:var(--muted);font-size:8px;font-variant-numeric:tabular-nums;}
 .shad-history-navigator-plot{display:block;width:100%;height:64px;overflow:visible;}
+.shad-history-navigator-coverage{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 14px;color:var(--muted);font-size:8px;line-height:1.45;font-variant-numeric:tabular-nums;}
+.shad-history-navigator-coverage b{color:var(--ink-secondary);font-weight:850;}
 .shad-history-navigator-legend{display:flex;align-items:center;gap:13px;flex-wrap:wrap;color:var(--muted);font-size:8px;}
 .shad-history-navigator-legend span{display:inline-flex;align-items:center;gap:5px;}
 .shad-history-navigator-legend i{display:inline-block;width:15px;height:0;border-top:2px solid;}
@@ -166,6 +168,7 @@
 .shad-history-navigator-foot{padding-top:6px;border-top:1px solid var(--line);color:var(--muted);font-size:8px;line-height:1.45;}
 @media(max-width:640px){
   .shad-history-navigator{padding:10px;}
+  .shad-history-navigator-coverage{grid-template-columns:1fr;}
   .shad-history-navigator-slider{grid-template-columns:1fr 1fr;gap:3px 8px;}
   .shad-history-navigator-slider input{grid-column:1/-1;grid-row:2;}
   .shad-history-navigator-slider>span:last-child{text-align:right;}

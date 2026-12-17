@@ -1077,6 +1077,12 @@ function QueryAnalytics({
                         .map(([reason, count]) => reason + " " + Number(count).toLocaleString("en-US"))
                         .join(", ")}</>
                     )}
+                    {series.source_audit.collection_health?.initial_collection_status && (
+                      <> · initial backfill {String(series.source_audit.collection_health.initial_collection_status).toUpperCase()} · {Number(series.source_audit.collection_health.initial_chunk_status_counts?.success || 0).toLocaleString("en-US")}/{Number(series.source_audit.collection_health.expected_initial_chunks || 0).toLocaleString("en-US")} historical chunks successful</>
+                    )}
+                    {series.source_audit.collection_health?.legacy_bus_history_import && (
+                      <> · legacy history import {String(series.source_audit.collection_health.legacy_bus_history_import.status || "unknown").toUpperCase()} · {Number(series.source_audit.collection_health.legacy_bus_history_import.inserted || 0).toLocaleString("en-US")} imported into V4 · {Number(series.source_audit.collection_health.legacy_bus_history_import.conflicts || 0).toLocaleString("en-US")} conflicts</>
+                    )}
                   </small>
                 )}
               </article>
@@ -1094,7 +1100,7 @@ function QueryAnalytics({
 export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | "mci-wan" | "keyhan-users" | "shad-rubika" }) {
   const [data, setData] = useState<DcnPayload | null>(null);
   const [limit, setLimit] = useState("180");
-  const [rangeHours, setRangeHours] = useState("6");
+  const [rangeHours, setRangeHours] = useState("24");
   const [rangeEndMs, setRangeEndMs] = useState<number | null>(null);
   const [historyOverview, setHistoryOverview] = useState<HistoryOverview | null>(null);
   const [historyOverviewError, setHistoryOverviewError] = useState("");
@@ -1353,7 +1359,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       // Use the slower of the two primary graph tails as the catch-up anchor.
       // The overlap mirrors Collector V4's 900-second incremental overlap so
       // delayed and corrected source rows are reconciled without rereading the
-      // full six-hour window.
+      // full selected display window.
       const primaryLatest: number[] = [];
       for (const panel of initial.panels) {
         for (const series of panel.series || []) {
@@ -1954,7 +1960,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
           <button type="button" onClick={() => void refresh()} disabled={loading}><RefreshCw size={14} /> {loading ? "Refreshing…" : "Refresh"}</button>
         </div>
         {dashboardType === "shad-rubika" && (
-          <p className="dcn-source-note">Initial view loads only the latest six hours from Collector V4 Hot + Cold SQLite. {rangeEndMs === null ? "Latest" : "Historical"} {rangeHours === "168" ? "7-day" : rangeHours + "-hour"} window · {timeLabel((rangeEndMs ?? Date.now()) - Number(rangeHours) * 3600000)} — {timeLabel(rangeEndMs ?? Date.now())} Iran · the 90-day history navigator loads only when requested.</p>
+          <p className="dcn-source-note">Detailed chart · {rangeEndMs === null ? "latest" : "historical"} {rangeHours === "168" ? "7-day" : rangeHours === "24" ? "24-hour" : rangeHours === "12" ? "12-hour" : rangeHours === "6" ? "6-hour" : rangeHours === "1" ? "1-hour" : rangeHours === "0.25" ? "15-minute" : rangeHours + "-hour"} window from Collector V4 Hot + Cold SQLite · {timeLabel((rangeEndMs ?? Date.now()) - Number(rangeHours) * 3600000)} — {timeLabel(rangeEndMs ?? Date.now())} Iran. Formula V4 separately reads up to 91 days of stored history as causal context; use 7 days or Browse 90 days to inspect earlier observations.</p>
         )}
         {dashboardType === "shad-rubika" && shadSlotAlignment && (
           <p className="dcn-source-note">SERIES SLOT ALIGNMENT · Sessions {shadSlotAlignment.sessions.toLocaleString("en-US")} slots · Traffic {shadSlotAlignment.traffic.toLocaleString("en-US")} slots · shared {shadSlotAlignment.common.toLocaleString("en-US")} · Sessions-only {shadSlotAlignment.sessionsOnly.toLocaleString("en-US")} · Traffic-only {shadSlotAlignment.trafficOnly.toLocaleString("en-US")}. Formula V4 matches observations by canonical 2-minute slot.</p>

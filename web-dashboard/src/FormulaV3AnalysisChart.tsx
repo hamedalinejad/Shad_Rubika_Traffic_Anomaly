@@ -1696,6 +1696,9 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
         <div>
           <strong>{frozenMode ? "FROZEN HISTORICAL V4 · LIVE TEST" : "FORMULA V4 · LIVE WALK-FORWARD"}</strong>
           <span>{modelRows.toLocaleString("en-US")} live matched · {readyCount.toLocaleString("en-US")} live READY · {plottedCount.toLocaleString("en-US")} {isHistoricalPreview ? "saved historical points" : "Expected points"}</span>
+          {!frozenMode && historyRows !== null && (
+            <small className="formula-v3-history-context">MODEL INPUT HISTORY: {historyDays} days · {historyRows.toLocaleString("en-US")} source rows{cacheHit ? " · checkpoint reused" : " · live walk-forward"}</small>
+          )}
         </div>
         <div className={"formula-v3-analysis-status " + (readyCount ? "is-ready" : "is-empty")}>
           {isHistoricalPreview ? "SAVED HISTORICAL BASELINE · LIVE EXTENSION SEPARATE" : frozenMode ? (plottedCount ? "FROZEN TEST CURVE" : "NO FROZEN TEST POINTS") : readyCount ? "MODEL POINTS READY" : plottedCount ? "PROVISIONAL CURVE · NOT READY" : series.formula_v3_status === "shadow_processing" ? "MODEL CALCULATION RUNNING" : series.formula_v3_status === "shadow_error" ? "MODEL CALCULATION FAILED" : "NO MODEL CURVE"}
@@ -1718,7 +1721,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       )}
 
       <div className="formula-v3-analysis-controls" role="group" aria-label="Formula V4 chart time range">
-        <span>TIME RANGE</span>
+        <span>CHART VIEW</span>
         <button type="button" className={rangePreset === "900000" ? "is-active" : ""} onClick={() => applyDuration(15 * 60_000)}>15m</button>
         <button type="button" className={rangePreset === "3600000" ? "is-active" : ""} onClick={() => applyDuration(60 * 60_000)}>1h</button>
         <button type="button" className={rangePreset === "21600000" ? "is-active" : ""} onClick={() => applyDuration(6 * 60 * 60_000)}>6h</button>

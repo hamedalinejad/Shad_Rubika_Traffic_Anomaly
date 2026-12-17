@@ -1643,10 +1643,10 @@ def api_source_dashboard(
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     is_shad_rubika = source in {"shad-rubika", "shad", "rubika"}
     if is_shad_rubika:
-        # The Shad/Rubika page defaults to a navigable six-hour window. Its two
+        # The Shad/Rubika page defaults to a navigable 24-hour window. Its two
         # Formula V4 series must never be read from the legacy Collector Bus.
         try:
-            from_ms = int(from_ms) if from_ms is not None else now_ms - 6 * 60 * 60 * 1000
+            from_ms = int(from_ms) if from_ms is not None else now_ms - 24 * 60 * 60 * 1000
             to_ms = int(to_ms) if to_ms is not None else now_ms
         except (TypeError, ValueError, OverflowError):
             return {"status": "error", "error": "from_ms and to_ms must be epoch milliseconds", "panels": []}

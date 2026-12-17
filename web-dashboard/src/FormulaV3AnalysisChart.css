@@ -112,3 +112,5 @@
 
 .formula-v3-z-legend i.score-band-edge{color:#0d9488;border-top-style:dotted;}
 .formula-v3-z-legend i.score-critical-edge{color:#d97706;border-top-style:dashed;}
+
+.formula-v3-analysis-heading .formula-v3-history-context{font-size:9px;color:var(--muted);font-weight:700;letter-spacing:.025em;}

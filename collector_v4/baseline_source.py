@@ -446,6 +446,9 @@ def read_graph_points(
                 if not isinstance(loaded_metadata, dict):
                     raise ValueError("Collector V4 metadata must be a JSON object.")
                 metadata = loaded_metadata
+                legacy_import = metadata.get("legacy_bus_history_import")
+                if isinstance(legacy_import, dict):
+                    collection_health["legacy_bus_history_import"] = legacy_import
                 raw_initial_meta = metadata.get("initial_collection")
                 initial_meta = raw_initial_meta if isinstance(raw_initial_meta, dict) else {}
                 collection_health["initial_collection_status"] = str(

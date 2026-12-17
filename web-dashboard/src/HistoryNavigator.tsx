@@ -1,7 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
 
 type OverviewPoint = { timestamp_ms: number; value: number };
-type OverviewSeries = { series_id: string; label: string; points: OverviewPoint[] };
+type OverviewSeries = {
+  series_id: string;
+  label: string;
+  points: OverviewPoint[];
+  raw_unique_slots?: number;
+  source_audit?: {
+    source_timestamp_min_ms?: number | null;
+    source_timestamp_max_ms?: number | null;
+    rows_included?: number;
+  };
+};
 export type HistoryOverview = {
   status: string;
   window_start_ms: number;
@@ -32,6 +42,17 @@ function iranTime(timestamp: number): string {
 
 function numberLabel(value: number): string {
   return Number(value).toLocaleString("en-US", { maximumFractionDigits: 1 });
+}
+
+function coverageLabel(series: OverviewSeries | undefined): string {
+  if (!series) return "unavailable";
+  const first = Number(series.source_audit?.source_timestamp_min_ms);
+  const last = Number(series.source_audit?.source_timestamp_max_ms);
+  const slots = Number(series.raw_unique_slots ?? 0);
+  if (!Number.isFinite(first) || !Number.isFinite(last) || first <= 0 || last < first) {
+    return "no stored points in the 90-day window";
+  }
+  return `${iranTime(first)} → ${iranTime(last)} · ${numberLabel(slots)} stored slots`;
 }
 
 function linePath(points: OverviewPoint[], start: number, end: number, top: number, height: number): string {
@@ -91,6 +112,10 @@ export function HistoryNavigator({ overview, selectedFromMs, selectedToMs, onSel
         <span><i className="sessions" /> Sessions</span>
         <span><i className="traffic" /> Traffic</span>
         <small>{iranTime(start)} — {iranTime(end)} Iran</small>
+      </div>
+      <div className="shad-history-navigator-coverage" aria-label="Stored history coverage">
+        <span><b>Sessions stored:</b> {coverageLabel(sessions)}</span>
+        <span><b>Traffic stored:</b> {coverageLabel(traffic)}</span>
       </div>
       <div className="shad-history-navigator-slider">
         <span>{iranTime(selectedStart)}</span>

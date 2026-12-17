@@ -820,7 +820,7 @@ export function BaselineStudioPage() {
                 <strong>Formula V4 visual Baseline preparation · {shownManifest.formula_v4_live_preparation.status || "UNKNOWN"}</strong>
                 <span>
                   {shownManifest.formula_v4_preparation_status === "READY_FOR_VISUALS"
-                    ? "Expected curves for the latest six-hour operator view and durable Checkpoints are prepared. This is visual readiness only; calibrated bands and alert readiness are shown separately."
+                    ? "Expected curves for the latest 24-hour operator view and durable Checkpoints are prepared. This is visual readiness only; calibrated bands and alert readiness are shown separately."
                     : "Visual Baseline preparation is incomplete; inspect each graph status before using the curves."}
                 </span>
                 {Object.entries(shownManifest.formula_v4_live_preparation.series || {}).map(([seriesId, result]: [string, any]) => (

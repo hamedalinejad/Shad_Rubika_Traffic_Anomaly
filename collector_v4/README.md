@@ -1,6 +1,6 @@
 # Formula V4 Raw Collector
 
-The Formula V4 collector is an isolated raw-ingestion path. It writes per-graph Hot/Cold SQLite stores under `data/graphs/<graph_id>/`; it does not use the legacy Bus, archive, CSV, or Parquet paths.
+The Formula V4 collector writes per-graph Hot/Cold SQLite stores under `data/graphs/<graph_id>/`. V4 is the only ongoing source for the two dashboard graphs. On first start, it can seed V4 from the retired Collector Bus history only when the legacy series ID, Zabbix item ID, `history_uint` table, and Grafana datasource UID exactly match the V4 query. The legacy Bus is opened read-only; existing V4 timestamps are never overwritten, and conflicting values are recorded by the normal V4 conflict path. The import is idempotent and limited to the configured 100-day history window.
 
 **Configured graphs:** `shad_rubika_traffic` (itemid `771910`) and `shad_rubika_sessions` (itemid `771818`).
 
@@ -22,9 +22,9 @@ python -m collector_v4.collector --check
 
 The check validates unique graph/series IDs, ASCII-numeric Zabbix item IDs, query-file containment/existence, MySQL raw-table datasource metadata, and exact `zabbix.history_uint` item-ID agreement.
 
-The first run requests the configured 100-day history in five-day chunks. Before any initial network request, the collector persists an `initial_backfill` marker. If the process is interrupted or a chunk fails, the next cycle enters recovery mode: it retries only the durable failed/in-progress chunks (bounded by `max_recovery_chunks_per_cycle`) and fetches the short incremental tail. Permanently blocked chunks require an explicit operator re-queue after the source/configuration issue is corrected. It does not restart the entire 100-day scan merely because no valid timestamp has yet been stored.
+The first run requests the configured 100-day history in five-day chunks. Before any initial network request, the collector persists an `initial_backfill` marker. A pre-existing V4 live tail without durable initial-history bounds is not treated as proof of a completed backfill: the collector starts the full historical contract even when raw points already exist. If the process is interrupted or a chunk fails, the next cycle enters recovery mode: it audits actual Hot/Cold coverage, retries only missing historical chunks (bounded by `max_recovery_chunks_per_cycle`), and keeps the ordinary live request close to the current tail. Permanently blocked chunks require an explicit operator re-queue after the source/configuration issue is corrected.
 
-Chunk provenance is durable. A retry of an intentionally requested historical range remains `historical_backfill`; a late observation received during normal incremental collection is labeled `stale` when it exceeds `max_source_lag_seconds`. These states are not interchangeable. Stale and future observations remain stored for audit, but Formula V4 excludes them from model calculations.
+Chunk provenance is durable. A retry of an intentionally requested historical range remains `historical_backfill`; a late observation received during normal incremental collection is labeled `stale` when it exceeds `max_source_lag_seconds`. These states are not interchangeable. Stale observations remain model-eligible historical telemetry; freshness is reported separately. Future, conflict, interpolated and invalid observations remain stored for audit but are excluded from model input.
 
 A successful Grafana response completes its chunk even if the returned records contain duplicate conflicts or invalid points. Such findings remain visible as quality warnings; retrying the same successful source response cannot repair them. Failed network/HTTP/JSON requests stay in the recovery ledger. The ledger also keeps exhausted failures visible instead of silently treating the initial history as complete.
 
