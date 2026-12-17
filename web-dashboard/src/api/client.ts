@@ -172,6 +172,12 @@ export async function fetchFormulaV3ShadowCurves(
   return postJson("/api/baselines/builder/shadow-curves", { series_timestamps: seriesTimestamps });
 }
 
+export async function fetchFormulaV3HistoricalPreview(
+  seriesTimestamps: Record<string, number[]>,
+): Promise<any> {
+  return postJson("/api/baselines/builder/historical-preview", { series_timestamps: seriesTimestamps });
+}
+
 export async function fetchFormulaV3ShadowCurvesStatus(
   seriesIds: string[],
   calculationId: string,

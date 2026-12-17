@@ -160,17 +160,23 @@
 .shad-history-navigator-legend i.sessions{border-color:#2563eb;}
 .shad-history-navigator-legend i.traffic{border-color:#0d9488;}
 .shad-history-navigator-legend small{margin-left:auto;font-size:8px;}
-.shad-history-navigator-slider{display:grid;grid-template-columns:145px minmax(0,1fr) 145px;gap:9px;align-items:center;}
+.shad-history-navigator-slider{display:grid;grid-template-columns:76px 145px minmax(0,1fr) 145px 76px;gap:9px;align-items:center;}
 .shad-history-navigator-slider>span{color:var(--ink-secondary);font-size:8px;font-variant-numeric:tabular-nums;white-space:nowrap;}
 .shad-history-navigator-slider>span:last-child{text-align:right;}
+.shad-history-navigator-slider>button{min-height:30px;padding:5px 8px;border:1px solid var(--line);border-radius:7px;background:var(--surface-soft);color:var(--ink-secondary);font-size:8px;font-weight:800;cursor:pointer;}
+.shad-history-navigator-slider>button:disabled{opacity:.4;cursor:default;}
 .shad-history-navigator-slider input{width:100%;min-width:0;accent-color:var(--blue);cursor:pointer;}
 .shad-history-navigator-slider input:disabled{cursor:default;opacity:.5;}
 .shad-history-navigator-foot{padding-top:6px;border-top:1px solid var(--line);color:var(--muted);font-size:8px;line-height:1.45;}
 @media(max-width:640px){
   .shad-history-navigator{padding:10px;}
   .shad-history-navigator-coverage{grid-template-columns:1fr;}
-  .shad-history-navigator-slider{grid-template-columns:1fr 1fr;gap:3px 8px;}
+  .shad-history-navigator-slider{grid-template-columns:1fr 1fr;gap:5px 8px;}
   .shad-history-navigator-slider input{grid-column:1/-1;grid-row:2;}
+  .shad-history-navigator-slider>button{grid-row:1;}
+  .shad-history-navigator-slider>span{font-size:7px;}
   .shad-history-navigator-slider>span:last-child{text-align:right;}
+.shad-history-navigator-slider>button{min-height:30px;padding:5px 8px;border:1px solid var(--line);border-radius:7px;background:var(--surface-soft);color:var(--ink-secondary);font-size:8px;font-weight:800;cursor:pointer;}
+.shad-history-navigator-slider>button:disabled{opacity:.4;cursor:default;}
   .shad-history-navigator-legend small{width:100%;margin-left:0;}
 }

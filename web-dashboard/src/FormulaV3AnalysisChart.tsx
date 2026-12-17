@@ -91,6 +91,7 @@ type ModelPoint = {
 
 type SeriesInput = {
   label: string;
+  series_id?: string | null;
   unit?: string;
   semantic?: string;
   points: ActualPoint[];
@@ -124,7 +125,11 @@ type BuildMeta = {
   slot_coverage_ratio?: number | null;
   total_build_seconds?: number | null;
 };
-type Props = { series: SeriesInput; mode?: "live" | "frozen" };
+type Props = {
+  series: SeriesInput;
+  mode?: "live" | "frozen";
+  onNeedOlderHistory?: (seriesId: string, beforeTimestampMs: number) => void;
+};
 type BandPoint = {
   time: UTCTimestamp;
   timestamp_ms: number;
@@ -645,7 +650,7 @@ function buildSegmentStats(points: ModelPoint[], actualByTime: Map<number, numbe
   }).filter((segment) => segment.count > 0);
 }
 
-export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
+export function FormulaV3AnalysisChart({ series, mode = "live", onNeedOlderHistory }: Props) {
   const frozenMode = mode === "frozen";
   const frozenPoints = (series.formula_v3_frozen_points || [])
     .filter((point) => Number.isFinite(point.timestamp_ms))
@@ -812,7 +817,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     // from Collector V4, even while the Formula V4 calculation is pending.
     const observed = withCanonicalGaps(observedRows);
     const score = withCanonicalGaps(chartRows
-      .filter((row) => row.point.status === "READY" && finite(row.point.s95))
+      .filter((row) => (row.point.status === "READY" || row.point.status === "HISTORICAL_PREVIEW") && finite(row.point.s95))
       .map(({ point, time }) => ({
         timestamp_ms: point.timestamp_ms,
         time,
@@ -833,13 +838,13 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       base,
       observed,
       score,
-      scoreBandUpperData: chartRows.filter((row) => row.point.status === "READY" && finite(row.point.s95))
+      scoreBandUpperData: chartRows.filter((row) => (row.point.status === "READY" || row.point.status === "HISTORICAL_PREVIEW") && finite(row.point.s95))
         .map(({ time }) => ({ time, value: 1 })),
-      scoreBandLowerData: chartRows.filter((row) => row.point.status === "READY" && finite(row.point.s95))
+      scoreBandLowerData: chartRows.filter((row) => (row.point.status === "READY" || row.point.status === "HISTORICAL_PREVIEW") && finite(row.point.s95))
         .map(({ time }) => ({ time, value: -1 })),
-      scoreCriticalUpperData: chartRows.filter((row) => row.point.status === "READY" && finite(row.point.s95))
+      scoreCriticalUpperData: chartRows.filter((row) => (row.point.status === "READY" || row.point.status === "HISTORICAL_PREVIEW") && finite(row.point.s95))
         .map(({ time }) => ({ time, value: 1.5 })),
-      scoreCriticalLowerData: chartRows.filter((row) => row.point.status === "READY" && finite(row.point.s95))
+      scoreCriticalLowerData: chartRows.filter((row) => (row.point.status === "READY" || row.point.status === "HISTORICAL_PREVIEW") && finite(row.point.s95))
         .map(({ time }) => ({ time, value: -1.5 })),
       timeline,
       firstTime: timeline[0] ?? null,
@@ -863,6 +868,9 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   const zTimeDomainRef = useRef<ISeriesApi<"Line"> | null>(null);
   const timeDomainRef = useRef<UTCTimestamp[]>([]);
   const suppressTimeSyncRef = useRef(false);
+  const onNeedOlderHistoryRef = useRef(onNeedOlderHistory);
+  const userPointerActiveRef = useRef(false);
+  const lastOlderRequestBoundaryRef = useRef<number | null>(null);
   const baseSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const expectedSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const observedSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
@@ -906,6 +914,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
   }, [logScale]);
 
   useEffect(() => {
+    onNeedOlderHistoryRef.current = onNeedOlderHistory;
+  }, [onNeedOlderHistory]);
+
+  useEffect(() => {
     dataByTimeRef.current = new Map(chartPoints.map((point) => [Number(toChartTime(point.timestamp_ms)), point]));
     latestPointRef.current = latest ?? null;
     latestTimestampRef.current = latestTimestamp;
@@ -922,6 +934,18 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       setSelectedTimestampMs(latestTimestamp > 0 ? latestTimestamp : null);
     }
   }, [chartPoints, latest, latestTimestamp]);
+
+  useEffect(() => {
+    const firstTimestampMs = chartInput.firstTime === null ? null : Number(chartInput.firstTime) * 1000;
+    if (firstTimestampMs !== null && Number.isSafeInteger(firstTimestampMs)) {
+      const lastRequested = lastOlderRequestBoundaryRef.current;
+      if (lastRequested !== null && firstTimestampMs < lastRequested - 1_000) {
+        // A successful prepend extended the domain; the next drag may request
+        // the page immediately preceding this new boundary.
+        lastOlderRequestBoundaryRef.current = null;
+      }
+    }
+  }, [chartInput.firstTime]);
 
   useEffect(() => {
     const mainNode = mainContainerRef.current;
@@ -1116,13 +1140,33 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     bandPrimitiveRef.current = bandPrimitive;
 
     let syncingTimeRange = false;
+    const maybeRequestOlderHistory = (source: IChartApi) => {
+      if (!userPointerActiveRef.current || suppressTimeSyncRef.current) return;
+      const range = source.timeScale().getVisibleLogicalRange();
+      const timeline = timeDomainRef.current;
+      if (!range || timeline.length < 2) return;
+      // Prefetch before the user reaches the hard left edge. This gives the
+      // SQLite page request time to finish while preserving native chart drag.
+      const prefetchThreshold = Math.min(40, Math.max(8, timeline.length * 0.05));
+      if (Number(range.from) > prefetchThreshold) return;
+      const firstTimestampMs = Number(timeline[0]) * 1000;
+      if (!Number.isSafeInteger(firstTimestampMs) || firstTimestampMs <= 0) return;
+      const lastRequested = lastOlderRequestBoundaryRef.current;
+      if (lastRequested !== null && firstTimestampMs >= lastRequested - 1_000) return;
+      lastOlderRequestBoundaryRef.current = firstTimestampMs;
+      const seriesId = String(series.series_id || "").trim();
+      if (seriesId) onNeedOlderHistoryRef.current?.(seriesId, firstTimestampMs);
+    };
     const syncRange = (source: IChartApi, target: IChartApi) => {
       if (syncingTimeRange || suppressTimeSyncRef.current) return;
       const range = source.timeScale().getVisibleLogicalRange();
       const current = target.timeScale().getVisibleLogicalRange();
       if (!range) return;
       if (current && Math.abs(Number(current.from) - Number(range.from)) < 0.001 &&
-          Math.abs(Number(current.to) - Number(range.to)) < 0.001) return;
+          Math.abs(Number(current.to) - Number(range.to)) < 0.001) {
+        maybeRequestOlderHistory(source);
+        return;
+      }
       syncingTimeRange = true;
       try {
         // Both charts are anchored to the same complete timestamp domain, so
@@ -1131,17 +1175,18 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       } finally {
         syncingTimeRange = false;
       }
+      maybeRequestOlderHistory(source);
     };
     const syncMainRange = () => syncRange(main, zChart);
     const syncZRange = () => syncRange(zChart, main);
     main.timeScale().subscribeVisibleLogicalRangeChange(syncMainRange);
     zChart.timeScale().subscribeVisibleLogicalRangeChange(syncZRange);
 
-    // Lightweight Charts does not expose whether a visible-range change came
-    // from a user gesture or a programmatic update. Detect actual wheel/drag
-    // gestures at the chart containers so live data does not reset a manually
-    // zoomed or panned operator view back to Fit.
+    // Detect native mouse/touch drags on either Lightweight Charts canvas.
+    // The range-change callback may run before a bubbled pointermove reaches
+    // this container, so we also check the boundary immediately after movement.
     const pointerStarts = new Map<number, { x: number; y: number }>();
+    let mouseDragStart: { x: number; y: number } | null = null;
     const markManualRange = () => {
       fitModeRef.current = false;
       setRangePreset("custom");
@@ -1149,24 +1194,65 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     const onWheel = () => markManualRange();
     const onPointerDown = (event: PointerEvent) => {
       if (event.button !== 0 && event.pointerType !== "touch") return;
+      userPointerActiveRef.current = true;
       pointerStarts.set(event.pointerId, { x: event.clientX, y: event.clientY });
     };
-    const onPointerMove = (event: PointerEvent) => {
+    const onPointerMove = (source: IChartApi) => (event: PointerEvent) => {
       const start = pointerStarts.get(event.pointerId);
       if (!start) return;
       if (Math.hypot(event.clientX - start.x, event.clientY - start.y) >= 3) {
         pointerStarts.delete(event.pointerId);
         markManualRange();
+        maybeRequestOlderHistory(source);
       }
     };
-    const onPointerEnd = (event: PointerEvent) => pointerStarts.delete(event.pointerId);
-    for (const node of [mainNode, zNode]) {
+    const onPointerEnd = (event: PointerEvent) => {
+      pointerStarts.delete(event.pointerId);
+      if (!pointerStarts.size && !mouseDragStart) {
+        userPointerActiveRef.current = false;
+        // Allow another drag to retry if a page was empty or a request failed.
+        lastOlderRequestBoundaryRef.current = null;
+      }
+    };
+    const onMouseDown = (event: MouseEvent) => {
+      if (event.button !== 0) return;
+      userPointerActiveRef.current = true;
+      mouseDragStart = { x: event.clientX, y: event.clientY };
+    };
+    const onMouseMove = (source: IChartApi) => (event: MouseEvent) => {
+      if (!mouseDragStart) return;
+      if (Math.hypot(event.clientX - mouseDragStart.x, event.clientY - mouseDragStart.y) >= 3) {
+        mouseDragStart = null;
+        markManualRange();
+        maybeRequestOlderHistory(source);
+      }
+    };
+    const onMouseUp = () => {
+      mouseDragStart = null;
+      if (!pointerStarts.size) {
+        userPointerActiveRef.current = false;
+        lastOlderRequestBoundaryRef.current = null;
+      }
+    };
+    const mainPointerMove = onPointerMove(main);
+    const zPointerMove = onPointerMove(zChart);
+    const mainMouseMove = onMouseMove(main);
+    const zMouseMove = onMouseMove(zChart);
+    for (const [node, pointerMove, mouseMove] of [
+      [mainNode, mainPointerMove, mainMouseMove],
+      [zNode, zPointerMove, zMouseMove],
+    ] as const) {
       node.addEventListener("wheel", onWheel, { passive: true });
       node.addEventListener("pointerdown", onPointerDown, { passive: true });
-      node.addEventListener("pointermove", onPointerMove, { passive: true });
+      node.addEventListener("pointermove", pointerMove, { passive: true });
       node.addEventListener("pointerup", onPointerEnd, { passive: true });
       node.addEventListener("pointercancel", onPointerEnd, { passive: true });
+      node.addEventListener("mousedown", onMouseDown, { passive: true });
+      node.addEventListener("mousemove", mouseMove, { passive: true });
+      node.addEventListener("mouseup", onMouseUp, { passive: true });
     }
+    window.addEventListener("mouseup", onMouseUp, true);
+    window.addEventListener("pointerup", onPointerEnd, true);
 
     let crosshairSync = false;
     const mainCrosshair = (param: MouseEventParams<Time>) => {
@@ -1233,14 +1319,24 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       zChart.unsubscribeCrosshairMove(zCrosshair);
       main.timeScale().unsubscribeVisibleLogicalRangeChange(syncMainRange);
       zChart.timeScale().unsubscribeVisibleLogicalRangeChange(syncZRange);
-      for (const node of [mainNode, zNode]) {
+      for (const [node, pointerMove, mouseMove] of [
+        [mainNode, mainPointerMove, mainMouseMove],
+        [zNode, zPointerMove, zMouseMove],
+      ] as const) {
         node.removeEventListener("wheel", onWheel);
         node.removeEventListener("pointerdown", onPointerDown);
-        node.removeEventListener("pointermove", onPointerMove);
+        node.removeEventListener("pointermove", pointerMove);
         node.removeEventListener("pointerup", onPointerEnd);
         node.removeEventListener("pointercancel", onPointerEnd);
+        node.removeEventListener("mousedown", onMouseDown);
+        node.removeEventListener("mousemove", mouseMove);
+        node.removeEventListener("mouseup", onMouseUp);
       }
+      window.removeEventListener("mouseup", onMouseUp, true);
+      window.removeEventListener("pointerup", onPointerEnd, true);
       pointerStarts.clear();
+      mouseDragStart = null;
+      userPointerActiveRef.current = false;
       expected.detachPrimitive(bandPrimitive);
       main.remove();
       zChart.remove();

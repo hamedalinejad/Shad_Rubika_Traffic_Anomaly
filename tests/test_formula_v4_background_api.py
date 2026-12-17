@@ -46,7 +46,7 @@ class FormulaV4BackgroundApiTests(unittest.TestCase):
                     "series_id": "SHAD_RUBIKA_SESSIONS",
                 }
             }
-            lock = live_formula._formula_v4_live_process_lock(root, registry)
+            lock = live_formula._formula_v4_live_process_lock(root, registry, "SHAD_RUBIKA_SESSIONS")
             with lock:
                 lock_path = (
                     root / "data" / "graphs" / ".locks"
@@ -274,6 +274,72 @@ class FormulaV4BackgroundApiTests(unittest.TestCase):
             self.assertEqual(saved["status"], "failed")
             self.assertEqual(saved["stage"], "worker_lost_while_waiting")
             self.assertIn("Start a new Baseline run", saved["fatal_error"])
+
+
+    def test_historical_preview_only_never_starts_live_formula_or_mutates_checkpoint(self):
+        series_id = "SHAD_RUBIKA_SESSIONS"
+        payload = {"series_timestamps": {series_id: [1_700_000_000_000]}}
+        saved_preview = {
+            series_id: {
+                "historical_artifact_points": [{
+                    "timestamp_ms": 1_700_000_000_000,
+                    "expected": 123.0,
+                    "lower_95": 100.0,
+                    "upper_95": 150.0,
+                    "s95": 0.25,
+                    "status": "READY",
+                }],
+                "historical_artifact_source": "historical_artifact_preview",
+                "historical_artifact_id": "2026-12-01/run-1",
+                "historical_artifact_reset": False,
+                "historical_artifact_state": "current",
+                "historical_artifact_compatibility": {
+                    "compatible": True,
+                    "display_overlay_allowed": True,
+                },
+            }
+        }
+        with patch.object(
+            baseline_builder,
+            "_shadow_historical_preview_items",
+            return_value=saved_preview,
+        ), patch.object(
+            baseline_builder,
+            "build_live_formula_v3_shadow",
+            side_effect=AssertionError("historical preview must not invoke the Live model"),
+        ):
+            result = baseline_builder._shadow_historical_preview_payload(payload)
+
+        self.assertEqual(result["mode"], "historical_preview_only")
+        self.assertEqual(result["calculation_status"], "completed")
+        item = result["items"][series_id]
+        self.assertEqual(item["status"], "historical_preview")
+        self.assertEqual(item["historical_artifact_points"][0]["expected"], 123.0)
+        self.assertEqual(item["historical_artifact_id"], "2026-12-01/run-1")
+
+    def test_historical_artifact_range_reader_can_read_early_window(self):
+        with tempfile.TemporaryDirectory() as temp:
+            artifact = Path(temp) / "baseline.csv"
+            first = 1_700_000_000_000
+            later = first + 20 * 86_400_000
+            artifact.write_text(
+                "timestamp_ms,expected,lower_50,upper_50,lower_80,upper_80,lower_95,upper_95,s95,status,value_raw\n"
+                f"{first},123,110,130,100,140,90,150,0.25,READY,121\n"
+                f"{later},456,440,470,420,480,400,500,0.5,READY,450\n",
+                encoding="utf-8",
+            )
+            rows = baseline_builder._read_shadow_artifact_range(
+                artifact,
+                lower_ms=first,
+                upper_ms=first + 120_000,
+                expected_is_log1p=False,
+                artifact_schema_version=3,
+            )
+
+        self.assertIn(first, rows)
+        self.assertNotIn(later, rows)
+        self.assertEqual(rows[first]["expected"], 123.0)
+        self.assertEqual(rows[first]["actual"], 121.0)
 
     def test_previous_revision_preview_cannot_be_ready_or_alert(self):
         completed = {

@@ -70,8 +70,22 @@ function linePath(points: OverviewPoint[], start: number, end: number, top: numb
 }
 
 export function HistoryNavigator({ overview, selectedFromMs, selectedToMs, onSelectWindowEnd }: Props) {
-  const start = overview.window_start_ms;
-  const end = overview.window_end_ms;
+  // Use the real retained-data coverage rather than allowing the slider to
+  // travel through empty parts of the nominal 90-day query window.
+  const storedStarts = overview.series
+    .map((item) => Number(item.source_audit?.source_timestamp_min_ms))
+    .filter((value) => Number.isFinite(value) && value > 0);
+  const storedEnds = overview.series
+    .map((item) => Number(item.source_audit?.source_timestamp_max_ms))
+    .filter((value) => Number.isFinite(value) && value > 0);
+  const start = Math.max(
+    overview.window_start_ms,
+    storedStarts.length ? Math.min(...storedStarts) : overview.window_start_ms,
+  );
+  const end = Math.min(
+    overview.window_end_ms,
+    storedEnds.length ? Math.max(...storedEnds) : overview.window_end_ms,
+  );
   const duration = Math.max(120_000, selectedToMs - selectedFromMs);
   const minEnd = Math.min(end, start + duration);
   const maxEnd = Math.max(minEnd, end);
@@ -118,6 +132,12 @@ export function HistoryNavigator({ overview, selectedFromMs, selectedToMs, onSel
         <span><b>Traffic stored:</b> {coverageLabel(traffic)}</span>
       </div>
       <div className="shad-history-navigator-slider">
+        <button
+          type="button"
+          disabled={maxEnd <= minEnd || clampEnd(draftEnd) <= minEnd + 120_000}
+          onClick={() => { const oldestEnd = minEnd; setDraftEnd(oldestEnd); onSelectWindowEnd(oldestEnd); }}
+          title="Load the oldest retained time window"
+        >Oldest</button>
         <span>{iranTime(selectedStart)}</span>
         <input
           type="range"
@@ -126,13 +146,19 @@ export function HistoryNavigator({ overview, selectedFromMs, selectedToMs, onSel
           step={120_000}
           value={clampEnd(draftEnd)}
           disabled={maxEnd <= minEnd}
-          aria-label="Move the selected chart window across the 90-day history"
+          aria-label="Move the selected chart window across retained 90-day history"
           onChange={(event) => setDraftEnd(Number(event.target.value))}
           onPointerUp={commit}
           onKeyUp={commit}
           onBlur={commit}
         />
         <span>{iranTime(clampEnd(draftEnd))}</span>
+        <button
+          type="button"
+          disabled={maxEnd <= minEnd || clampEnd(draftEnd) >= maxEnd - 120_000}
+          onClick={() => { setDraftEnd(maxEnd); onSelectWindowEnd(maxEnd); }}
+          title="Return to the latest retained time window"
+        >Latest</button>
       </div>
       <div className="shad-history-navigator-foot">
         Selected interval: {duration >= 86_400_000

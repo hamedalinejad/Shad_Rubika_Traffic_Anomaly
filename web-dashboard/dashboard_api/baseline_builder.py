@@ -1562,6 +1562,110 @@ def _read_shadow_artifact_tail(
     return rows_by_timestamp
 
 
+
+def _read_shadow_artifact_range(
+    artifact: Path,
+    *,
+    lower_ms: int,
+    upper_ms: int,
+    expected_is_log1p: bool,
+    artifact_schema_version: int = 1,
+) -> dict[int, dict[str, Any]]:
+    """Read only the requested historical window from a verified CSV artifact.
+
+    Unlike the small in-memory live-tail cache, this reader can retrieve any
+    timestamp in the completed 91-day Baseline artifact without truncating the
+    result to its newest seven days. It streams the CSV and retains only the
+    requested interval plus the preceding-week values needed by the benchmark.
+    """
+    if upper_ms < lower_ms:
+        return {}
+    required = {
+        "timestamp_ms", "expected", "lower_50", "upper_50",
+        "lower_80", "upper_80", "status",
+    }
+    if int(artifact_schema_version) >= 3:
+        required.update({"lower_95", "upper_95", "s95"})
+    else:
+        required.add("z")
+
+    requested: dict[int, dict[str, Any]] = {}
+    raw_values_by_timestamp: dict[int, float] = {}
+    previous_week_start = int(lower_ms) - 7 * 86_400_000
+    read_upper = int(upper_ms) + 120_000
+    with artifact.open("r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
+            raise BaselineStudioError("Formula V4 artifact does not match its declared chart schema.")
+        field_names = set(reader.fieldnames)
+        has_raw_values = "value_raw" in field_names
+        for row in reader:
+            try:
+                timestamp = int(float(row.get("timestamp_ms") or ""))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if timestamp < previous_week_start or timestamp > read_upper:
+                continue
+
+            raw_value: float | None = None
+            if has_raw_values:
+                try:
+                    candidate = float(row.get("value_raw")) if row.get("value_raw") not in (None, "") else None
+                except (TypeError, ValueError, OverflowError):
+                    candidate = None
+                if candidate is not None and math.isfinite(candidate):
+                    raw_value = candidate
+                    raw_values_by_timestamp[timestamp] = candidate
+
+            if timestamp < int(lower_ms) - 120_000:
+                continue
+            point: dict[str, Any] = {
+                "timestamp_ms": timestamp,
+                "status": str(row.get("status") or ""),
+                "actual": raw_value,
+            }
+            for key in (
+                "expected", "lower_50", "upper_50", "lower_80", "upper_80",
+                "lower_95", "upper_95", "s95", "z",
+            ):
+                try:
+                    number = float(row.get(key)) if row.get(key) not in (None, "") else None
+                except (TypeError, ValueError, OverflowError):
+                    number = None
+                if key == "expected" and number is not None and math.isfinite(number) and expected_is_log1p:
+                    try:
+                        number = math.expm1(number)
+                    except OverflowError:
+                        number = None
+                point[key] = number if number is not None and math.isfinite(number) else None
+
+            for key in (
+                "expected_log1p", "value_log1p", "base", "level", "sigma",
+                "residual", "clean_residual", "m50", "m80",
+                "reference_count", "reference_week_count",
+                "level_sample_count", "calibration_sample_count",
+            ):
+                if key not in field_names:
+                    continue
+                try:
+                    number = float(row.get(key)) if row.get(key) not in (None, "") else None
+                except (TypeError, ValueError, OverflowError):
+                    number = None
+                if number is not None and math.isfinite(number):
+                    point[key] = int(number) if key in {
+                        "reference_count", "reference_week_count",
+                        "level_sample_count", "calibration_sample_count",
+                    } else number
+                else:
+                    point[key] = None
+            requested[timestamp] = point
+
+    for timestamp, point in requested.items():
+        point["benchmark_last_week"] = raw_values_by_timestamp.get(
+            timestamp - 7 * 86_400_000
+        )
+    return requested
+
 def _shadow_historical_preview_items(
     payload: dict[str, Any],
     series_ids: list[str],
@@ -1646,6 +1750,8 @@ def _shadow_historical_preview_items(
                 or folder.casefold() != expected_folder.casefold()
             ):
                 continue
+            upper_ms = upper_by_series[series_id]
+            lower_ms = lower_by_series[series_id]
             try:
                 artifact = _resolve_formula_artifact(panel)
                 artifact_manifest = _read_formula_candidate_manifest(panel, artifact)
@@ -1664,18 +1770,17 @@ def _shadow_historical_preview_items(
                 if schema_version != current_schema_version:
                     stale_reasons.setdefault(series_id, "Saved Baseline uses an older artifact schema; rebuild the historical Baseline.")
                     continue
-                rows_by_timestamp = _read_shadow_artifact_tail(
+                rows_by_timestamp = _read_shadow_artifact_range(
                     artifact,
+                    lower_ms=lower_ms - 120_000,
+                    upper_ms=upper_ms + 120_000,
                     expected_is_log1p=schema_version < 2,
                     artifact_schema_version=schema_version,
-                    artifact_sha256=str(artifact_manifest.get("artifact_sha256") or ""),
                 )
             except (BaselineStudioError, OSError, csv.Error, UnicodeError, TypeError, ValueError) as exc:
                 stale_reasons.setdefault(series_id, f"Saved Baseline artifact could not be verified: {type(exc).__name__}: {exc}")
                 continue
 
-            upper_ms = upper_by_series[series_id]
-            lower_ms = lower_by_series[series_id]
             historical_points = sorted(
                 (
                     dict(point)
@@ -1750,6 +1855,74 @@ def _shadow_historical_preview_items(
             }
     return previews
 
+
+
+def _shadow_historical_preview_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return saved historical Baseline points without starting Formula V4 Live.
+
+    This endpoint is used when the operator drags the chart into older data.
+    It reads immutable, completed walk-forward artifacts only; it never invokes
+    the Live evaluator and therefore cannot change the Live checkpoint/cache.
+    """
+    requested = payload.get("series_timestamps")
+    if not isinstance(requested, dict) or not requested:
+        raise BaselineStudioError("series_timestamps must be a non-empty object.")
+    if len(requested) > 2:
+        raise BaselineStudioError("Historical preview accepts only the two Shad/Rubika Formula V4 series.")
+
+    allowed = {"SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC"}
+    normalized: dict[str, list[int]] = {}
+    total = 0
+    for raw_series_id, raw_values in requested.items():
+        series_id = str(raw_series_id or "").strip()
+        if series_id not in allowed:
+            raise BaselineStudioError(f"Historical preview does not support Series ID: {series_id or 'missing'}.")
+        if not isinstance(raw_values, list):
+            raise BaselineStudioError(f"Historical timestamps for {series_id} must be an array.")
+        if len(raw_values) > 10_000:
+            raise BaselineStudioError(f"Too many historical timestamps requested for {series_id}.")
+        values: list[int] = []
+        seen: set[int] = set()
+        for raw in raw_values:
+            if isinstance(raw, bool):
+                continue
+            try:
+                value = int(raw)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if value <= 0 or value in seen:
+                continue
+            seen.add(value)
+            values.append(value)
+        if values:
+            normalized[series_id] = sorted(values)
+            total += len(values)
+    if not normalized:
+        raise BaselineStudioError("No valid historical timestamps were supplied.")
+    if total > 20_000:
+        raise BaselineStudioError("At most 20,000 historical timestamps may be requested per preview.")
+
+    normalized_payload = {"series_timestamps": normalized}
+    previews = _shadow_historical_preview_items(
+        normalized_payload,
+        sorted(normalized),
+    )
+    items: dict[str, Any] = {}
+    for series_id in normalized:
+        preview = dict(previews.get(series_id) or {})
+        points = preview.get("historical_artifact_points") or []
+        items[series_id] = {
+            "status": "historical_preview" if points else "historical_preview_unavailable",
+            "source": "saved_walk_forward_artifact",
+            "points": [],
+            **preview,
+        }
+    return {
+        "ok": True,
+        "mode": "historical_preview_only",
+        "calculation_status": "completed",
+        "items": items,
+    }
 
 def _attach_shadow_historical_preview(
     response: dict[str, Any],
@@ -2716,6 +2889,16 @@ def handle_baseline_builder_get(handler, path: str, parsed, services: dict | Non
 
 
 def handle_baseline_builder_post(handler, path: str, parsed, services: dict | None = None) -> bool:
+    if path == "/api/baselines/builder/historical-preview":
+        try:
+            payload = _body(handler, max_bytes=2 * 1024 * 1024)
+            handler.send_json(200, _shadow_historical_preview_payload(payload))
+        except BaselineStudioError as exc:
+            handler.send_json(400, {"ok": False, "error": str(exc)})
+        except Exception as exc:
+            handler.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        return True
+
     if path == "/api/baselines/builder/shadow-curves":
         try:
             payload = _body(handler, max_bytes=2 * 1024 * 1024)

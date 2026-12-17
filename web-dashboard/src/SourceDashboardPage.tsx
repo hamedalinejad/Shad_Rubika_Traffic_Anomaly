@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, RefreshCw, Search, Waves, ChevronLeft, ChevronRight, Clock3 } from "lucide-react";
-import { errorMessage, fetchBaselineCurves, fetchFormulaV3ShadowCurves, fetchFormulaV3ShadowCurvesStatus, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard, fetchSourceDashboardOverview } from "./api/client";
+import { errorMessage, fetchBaselineCurves, fetchFormulaV3ShadowCurves, fetchFormulaV3HistoricalPreview, fetchFormulaV3ShadowCurvesStatus, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard, fetchSourceDashboardOverview } from "./api/client";
 import { FormulaV3AnalysisChart } from "./FormulaV3AnalysisChart";
 import { TelemetryLineChart } from "./TelemetryLineChart";
 import { HistoryNavigator, type HistoryOverview } from "./HistoryNavigator";
@@ -371,6 +371,17 @@ function timeLabel(value: number): string {
   }).format(date);
 }
 
+function retainedHistoryStart(overview: HistoryOverview | null): number | null {
+  if (!overview) return null;
+  const starts = overview.series
+    .map((item) => Number(item.source_audit?.source_timestamp_min_ms))
+    .filter((value) => Number.isFinite(value) && value > 0);
+  return Math.max(
+    overview.window_start_ms,
+    starts.length ? Math.min(...starts) : overview.window_start_ms,
+  );
+}
+
 type BandVisibility = { outer: boolean; inner: boolean; median: boolean };
 type BaselineThresholds = { abovePercent: number | null; belowPercent: number | null };
 type ThresholdInput = { above: string; below: string };
@@ -653,6 +664,7 @@ type QueryAnalyticsProps = {
   chartRangeKey?: string;
   refreshIntervalSeconds?: number;
   formulaOnly?: boolean;
+  onNeedOlderHistory?: (seriesId: string, beforeTimestampMs: number) => void;
 };
 
 /** One independent chart per unique collected series; repeated panel references are deduplicated. */
@@ -663,6 +675,7 @@ function QueryAnalytics({
   chartRangeKey = "default",
   refreshIntervalSeconds = 30,
   formulaOnly = false,
+  onNeedOlderHistory,
 }: QueryAnalyticsProps) {
   const uniqueCards = new Map<string, { key: string; panel: DcnPanel; series: DcnSeries; panelTitles: string[] }>();
   for (const panel of panels) {
@@ -1001,7 +1014,11 @@ function QueryAnalytics({
                               : "PREVIEW NOT AVAILABLE"}
                     </span>
                   </div>
-                  <FormulaV3AnalysisChart series={series} mode={!formulaOnly && baselineSource === "formula_v3_frozen_reference" ? "frozen" : "live"} />
+                  <FormulaV3AnalysisChart
+                    series={series}
+                    mode={!formulaOnly && baselineSource === "formula_v3_frozen_reference" ? "frozen" : "live"}
+                    onNeedOlderHistory={formulaOnly ? onNeedOlderHistory : undefined}
+                  />
                   {formulaOnly && series.formula_v3_source === "collector_v4_initial_backfill_gate" && series.formula_v3_reason && (
                     <small className="query-threshold-help">{series.formula_v3_reason}</small>
                   )}
@@ -1105,6 +1122,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
   const [historyOverview, setHistoryOverview] = useState<HistoryOverview | null>(null);
   const [historyOverviewError, setHistoryOverviewError] = useState("");
   const [historyOverviewLoading, setHistoryOverviewLoading] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -1118,6 +1136,10 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
   const activeFormulaCalculationId = useRef<string | null>(null);
   const activeFormulaTimestamps = useRef<Record<string, number[]>>({});
   const dataRef = useRef<DcnPayload | null>(null);
+  const historyPageInFlightRef = useRef(false);
+  const historyPageKeysRef = useRef<Set<string>>(new Set());
+  const historyQueuedRequestsRef = useRef<Map<string, number>>(new Map());
+  const loadOlderHistoryRef = useRef<((seriesId: string, beforeTimestampMs: number) => Promise<void>) | null>(null);
   const refreshCallback = useRef<(() => Promise<void>) | null>(null);
   const componentMounted = useRef(true);
   const loadHistoryOverview = useCallback(async () => {
@@ -1137,6 +1159,180 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       setHistoryOverviewLoading(false);
     }
   }, [dashboardType, historyOverview, historyOverviewLoading]);
+
+  // Native chart drag loads exact older SQLite observations at the left edge.
+  // Pages are appended to the in-memory chart series; the database and model
+  // formulas are never modified by this display-only operation.
+  const loadOlderHistory = useCallback(async (requestedSeriesId: string, beforeTimestampMs: number) => {
+    if (dashboardType !== "shad-rubika") return;
+    if (historyPageInFlightRef.current) {
+      historyQueuedRequestsRef.current.set(String(requestedSeriesId || ""), beforeTimestampMs);
+      return;
+    }
+    const requestVersion = requestSequence.current;
+    const snapshot = dataRef.current;
+    if (!snapshot?.panels?.length) return;
+    const seriesId = String(requestedSeriesId || "").trim();
+    if (!SHAD_RUBIKA_FORMULA_SERIES_IDS.has(seriesId)) return;
+    const currentSeries = snapshot.panels
+      .flatMap((panel) => panel.series || [])
+      .find((item) => String(item.series_id || "") === seriesId);
+    if (!currentSeries) return;
+    const currentTimes = (currentSeries.points || [])
+      .map((point) => Number(point.timestamp_ms))
+      .filter((timestamp) => Number.isSafeInteger(timestamp) && timestamp > 0);
+    if (!currentTimes.length) return;
+    const currentOldest = Math.min(...currentTimes);
+    const chartBoundaryHintMs = Number.isFinite(beforeTimestampMs)
+      ? Math.floor(beforeTimestampMs)
+      : currentOldest;
+    // Use the oldest actual SQLite observation as the page boundary. The
+    // chart's shared domain can start a slot earlier because of model anchors.
+    let cursorToMs = currentOldest - 1;
+    const overviewSeries = historyOverview?.series.find((item) => item.series_id === seriesId);
+    const overviewMin = Number(overviewSeries?.source_audit?.source_timestamp_min_ms);
+    const retainedStart = Number.isSafeInteger(overviewMin) && overviewMin > 0
+      ? Math.max(historyOverview?.window_start_ms || overviewMin, overviewMin)
+      : historyOverview?.window_start_ms || (Date.now() - 90 * 86_400_000);
+    if (cursorToMs <= retainedStart + 1_000) return;
+
+    historyPageInFlightRef.current = true;
+    setHistoryLoading(true);
+    try {
+      const collectedPointsById = new Map<string, DcnPoint[]>();
+      let requestedSeriesFound = false;
+      let pagesFetched = 0;
+      const maxPagesPerGesture = 7;
+
+      // Normally the first 24-hour page contains data. If a signal has a real
+      // retention gap, continue across empty pages (bounded to seven) rather
+      // than leaving the chart permanently stuck at the same left boundary.
+      while (cursorToMs > retainedStart + 1_000 && pagesFetched < maxPagesPerGesture && !requestedSeriesFound) {
+        const pageFromMs = Math.max(retainedStart, cursorToMs - 24 * 60 * 60 * 1000);
+        if (cursorToMs <= pageFromMs + 120_000) break;
+        const pageKey = `${pageFromMs}:${cursorToMs}`;
+        if (historyPageKeysRef.current.has(pageKey)) {
+          pagesFetched += 1;
+          cursorToMs = pageFromMs - 1;
+          continue;
+        }
+        historyPageKeysRef.current.add(pageKey);
+        let olderResult: any;
+        try {
+          olderResult = await fetchSourceDashboard("shad-rubika", 1000, pageFromMs, cursorToMs);
+        } catch (reason) {
+          historyPageKeysRef.current.delete(pageKey);
+          throw reason;
+        }
+        if (!componentMounted.current || requestVersion !== requestSequence.current) return;
+        if (olderResult?.status !== "ok") {
+          historyPageKeysRef.current.delete(pageKey);
+          throw new Error(olderResult?.error || "Older stored chart history could not be loaded.");
+        }
+
+        const incomingById = new Map<string, DcnSeries>();
+        for (const panel of (olderResult.panels || []) as DcnPanel[]) {
+          for (const item of panel.series || []) {
+            const id = String(item.series_id || "").trim();
+            if (id && !incomingById.has(id)) incomingById.set(id, item);
+          }
+        }
+        for (const id of SHAD_RUBIKA_FORMULA_SERIES_IDS) {
+          const incoming = incomingById.get(id);
+          if (!incoming?.points?.length) continue;
+          collectedPointsById.set(
+            id,
+            mergeSeriesTimestampRows(id, collectedPointsById.get(id) || [], incoming.points),
+          );
+        }
+        requestedSeriesFound = (incomingById.get(seriesId)?.points || []).length > 0;
+        pagesFetched += 1;
+        cursorToMs = pageFromMs - 1;
+      }
+
+      const formulaRequests: Record<string, number[]> = {};
+      for (const [id, points] of collectedPointsById.entries()) {
+        const timestamps = [...new Set(points
+          .map((point) => Number(point.timestamp_ms))
+          .filter((timestamp) => Number.isSafeInteger(timestamp) && timestamp > 0))]
+          .sort((left, right) => left - right);
+        if (timestamps.length) formulaRequests[id] = timestamps;
+      }
+      if (!Object.keys(formulaRequests).length) return;
+
+      // Historical chart navigation is deliberately read-only for Formula V4.
+      // Fetch the already-published walk-forward artifact for these timestamps;
+      // do not enqueue old timestamps into the Live evaluator or its checkpoint.
+      let historicalPreviewItems: Record<string, any> = {};
+      let historicalPreviewError = "";
+      try {
+        const previewResponse = await fetchFormulaV3HistoricalPreview(formulaRequests);
+        if (!componentMounted.current || requestVersion !== requestSequence.current) return;
+        historicalPreviewItems = previewResponse?.items || {};
+      } catch (reason) {
+        historicalPreviewError = `Historical Baseline preview: ${errorMessage(reason)}`;
+      }
+
+      const latestSnapshot = dataRef.current || snapshot;
+      const updated: DcnPayload = {
+        ...latestSnapshot,
+        panels: latestSnapshot.panels.map((panel) => ({
+          ...panel,
+          series: (panel.series || []).map((item) => {
+            const id = String(item.series_id || "").trim();
+            const incomingPoints = collectedPointsById.get(id);
+            if (!incomingPoints?.length || !SHAD_RUBIKA_FORMULA_SERIES_IDS.has(id)) return item;
+            const mergedPoints = mergeSeriesTimestampRows(id, item.points || [], incomingPoints);
+            const addedRows = mergedPoints.length - (item.points || []).length;
+            const preview = historicalPreviewItems[id];
+            const historicalState = preview
+              ? historicalArtifactStateUpdate(item, preview)
+              : {};
+            return {
+              ...item,
+              points: mergedPoints,
+              ...historicalState,
+              source_audit: {
+                ...(item.source_audit || {}),
+                chart_history_page: {
+                  requested_boundary_ms: chartBoundaryHintMs,
+                  pages_fetched: pagesFetched,
+                  fetched_rows: incomingPoints.length,
+                  added_rows: Math.max(0, addedRows),
+                  historical_baseline_rows: Array.isArray(preview?.historical_artifact_points)
+                    ? preview.historical_artifact_points.length : 0,
+                  historical_baseline_state: preview?.historical_artifact_state || "not_requested",
+                },
+              },
+            };
+          }),
+        })),
+      };
+      dataRef.current = updated;
+      setData(updated);
+      setError(historicalPreviewError);
+    } catch (reason) {
+      if (componentMounted.current) setError(`Older chart history: ${errorMessage(reason)}`);
+    } finally {
+      historyPageInFlightRef.current = false;
+      if (componentMounted.current) {
+        setHistoryLoading(false);
+        const queued = historyQueuedRequestsRef.current.entries().next();
+        if (!queued.done) {
+          const [queuedSeriesId, queuedBoundary] = queued.value;
+          historyQueuedRequestsRef.current.delete(queuedSeriesId);
+          Promise.resolve().then(() => {
+            void loadOlderHistoryRef.current?.(queuedSeriesId, queuedBoundary);
+          });
+        }
+      }
+    }
+  }, [dashboardType, historyOverview]);
+
+  useEffect(() => {
+    loadOlderHistoryRef.current = loadOlderHistory;
+  }, [loadOlderHistory]);
+
   const formulaV4Pending = dashboardType === "shad-rubika" && (data?.panels || []).some(
     (panel) => (panel.series || []).some((series) =>
       series.formula_v3_status === "shadow_processing"
@@ -1167,6 +1363,17 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       setHistoryOverviewLoading(false);
     }
   }, [dashboardType]);
+
+  // Load the compact 90-day index automatically. It contains only downsampled
+  // navigation points; exact observations and Formula V4 values are still read
+  // for the selected window from the authoritative Hot/Cold SQLite stores.
+  // Keeping this visible by default prevents the 24-hour chart window from
+  // looking like the full extent of retained history.
+  useEffect(() => {
+    if (dashboardType === "shad-rubika" && !historyOverview && !historyOverviewLoading && !historyOverviewError) {
+      void loadHistoryOverview();
+    }
+  }, [dashboardType, historyOverview, historyOverviewLoading, historyOverviewError, loadHistoryOverview]);
   const refresh = useCallback(async () => {
     // A manual or range-change refresh takes precedence over the lightweight
     // tail poll. The tail poll will hand off once its bounded read completes.
@@ -1180,6 +1387,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
     }
     refreshInFlight.current = true;
     const requestId = ++requestSequence.current;
+    if (dashboardType === "shad-rubika") historyPageKeysRef.current.clear();
     const isShadRubika = dashboardType === "shad-rubika";
     if (isShadRubika) {
       pendingFormulaTimestamps.current = {};
@@ -1539,8 +1747,10 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
                   (point) => point.timestamp_ms < rangeFromMs || point.timestamp_ms > nowMs
                 )
               : series.points || [];
-            const mergedPoints = mergeSeriesTimestampRows(seriesId, existingPointsForMerge, incomingPoints)
-              .filter((point) => point.timestamp_ms >= rangeFromMs && point.timestamp_ms <= nowMs);
+            // Keep every already-loaded historical page. Only the incoming
+            // tail is bounded; filtering the merged result here used to erase
+            // all points older than the latest 24-hour window on each poll.
+            const mergedPoints = mergeSeriesTimestampRows(seriesId, existingPointsForMerge, incomingPoints);
             const latestVisibleTimestamp = mergedPoints.reduce(
               (maximum, point) => Math.max(maximum, Number(point.timestamp_ms) || 0),
               0,
@@ -1940,13 +2150,43 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
                 <option value="24">Last 24 hours</option>
                 <option value="168">Last 7 days</option>
               </select>
-              <button type="button" onClick={() => setRangeEndMs((value) => (value ?? Date.now()) - Number(rangeHours) * 3600000)} title="Move to the previous time window" aria-label="Previous time window"><ChevronLeft size={16} /> Earlier</button>
-              <button type="button" onClick={() => setRangeEndMs((value) => { const next = (value ?? Date.now()) + Number(rangeHours) * 3600000; return next >= Date.now() - 30000 ? null : next; })} disabled={rangeEndMs === null} title="Move to the next time window" aria-label="Next time window">Later <ChevronRight size={16} /></button>
+              <button
+                type="button"
+                onClick={() => setRangeEndMs((value) => {
+                  const duration = Number(rangeHours) * 3600000;
+                  const currentEnd = value ?? Date.now();
+                  const oldestStored = retainedHistoryStart(historyOverview);
+                  const earliestEnd = oldestStored !== null
+                    ? oldestStored + duration
+                    : currentEnd - duration;
+                  const previousEnd = currentEnd - duration;
+                  return Math.max(earliestEnd, previousEnd);
+                })}
+                disabled={Boolean(
+                  retainedHistoryStart(historyOverview) !== null
+                  && (rangeEndMs ?? Date.now()) - Number(rangeHours) * 3600000 <= Number(retainedHistoryStart(historyOverview))
+                )}
+                title="Load the immediately preceding time window from stored history"
+                aria-label="Previous time window"
+              ><ChevronLeft size={16} /> Earlier</button>
+              <button
+                type="button"
+                onClick={() => setRangeEndMs((value) => {
+                  const next = (value ?? Date.now()) + Number(rangeHours) * 3600000;
+                  return next >= Date.now() - 30000 ? null : next;
+                })}
+                disabled={rangeEndMs === null}
+                title="Move to the next time window"
+                aria-label="Next time window"
+              >Later <ChevronRight size={16} /></button>
               <button type="button" onClick={() => setRangeEndMs(null)} disabled={rangeEndMs === null} title="Return to the latest data">Latest</button>
-              {!historyOverview && (
-                <button type="button" onClick={() => void loadHistoryOverview()} disabled={historyOverviewLoading} title="Load the 90-day history navigator only when needed">
-                  <Clock3 size={14} /> {historyOverviewLoading ? "Loading history…" : "Browse 90 days"}
+              {!historyOverview && historyOverviewError && (
+                <button type="button" onClick={() => void loadHistoryOverview()} disabled={historyOverviewLoading} title="Retry loading the 90-day history index">
+                  <Clock3 size={14} /> {historyOverviewLoading ? "Loading history…" : "Retry 90-day history"}
                 </button>
+              )}
+              {!historyOverview && !historyOverviewError && historyOverviewLoading && (
+                <span className="dcn-source-note" role="status">Loading 90-day history index…</span>
               )}
             </div>
           ) : (
@@ -1960,7 +2200,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
           <button type="button" onClick={() => void refresh()} disabled={loading}><RefreshCw size={14} /> {loading ? "Refreshing…" : "Refresh"}</button>
         </div>
         {dashboardType === "shad-rubika" && (
-          <p className="dcn-source-note">Detailed chart · {rangeEndMs === null ? "latest" : "historical"} {rangeHours === "168" ? "7-day" : rangeHours === "24" ? "24-hour" : rangeHours === "12" ? "12-hour" : rangeHours === "6" ? "6-hour" : rangeHours === "1" ? "1-hour" : rangeHours === "0.25" ? "15-minute" : rangeHours + "-hour"} window from Collector V4 Hot + Cold SQLite · {timeLabel((rangeEndMs ?? Date.now()) - Number(rangeHours) * 3600000)} — {timeLabel(rangeEndMs ?? Date.now())} Iran. Formula V4 separately reads up to 91 days of stored history as causal context; use 7 days or Browse 90 days to inspect earlier observations.</p>
+          <p className="dcn-source-note">Detailed chart · {rangeEndMs === null ? "latest" : "historical"} {rangeHours === "168" ? "7-day" : rangeHours === "24" ? "24-hour" : rangeHours === "12" ? "12-hour" : rangeHours === "6" ? "6-hour" : rangeHours === "1" ? "1-hour" : rangeHours === "0.25" ? "15-minute" : rangeHours + "-hour"} initial window from Collector V4 Hot + Cold SQLite · {timeLabel((rangeEndMs ?? Date.now()) - Number(rangeHours) * 3600000)} — {timeLabel(rangeEndMs ?? Date.now())} Iran. Drag any chart left to load older exact observations automatically; all main and S95 time axes remain synchronized.{historyLoading ? " Loading older stored points…" : ""}</p>
         )}
         {dashboardType === "shad-rubika" && shadSlotAlignment && (
           <p className="dcn-source-note">SERIES SLOT ALIGNMENT · Sessions {shadSlotAlignment.sessions.toLocaleString("en-US")} slots · Traffic {shadSlotAlignment.traffic.toLocaleString("en-US")} slots · shared {shadSlotAlignment.common.toLocaleString("en-US")} · Sessions-only {shadSlotAlignment.sessionsOnly.toLocaleString("en-US")} · Traffic-only {shadSlotAlignment.trafficOnly.toLocaleString("en-US")}. Formula V4 matches observations by canonical 2-minute slot.</p>
@@ -2012,6 +2252,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
         chartRangeKey={dashboardType === "shad-rubika" ? rangeHours + ":" + (rangeEndMs ?? "latest") : "live"}
         refreshIntervalSeconds={dashboardType === "shad-rubika" ? SHAD_RUBIKA_LIVE_REFRESH_MS / 1000 : 30}
         formulaOnly={dashboardType === "shad-rubika"}
+        onNeedOlderHistory={dashboardType === "shad-rubika" ? loadOlderHistory : undefined}
       />
     </div>
   );
