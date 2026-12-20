@@ -13,7 +13,17 @@ if (!fs.existsSync(apiSource)) throw new Error(`Dashboard API package is missing
 if (!fs.existsSync(path.join(distDir, "index.html"))) throw new Error(`Vite output is missing: ${path.join(distDir, "index.html")}`);
 
 fs.copyFileSync(serverSource, path.join(distDir, "server.py"));
-fs.cpSync(apiSource, path.join(distDir, "dashboard_api"), { recursive: true });
+const distApi = path.join(distDir, "dashboard_api");
+// Replace the packaged API as a whole so removed/renamed source modules cannot
+// survive as stale copies. Python bytecode caches are never deployment assets.
+fs.rmSync(distApi, { recursive: true, force: true });
+fs.cpSync(apiSource, distApi, {
+  recursive: true,
+  filter(source) {
+    const relative = path.relative(apiSource, source);
+    return !relative.split(path.sep).includes("__pycache__") && !relative.endsWith(".pyc");
+  },
+});
 
 const sourceDashboardFiles = [
   "grafana-mci-dcn.json",
@@ -23,6 +33,7 @@ const sourceDashboardFiles = [
 ];
 const sourceDashboardRoot = path.join(projectRoot, "Other-Data");
 const sourceDashboardDir = path.join(distDir, "_server-assets", "source-dashboards");
+fs.rmSync(sourceDashboardDir, { recursive: true, force: true });
 fs.mkdirSync(sourceDashboardDir, { recursive: true });
 for (const name of sourceDashboardFiles) {
   const source = path.join(sourceDashboardRoot, name);
