@@ -685,8 +685,8 @@ export function FormulaV3AnalysisChart({ series, mode = "live", onNeedOlderHisto
   const actualTimes = (series.points || [])
     .map((point) => Number(point.timestamp_ms))
     .filter((timestamp) => Number.isFinite(timestamp) && timestamp > 0);
-  const visibleStart = actualTimes.length ? Math.min(...actualTimes) - 120_000 : 0;
-  const visibleEnd = actualTimes.length ? Math.max(...actualTimes) + 120_000 : Number.POSITIVE_INFINITY;
+  const visibleStart = actualTimes.length ? actualTimes.reduce((minimum, time) => Math.min(minimum, time), Number.POSITIVE_INFINITY) - 120_000 : 0;
+  const visibleEnd = actualTimes.length ? actualTimes.reduce((maximum, time) => Math.max(maximum, time), Number.NEGATIVE_INFINITY) + 120_000 : Number.POSITIVE_INFINITY;
   const historicalInView = !frozenMode
     ? (series.formula_v3_historical_points || []).filter((point) =>
         Number.isFinite(point.timestamp_ms)

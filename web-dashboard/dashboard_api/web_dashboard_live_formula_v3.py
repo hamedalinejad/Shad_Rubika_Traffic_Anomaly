@@ -20,7 +20,7 @@ import time
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from typing import Any
 
 from collector_v4.storage import GraphStore
@@ -74,6 +74,8 @@ _ARTIFACT_CACHE_LOCK = threading.RLock()
 _ARTIFACT_CACHE: dict[str, tuple[int, int, str, list[dict[str, Any]]]] = {}
 _CORE_BASELINE_STORE_LOCK = threading.RLock()
 _CORE_BASELINE_STORES: dict[str, tuple[Any, tuple, tuple]] = {}
+_CACHE_CONNECTION_INIT_LOCK = threading.RLock()
+_CACHE_INITIALIZED_PATHS: set[str] = set()
 
 
 def _series_build_lock(series_id: str):
@@ -625,47 +627,79 @@ def _safe_point(row: Any) -> dict[str, Any]:
             result[key] = float(value)
     return result
 
-def _cache_connection(path: Path) -> sqlite3.Connection:
+@contextmanager
+def _cache_connection(path: Path):
+    """Yield a short-lived Formula V4 cache connection and always close it.
+
+    sqlite3.Connection's context manager commits/rolls back transactions but
+    does not close the underlying file handle. This wrapper owns the complete
+    connection lifetime. Schema/WAL initialization is serialized because the
+    Sessions and Traffic workers may initialize the shared cache concurrently.
+    """
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path), timeout=60.0)
-    conn.execute("PRAGMA busy_timeout=60000")
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=FULL")
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS formula_v3_live_cache (
-            series_id TEXT PRIMARY KEY,
-            fingerprint TEXT NOT NULL,
-            points_json TEXT NOT NULL,
-            updated_at_utc TEXT NOT NULL,
-            diagnostics_json TEXT NOT NULL DEFAULT '{}'
-        )
-    """)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS formula_v4_live_checkpoint (
-            series_id TEXT PRIMARY KEY,
-            schema_version INTEGER NOT NULL,
-            model_revision INTEGER NOT NULL,
-            config_signature TEXT NOT NULL,
-            source_revision TEXT NOT NULL,
-            last_timestamp_ms INTEGER NOT NULL,
-            history_zlib BLOB NOT NULL,
-            diagnostics_json TEXT NOT NULL DEFAULT '{}',
-            updated_at_utc TEXT NOT NULL
-        )
-    """)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS formula_v4_live_checkpoint_delta (
-            series_id TEXT NOT NULL,
-            timestamp_ms INTEGER NOT NULL,
-            row_json TEXT NOT NULL,
-            PRIMARY KEY(series_id, timestamp_ms)
-        ) WITHOUT ROWID
-    """)
-    # Restart-safe migration for cache databases created by earlier V3 builds.
-    columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(formula_v3_live_cache)")}
-    if "diagnostics_json" not in columns:
-        conn.execute("ALTER TABLE formula_v3_live_cache ADD COLUMN diagnostics_json TEXT NOT NULL DEFAULT '{}'")
-    return conn
+    cache_key = str(path.resolve()).casefold()
+    try:
+        conn.execute("PRAGMA busy_timeout=60000")
+        conn.execute("PRAGMA synchronous=FULL")
+        with _CACHE_CONNECTION_INIT_LOCK:
+            if cache_key not in _CACHE_INITIALIZED_PATHS:
+                journal_mode = conn.execute("PRAGMA journal_mode").fetchone()
+                if not journal_mode or str(journal_mode[0]).casefold() != "wal":
+                    conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS formula_v3_live_cache (
+                        series_id TEXT PRIMARY KEY,
+                        fingerprint TEXT NOT NULL,
+                        points_json TEXT NOT NULL,
+                        updated_at_utc TEXT NOT NULL,
+                        diagnostics_json TEXT NOT NULL DEFAULT '{}'
+                    )
+                """)
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS formula_v4_live_checkpoint (
+                        series_id TEXT PRIMARY KEY,
+                        schema_version INTEGER NOT NULL,
+                        model_revision INTEGER NOT NULL,
+                        config_signature TEXT NOT NULL,
+                        source_revision TEXT NOT NULL,
+                        last_timestamp_ms INTEGER NOT NULL,
+                        history_zlib BLOB NOT NULL,
+                        diagnostics_json TEXT NOT NULL DEFAULT '{}',
+                        updated_at_utc TEXT NOT NULL
+                    )
+                """)
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS formula_v4_live_checkpoint_delta (
+                        series_id TEXT NOT NULL,
+                        timestamp_ms INTEGER NOT NULL,
+                        row_json TEXT NOT NULL,
+                        PRIMARY KEY(series_id, timestamp_ms)
+                    ) WITHOUT ROWID
+                """)
+                # Restart-safe migration for cache databases created by earlier builds.
+                columns = {
+                    str(row[1])
+                    for row in conn.execute("PRAGMA table_info(formula_v3_live_cache)")
+                }
+                if "diagnostics_json" not in columns:
+                    conn.execute(
+                        "ALTER TABLE formula_v3_live_cache "
+                        "ADD COLUMN diagnostics_json TEXT NOT NULL DEFAULT '{}'"
+                    )
+                conn.commit()
+                _CACHE_INITIALIZED_PATHS.add(cache_key)
+        yield conn
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except sqlite3.Error:
+            pass
+        raise
+    finally:
+        conn.close()
 
 
 def _revision_token_from_audit(graph: dict[str, Any], audit: dict[str, Any]) -> str | None:
@@ -1088,8 +1122,8 @@ def _checkpoint_prefix_is_unchanged(
     if current_first > old_last or current_last < old_last:
         return False, pd.DataFrame(), 0
 
-    # The checkpoint deliberately retains 100 days, while the dashboard asks
-    # for 100 days before the oldest displayed sample. Ignore current rows that
+    # The checkpoint deliberately retains a wider 100-day state window, while
+    # the configured model context is 91 days. Ignore current rows that
     # precede the checkpoint retention edge; they are not model state inputs.
     comparable_current = current.loc[
         (current["timestamp_ms"] >= old_first)
@@ -1141,7 +1175,7 @@ def _load_baseline_artifact_checkpoint(
 ) -> tuple[tuple[pd.DataFrame, dict[str, Any]], pd.DataFrame, int] | None:
     """Load a verified Baseline Studio artifact as a live checkpoint seed.
 
-    This avoids calculating the same 100-day Formula V4 history twice. The
+    This avoids calculating the same 91-day Formula V4 history twice. The
     artifact is accepted only when its immutable Collector V4 provenance,
     algorithm/config signatures, file hash, model schema and overlapping raw
     observations all match. Any uncertainty returns None and preserves the
@@ -2218,8 +2252,9 @@ def build_live_formula_v3_shadow(
 ) -> dict[str, dict[str, Any]]:
     """Calculate live Formula v3 points for every requested Series.
 
-    Live reads a 100-day causal context: 56 days of seasonal calibration,
-    six weeks of seasonal references, and the adaptive-Level lookback. The Baseline Studio request may separately span 90
+    Live reads the configured 91-day causal context: six weeks of seasonal
+    references, fallback/primary calibration history, and adaptive-Level lookback.
+    The Baseline Studio request may separately span 90
     days; the two history horizons are reported independently. No
     interpolation, zero-fill, or future observations are introduced. The
     derived cache remains separate from Collector V4 and survives restarts.
@@ -2227,7 +2262,7 @@ def build_live_formula_v3_shadow(
     Collector prefix is compared row-by-row before any incremental continuation.
     """
     # The paired Shad/Rubika request contains two independent graph histories.
-    # Run them concurrently so a 100-day Sessions replay cannot hold Traffic
+    # Run them concurrently so a 91-day Sessions model build cannot hold Traffic
     # behind it (or vice versa). Each child call uses its own graph lock and
     # writes only its own Series ID in the shared SQLite cache.
     paired_ids = {"SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC"}
@@ -2248,12 +2283,14 @@ def build_live_formula_v3_shadow(
                     child = future.result()
                     parallel_results[series_id] = child.get(series_id) or {
                         "status": "live_shadow_error",
+                        "source": "collector_v4_sqlite_error",
                         "reason": "Parallel Formula V4 worker returned no result for this Series.",
                         "points": [],
                     }
                 except Exception as exc:
                     parallel_results[series_id] = {
                         "status": "live_shadow_error",
+                        "source": "collector_v4_sqlite_error",
                         "reason": f"{type(exc).__name__}: {exc}",
                         "points": [],
                     }
@@ -2351,7 +2388,7 @@ def build_live_formula_v3_shadow(
                     )
                     # Most dashboard refreshes happen between Collector cycles.
                     # If neither raw store changed, serve the derived tail without
-                    # scanning the 100-day causal context or rebuilding its digest.
+                    # scanning the 91-day causal context or rebuilding its digest.
                     cached_result = _read_cached(
                         cache_path, series_id, revision_fingerprint, timestamps
                     )
@@ -2534,7 +2571,7 @@ def build_live_formula_v3_shadow(
                             continue
                 # If only new raw rows were appended, advance the durable
                 # checkpoint from the small tail instead of rereading and
-                # comparing the complete 100-day history on every Collector cycle.
+                # comparing the complete 91-day model context on every Collector cycle.
                 if revision_token is not None:
                     stale_checkpoint = _read_checkpoint(
                         cache_path, series_id, config_signature
@@ -3101,6 +3138,7 @@ def build_live_formula_v3_shadow(
             except Exception as exc:
                 results[series_id] = {
                     "status": "live_shadow_error",
+                    "source": "collector_v4_sqlite_error",
                     "reason": f"{type(exc).__name__}: {exc}",
                     "frozen_reference_points": frozen_points,
                     "frozen_reference_meta": frozen_meta,

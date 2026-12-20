@@ -1182,7 +1182,7 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       .map((point) => Number(point.timestamp_ms))
       .filter((timestamp) => Number.isSafeInteger(timestamp) && timestamp > 0);
     if (!currentTimes.length) return;
-    const currentOldest = Math.min(...currentTimes);
+    const currentOldest = currentTimes.reduce((minimum, time) => Math.min(minimum, time), Number.POSITIVE_INFINITY);
     const chartBoundaryHintMs = Number.isFinite(beforeTimestampMs)
       ? Math.floor(beforeTimestampMs)
       : currentOldest;

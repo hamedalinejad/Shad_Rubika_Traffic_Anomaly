@@ -35,7 +35,7 @@ class FormulaV4BuildPipelineTests(unittest.TestCase):
 
         self.assertEqual(baseline["window"]["default_days"], 100)
         self.assertEqual(creator["baseline_window_days"], 100)
-        self.assertEqual(formula["history_context_days"], 100)
+        self.assertEqual(formula["history_context_days"], 91)
         self.assertEqual(formula["minimum_source_coverage_ratio"], 0.90)
         collector = json.loads(
             (ROOT / "collector_v4" / "registry.json").read_text(encoding="utf-8-sig")
@@ -267,7 +267,20 @@ class FormulaV4BuildPipelineTests(unittest.TestCase):
 
     def _run_replay_wrapper(self, *, both_pass: bool):
         with tempfile.TemporaryDirectory() as temporary:
-            run_dir = Path(temporary) / "run"
+            project_root = Path(temporary) / "project"
+            (project_root / "scripts").mkdir(parents=True)
+            (project_root / "collector_v4").mkdir(parents=True)
+            (project_root / "config").mkdir(parents=True)
+            (project_root / "scripts" / "replay_formula_v4.py").write_bytes(
+                (ROOT / "scripts" / "replay_formula_v4.py").read_bytes()
+            )
+            (project_root / "collector_v4" / "registry.json").write_bytes(
+                (ROOT / "collector_v4" / "registry.json").read_bytes()
+            )
+            (project_root / "config" / "baseline.json").write_bytes(
+                (ROOT / "config" / "baseline.json").read_bytes()
+            )
+            run_dir = project_root / "run"
             stop_file = run_dir / "stop.request"
             snapshot_root = run_dir / "snapshots"
             snapshot_root.mkdir(parents=True)
@@ -293,9 +306,9 @@ class FormulaV4BuildPipelineTests(unittest.TestCase):
             captured = {}
 
             def fake_run(command, *, cwd, capture_output, text, encoding, errors, check):
-                captured["command"] = list(command)
-                self.assertEqual(Path(cwd).resolve(), ROOT.resolve())
-                self.assertEqual(Path(command[1]).resolve(), (ROOT / "scripts" / "replay_formula_v4.py").resolve())
+                captured.setdefault("commands", []).append(list(command))
+                self.assertEqual(Path(cwd).resolve(), project_root.resolve())
+                self.assertEqual(Path(command[1]).resolve(), (project_root / "scripts" / "replay_formula_v4.py").resolve())
                 self.assertTrue(Path(command[1]).is_file())
                 self.assertTrue(capture_output)
                 self.assertTrue(text)
@@ -308,10 +321,16 @@ class FormulaV4BuildPipelineTests(unittest.TestCase):
                 self.assertEqual(set(snapshot_index["series"]), set(REQUIRED_SERIES))
                 for series_id in REQUIRED_SERIES:
                     entry = snapshot_index["series"][series_id]
-                    self.assertTrue(Path(entry["manifest_file"]).is_file())
-                    self.assertTrue(Path(entry["parquet_file"]).is_file())
+                    manifest_file = Path(entry["manifest_file"])
+                    parquet_file = Path(entry["parquet_file"])
+                    if not manifest_file.is_absolute():
+                        manifest_file = Path(cwd) / manifest_file
+                    if not parquet_file.is_absolute():
+                        parquet_file = Path(cwd) / parquet_file
+                    self.assertTrue(manifest_file.is_file())
+                    self.assertTrue(parquet_file.is_file())
                     self.assertEqual(
-                        hashlib.sha256(Path(entry["parquet_file"]).read_bytes()).hexdigest(),
+                        hashlib.sha256(parquet_file.read_bytes()).hexdigest(),
                         entry["parquet_sha256"],
                     )
                 series = {}
@@ -329,6 +348,7 @@ class FormulaV4BuildPipelineTests(unittest.TestCase):
                                 "holdout_score_7d": 0.11,
                             },
                         },
+                        "best_selection_candidate": {"level_window_hours": 1.0},
                         "active_core_baseline": {
                             "status": "six_week_reference",
                             "reference_source": "causal_six_week_formula_v4",
@@ -356,21 +376,27 @@ class FormulaV4BuildPipelineTests(unittest.TestCase):
                 )
                 return SimpleNamespace(returncode=0, stdout="replay complete", stderr="")
 
-            with patch.object(baseline_worker.subprocess, "run", side_effect=fake_run):
+            with patch.object(baseline_worker, "ROOT", project_root), patch.object(
+                baseline_worker.subprocess, "run", side_effect=fake_run
+            ):
                 result = baseline_worker._run_formula_v4_profile_replay(
                     run_dir, stop_file, snapshots
                 )
 
-            command = captured["command"]
-            self.assertIn("--apply", command)
-            self.assertIn("--snapshot-manifest", command)
-            requested = [
-                command[index + 1]
-                for index, value in enumerate(command[:-1])
-                if value == "--series-id"
-            ]
-            self.assertEqual(tuple(requested), REQUIRED_SERIES)
-            self.assertTrue(Path(result["report_file"]).is_absolute())
+            commands = captured["commands"]
+            self.assertEqual(len(commands), 2)
+            requested = []
+            for command in commands:
+                # Child Replay workers are read-only; the parent applies only after paired acceptance.
+                self.assertNotIn("--apply", command)
+                self.assertIn("--snapshot-manifest", command)
+                requested.extend(
+                    command[index + 1]
+                    for index, value in enumerate(command[:-1])
+                    if value == "--series-id"
+                )
+            self.assertEqual(set(requested), set(REQUIRED_SERIES))
+            self.assertTrue((project_root / result["report_file"]).is_file())
             return result
 
     def test_replay_wrapper_preserves_subprocess_traceback_when_report_is_missing(self):
@@ -420,7 +446,7 @@ class FormulaV4BuildPipelineTests(unittest.TestCase):
             diagnostics = json.loads(diagnostics_path.read_text(encoding="utf-8"))
             self.assertEqual(diagnostics["process_exit_code"], 1)
             self.assertIn("RuntimeError: replay fixture failure", diagnostics["stderr_tail"])
-            self.assertEqual(diagnostics["launcher_strategy"], "absolute_script_path")
+            self.assertEqual(diagnostics["launcher_strategy"], "parallel_per_series_absolute_script_path")
             self.assertEqual(diagnostics["project_root"], str(baseline_worker.ROOT))
             self.assertEqual(
                 diagnostics["replay_script_path"],

@@ -519,10 +519,11 @@ def candidate_level_profile(
     current_exclusion: float,
     current_minimum: int,
 ) -> tuple[float, int]:
-    """Return a comparable Level profile for one Replay window candidate."""
+    """Return the standard candidate controls for one Level window."""
     if abs(float(window_hours) - 1.0) < 1e-9:
-        # The operational 1h profile is a deliberate 45-minute evidence
-        # window with 20 accepted two-minute samples.
+        # The 1h research candidate is a deliberate 45-minute evidence
+        # window with 20 accepted two-minute samples. When this differs from
+        # the configured operational profile, both must be replayed separately.
         return 0.25, 20
     exclusion = min(float(current_exclusion), float(window_hours) / 2.0)
     available_slots = max(1.0, (float(window_hours) - exclusion) * 30.0)
@@ -532,6 +533,81 @@ def candidate_level_profile(
         else max(4, int(round(available_slots * 0.55)))
     )
     return exclusion, minimum
+
+
+def candidate_profile_specs(
+    candidate_windows: tuple[float, ...] | list[float],
+    current_window: float,
+    current_exclusion: float,
+    current_minimum: int,
+) -> list[tuple[float, float, int]]:
+    """Return unique candidates and always retain the exact configured profile.
+
+    The one-hour research candidate may intentionally use 0.25h/20 samples,
+    while a deployed one-hour profile may use different controls. The latter
+    must remain the true control in selection/holdout comparisons.
+    """
+    specs: list[tuple[float, float, int]] = []
+    for window in sorted(set(float(value) for value in candidate_windows)):
+        exclusion, minimum = candidate_level_profile(
+            window, current_window, current_exclusion, current_minimum
+        )
+        candidate = (float(window), float(exclusion), int(minimum))
+        if not any(
+            abs(candidate[0] - item[0]) < 1e-9
+            and abs(candidate[1] - item[1]) < 1e-9
+            and candidate[2] == item[2]
+            for item in specs
+        ):
+            specs.append(candidate)
+
+    current = (
+        float(current_window), float(current_exclusion), int(current_minimum)
+    )
+    if not any(
+        abs(current[0] - item[0]) < 1e-9
+        and abs(current[1] - item[1]) < 1e-9
+        and current[2] == item[2]
+        for item in specs
+    ):
+        specs.append(current)
+    return sorted(specs, key=lambda item: (item[0], item[1], item[2]))
+
+
+def _profile_key(window_hours: float, exclusion_hours: float, minimum_samples: int) -> str:
+    return (
+        f"{float(window_hours):g}h__{float(exclusion_hours):g}h__"
+        f"{int(minimum_samples)}"
+    )
+
+
+def _same_profile(
+    left: tuple[float, float, int],
+    right: tuple[float, float, int],
+) -> bool:
+    return (
+        abs(float(left[0]) - float(right[0])) < 1e-9
+        and abs(float(left[1]) - float(right[1])) < 1e-9
+        and int(left[2]) == int(right[2])
+    )
+
+
+def _attach_replay_baseline(
+    prepared: pd.DataFrame,
+    series_id: str,
+    core_baseline_store: Any | None,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Match the live Formula V4 baseline-source policy exactly."""
+    is_shad_rubika_formula = str(series_id) in {
+        "SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"
+    }
+    return _attach_active_core_baseline(
+        prepared,
+        series_id,
+        core_baseline_store,
+        use_core_baseline=not is_shad_rubika_formula,
+        allow_unactivated_candidate=not is_shad_rubika_formula,
+    )
 
 
 def build_profile(
@@ -1405,7 +1481,11 @@ def main() -> None:
         prepared = prepared.copy()
         prepared["series_id"] = series_id
         prepared = prepared.sort_values("baseline_slot_timestamp_ms").reset_index(drop=True)
-        prepared, active_baseline_meta = _attach_active_core_baseline(
+        # Replay must use the exact same seasonal-reference source as Live.
+        # Shad/Rubika Live explicitly disables Core Baseline mixing and uses
+        # the causal six-week Formula V4 reference; Replay must not tune Level
+        # profiles against a different Base source.
+        prepared, active_baseline_meta = _attach_replay_baseline(
             prepared, series_id, core_baseline_store
         )
         latest_ms = int(prepared["baseline_slot_timestamp_ms"].iloc[-1])
@@ -1427,13 +1507,21 @@ def main() -> None:
         current_exclusion = float(current.get("level_exclusion_hours", formula_cfg.get("level_exclusion_hours", 0.25)))
         current_minimum = int(current.get("minimum_level_samples", formula_cfg.get("minimum_level_samples", 60)))
         series_candidate_windows = sorted(set(candidate_windows + (current_window,)))
+        candidate_specs = candidate_profile_specs(
+            series_candidate_windows,
+            current_window,
+            current_exclusion,
+            current_minimum,
+        )
+        current_spec = (current_window, current_exclusion, current_minimum)
+        current_profile_key = _profile_key(*current_spec)
         candidates: list[dict[str, Any]] = []
-        # Keep only the current-profile model and the best eligible candidate
-        # model. Losing candidates need only their compact metrics/diagnostics;
-        # retaining five 60k-row DataFrames per child needlessly multiplies RAM.
-        candidate_frames: dict[float, pd.DataFrame] = {}
-        best_model_window: float | None = None
-        best_model_key: tuple[float, float] | None = None
+        # Keep only the exact configured profile and the best eligible profile.
+        # Profile keys include all three controls because two candidates may
+        # share a window length but use different exclusion/sample thresholds.
+        candidate_frames: dict[str, pd.DataFrame] = {}
+        best_model_profile_key: str | None = None
+        best_model_key: tuple[float, float, float, int] | None = None
 
         # Preserve the preceding fallback-calibration window so confidence and
         # alert-persistence diagnostics at the Selection boundary remain exact.
@@ -1447,11 +1535,9 @@ def main() -> None:
         )
         candidate_compute_seconds: dict[str, float] = {}
         candidate_profiles_started = time.perf_counter()
-        for window_hours in series_candidate_windows:
+        for window_hours, exclusion, minimum in candidate_specs:
             candidate_started = time.perf_counter()
-            exclusion, minimum = candidate_level_profile(
-                window_hours, current_window, current_exclusion, current_minimum
-            )
+            profile_key = _profile_key(window_hours, exclusion, minimum)
             model, metadata = build_profile(
                 prepared,
                 formula_cfg,
@@ -1468,10 +1554,15 @@ def main() -> None:
             holdout = model.loc[model["timestamp_ms"] >= holdout_start_ms]
             selection_metrics = calculate_metrics(selection)
             holdout_metrics = calculate_metrics(holdout)
-            candidate_compute_seconds[f"{window_hours:g}h"] = round(
+            candidate_compute_seconds[profile_key] = round(
                 time.perf_counter() - candidate_started, 3
             )
+            is_current = _same_profile(
+                (window_hours, exclusion, minimum), current_spec
+            )
             candidates.append({
+                "profile_key": profile_key,
+                "is_current_profile": is_current,
                 "window_hours": window_hours,
                 "exclusion_hours": exclusion,
                 "minimum_level_samples": minimum,
@@ -1479,7 +1570,6 @@ def main() -> None:
                 "holdout_7d": holdout_metrics,
                 "model_diagnostics": metadata.get("diagnostics", {}),
             })
-            is_current = abs(float(window_hours) - current_window) < 1e-9
             is_valid_candidate = bool(
                 selection_metrics["score"] is not None
                 and holdout_metrics["score"] is not None
@@ -1487,32 +1577,31 @@ def main() -> None:
                 and holdout_metrics["ready_points"] >= 50
             )
             if is_current:
-                candidate_frames[float(window_hours)] = model
-            # Match valid_candidates.sort(key=selection_28d.score) exactly;
-            # Python's stable sort keeps the first (ascending-window) candidate
-            # when selection scores tie. Holdout remains a gate, not a rank key.
+                candidate_frames[profile_key] = model
             candidate_rank = (
                 float(selection_metrics["score"]),
                 float(window_hours),
+                float(exclusion),
+                int(minimum),
             ) if is_valid_candidate else None
             if is_valid_candidate and (
                 best_model_key is None or candidate_rank < best_model_key
             ):
                 if (
-                    best_model_window is not None
-                    and abs(best_model_window - current_window) >= 1e-9
+                    best_model_profile_key is not None
+                    and best_model_profile_key != current_profile_key
                 ):
-                    candidate_frames.pop(best_model_window, None)
-                best_model_window = float(window_hours)
+                    candidate_frames.pop(best_model_profile_key, None)
+                best_model_profile_key = profile_key
                 best_model_key = candidate_rank
-                candidate_frames[best_model_window] = model
-            # The compact candidate record is retained for every window; keep
-            # only the current/best model DataFrames needed by later guardrails.
+                candidate_frames[profile_key] = model
+            # The compact candidate record is retained for every profile;
+            # only the current and best full DataFrames remain in memory.
             del model, selection, holdout, metadata
         candidate_profiles_seconds = time.perf_counter() - candidate_profiles_started
 
         current_result = next(
-            (item for item in candidates if abs(item["window_hours"] - current_window) < 1e-9),
+            (item for item in candidates if item["profile_key"] == current_profile_key),
             None,
         )
         valid_candidates = [
@@ -1522,7 +1611,12 @@ def main() -> None:
             and item["selection_28d"]["ready_points"] >= 100
             and item["holdout_7d"]["ready_points"] >= 50
         ]
-        valid_candidates.sort(key=lambda item: item["selection_28d"]["score"])
+        valid_candidates.sort(key=lambda item: (
+            item["selection_28d"]["score"],
+            item["window_hours"],
+            item["exclusion_hours"],
+            item["minimum_level_samples"],
+        ))
         best = valid_candidates[0] if valid_candidates else None
         decision = "NO_VALID_CANDIDATE"
         selected = current_result
@@ -1556,7 +1650,12 @@ def main() -> None:
                     and current_holdout["coverage_95_pct"] is not None
                     and best_holdout["coverage_95_pct"] >= current_holdout["coverage_95_pct"] - 5.0
                 )
-                if abs(best["window_hours"] - current_window) < 1e-9:
+                best_spec = (
+                    float(best["window_hours"]),
+                    float(best["exclusion_hours"]),
+                    int(best["minimum_level_samples"]),
+                )
+                if _same_profile(best_spec, current_spec):
                     decision = "KEEP_CURRENT_PROFILE"
                 elif improvement is not None and improvement >= hysteresis and holdout_guardrail:
                     selected = best
@@ -1585,7 +1684,8 @@ def main() -> None:
             # when no Core Active or unactivated Core candidate is configured.
             # The helper requires >=80% support independently in Selection and
             # Holdout, so no same-window baseline can leak future observations.
-            selected_reference_model = candidate_frames.get(float(chosen["window_hours"]))
+            chosen_profile_key = str(chosen["profile_key"])
+            selected_reference_model = candidate_frames.get(chosen_profile_key)
             active_baseline_meta = with_causal_reference_support(
                 active_baseline_meta,
                 selected_reference_model,
@@ -1622,21 +1722,21 @@ def main() -> None:
                 series_id,
                 chosen_profile,
                 selected_window_hours,
-                candidate_frames[selected_window_hours],
+                candidate_frames[chosen_profile_key],
             ))
             gc.collect()
             persistent_stress_seconds = time.perf_counter() - persistent_started
 
-            for window_hours in list(candidate_frames):
-                if float(window_hours) != selected_window_hours:
-                    del candidate_frames[window_hours]
+            for profile_key in list(candidate_frames):
+                if profile_key != chosen_profile_key:
+                    del candidate_frames[profile_key]
             gc.collect()
 
             event_stress_started = time.perf_counter()
             for scenario in ("spike_up_30", "spike_down_30", "ramp_up_30", "ramp_down_30"):
                 stress_report[scenario] = evaluate_anomaly_scenario(
                     prepared, formula_cfg, series_id, chosen_profile, scenario,
-                    baseline_model=candidate_frames[selected_window_hours],
+                    baseline_model=candidate_frames[chosen_profile_key],
                 )
                 gc.collect()
             event_stress_seconds = time.perf_counter() - event_stress_started
@@ -1651,7 +1751,7 @@ def main() -> None:
                 chosen_profile,
                 now_ms,
                 expected_lag + retry_tolerance,
-                reference_model=candidate_frames.get(selected_window_hours),
+                reference_model=candidate_frames.get(chosen_profile_key),
             )
             gc.collect()
             data_quality_seconds = time.perf_counter() - data_quality_started
@@ -1670,7 +1770,9 @@ def main() -> None:
             profile_to_store = {
                 **chosen_profile,
                 "selection_status": (
-                    "auto_replay" if profile_was_changed
+                    "blocked_stress_guardrail"
+                    if decision == "BLOCKED_STRESS_GUARDRAIL"
+                    else "auto_replay" if profile_was_changed
                     else "replay_evaluated_current"
                 ),
                 "selected_at_utc": (
@@ -1725,7 +1827,7 @@ def main() -> None:
                 },
             }
 
-            selected_model = candidate_frames.get(float(chosen["window_hours"]))
+            selected_model = candidate_frames.get(str(chosen["profile_key"]))
             if selected_model is not None:
                 time_of_day_report = analyze_tehran_time_of_day_residuals(
                     selected_model, selection_start_ms, holdout_start_ms

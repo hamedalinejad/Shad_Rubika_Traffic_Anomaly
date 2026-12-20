@@ -59,8 +59,8 @@ function linePath(points: OverviewPoint[], start: number, end: number, top: numb
   if (points.length < 2 || end <= start) return "";
   const values = points.map((point) => point.value).filter(Number.isFinite);
   if (!values.length) return "";
-  const min = Math.min(...values);
-  const max = Math.max(...values);
+  const min = values.reduce((minimum, value) => Math.min(minimum, value), Number.POSITIVE_INFINITY);
+  const max = values.reduce((maximum, value) => Math.max(maximum, value), Number.NEGATIVE_INFINITY);
   const span = Math.max(max - min, Math.abs(max) * 0.000001, 1);
   return points.reduce((path, point, index) => {
     const x = 12 + ((point.timestamp_ms - start) / (end - start)) * 936;

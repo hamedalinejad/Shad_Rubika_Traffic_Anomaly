@@ -20,7 +20,7 @@ import traceback
 import threading
 import time
 import uuid
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
@@ -475,6 +475,16 @@ def _run_formula_v4_profile_replay(
         "duration_seconds": round(time.monotonic() - replay_started_monotonic, 3),
         "snapshot_index": _provenance_path(snapshot_index_path),
         "max_parallel_series": 2,
+        "process_exit_code": next(
+            (item["process_exit_code"] for item in child_runs if item["process_exit_code"] != 0),
+            0,
+        ),
+        "stdout_tail": "\n".join(
+            f"[{item['series_id']}]\n{item['stdout_tail']}" for item in child_runs
+        )[-12000:],
+        "stderr_tail": "\n".join(
+            f"[{item['series_id']}]\n{item['stderr_tail']}" for item in child_runs
+        )[-12000:],
         "child_runs": [
             {
                 "series_id": result["series_id"],
@@ -805,7 +815,7 @@ def _prepare_formula_v4_live_checkpoints(
             else source_audits[series_id]
         )
         try:
-            with sqlite3.connect(str(cache_path)) as connection:
+            with closing(sqlite3.connect(str(cache_path), timeout=30.0)) as connection:
                 checkpoint = connection.execute(
                     """SELECT schema_version,model_revision,config_signature,
                               source_revision,last_timestamp_ms,diagnostics_json,updated_at_utc
@@ -836,7 +846,7 @@ def _prepare_formula_v4_live_checkpoints(
             cache_diagnostics = {}
 
         expected_config_signature = diagnostics.get("checkpoint_config_signature")
-        # The Collector can append rows while the 100-day model is being built.
+        # The Collector can append rows while the 91-day causal model is being built.
         # The pre-build token above is therefore not necessarily the revision
         # that the engine actually read and persisted. Validate against the
         # exact immutable source snapshot recorded by the engine/checkpoint.

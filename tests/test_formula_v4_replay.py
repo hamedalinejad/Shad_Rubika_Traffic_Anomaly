@@ -261,6 +261,32 @@ class FormulaV4ReplayTests(unittest.TestCase):
         self.assertEqual(exclusion, 0.25)
         self.assertEqual(minimum, 20)
 
+    def test_replay_candidates_keep_exact_current_profile_and_one_hour_research_profile(self):
+        specs = replay.candidate_profile_specs(
+            (0.5, 1.0, 2.0, 4.0, 6.0),
+            current_window=1.0,
+            current_exclusion=0.1,
+            current_minimum=15,
+        )
+        self.assertIn((1.0, 0.1, 15), specs)
+        self.assertIn((1.0, 0.25, 20), specs)
+        self.assertFalse(replay._same_profile((1.0, 0.25, 20), (1.0, 0.1, 15)))
+        self.assertEqual(len(specs), len(set(specs)))
+
+    def test_replay_uses_the_same_six_week_reference_policy_as_live_for_shad_rubika(self):
+        marker = (pd.DataFrame(), {"status": "not_used"})
+        with patch.object(replay, "_attach_active_core_baseline", return_value=marker) as attach:
+            replay._attach_replay_baseline(pd.DataFrame(), "SHAD_RUBIKA_TRAFFIC", object())
+        self.assertFalse(attach.call_args.kwargs["use_core_baseline"])
+        self.assertFalse(attach.call_args.kwargs["allow_unactivated_candidate"])
+
+    def test_replay_keeps_core_baseline_policy_for_non_shad_rubika_series(self):
+        marker = (pd.DataFrame(), {"status": "active"})
+        with patch.object(replay, "_attach_active_core_baseline", return_value=marker) as attach:
+            replay._attach_replay_baseline(pd.DataFrame(), "OTHER_SERIES", object())
+        self.assertTrue(attach.call_args.kwargs["use_core_baseline"])
+        self.assertTrue(attach.call_args.kwargs["allow_unactivated_candidate"])
+
 
     def test_sessions_one_pass_keeps_spike_drop_and_persistent_shift_evidence(self):
         grid_ms = 120_000

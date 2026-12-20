@@ -29,6 +29,24 @@ from dashboard_api.web_dashboard_live_formula_v3 import (
 
 
 class FormulaV3LiveShadowTests(unittest.TestCase):
+    def test_cache_connection_is_closed_after_each_context(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            cache_path = Path(temporary) / "formula_cache.sqlite"
+            with _cache_connection(cache_path) as connection:
+                connection.execute(
+                    "INSERT OR REPLACE INTO formula_v3_live_cache "
+                    "(series_id, fingerprint, points_json, updated_at_utc, diagnostics_json) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    ("TEST", "fingerprint", "[]", "2026-12-18T00:00:00Z", "{}"),
+                )
+            with self.assertRaises(sqlite3.ProgrammingError):
+                connection.execute("SELECT 1")
+            with _cache_connection(cache_path) as reopened:
+                row = reopened.execute(
+                    "SELECT fingerprint FROM formula_v3_live_cache WHERE series_id='TEST'"
+                ).fetchone()
+            self.assertEqual(row[0], "fingerprint")
+
     def test_two_minute_grid_phase_is_preserved(self):
         self.assertEqual(_slot(60_000), 60_000)
         self.assertEqual(_slot(180_000), 180_000)

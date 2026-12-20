@@ -11,6 +11,7 @@ import sys
 import time
 import threading
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -681,7 +682,7 @@ def _import_legacy_bus_history(
             return {"status": "invalid_legacy_table", "imported": 0}
 
         uri = bus_path.resolve().as_uri() + "?mode=ro"
-        with sqlite3.connect(uri, uri=True, timeout=15) as connection:
+        with closing(sqlite3.connect(uri, uri=True, timeout=15)) as connection:
             columns = {str(row[1]) for row in connection.execute(f"PRAGMA table_info([{table}])")}
             if not {"series_id", "timestamp_ms", "value"}.issubset(columns):
                 return {"status": "legacy_bus_schema_mismatch", "imported": 0}

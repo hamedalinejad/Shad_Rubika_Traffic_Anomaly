@@ -173,8 +173,8 @@ function FormulaPreviewChart({ rows }: { rows: Array<Record<string, any>> }) {
       .filter((value) => typeof value === "number" && Number.isFinite(value)) as number[],
   );
   if (!rows.length || !values.length) return <p className="baseline-muted">No finite values are available for this chart.</p>;
-  let min = Math.min(...values);
-  let max = Math.max(...values);
+  let min = values.reduce((minimum, value) => Math.min(minimum, value), Number.POSITIVE_INFINITY);
+  let max = values.reduce((maximum, value) => Math.max(maximum, value), Number.NEGATIVE_INFINITY);
   if (min === max) { min -= 1; max += 1; }
   const x = (index: number) => rows.length < 2 ? 500 : (index / (rows.length - 1)) * 1000;
   const y = (value: number | null) =>

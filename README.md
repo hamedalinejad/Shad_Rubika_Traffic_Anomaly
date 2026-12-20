@@ -9,6 +9,25 @@
 
 L1–L4 detectors و Alert lifecycle قدیمی از مسیر محصول حذف شده‌اند (`config/core.json` نسخه 3.1).
 
+## وابستگی‌های اجرایی
+
+- Python 3.10 یا جدیدتر
+- Node.js 22.12 یا جدیدتر و npm 10 یا جدیدتر برای Build رابط وب
+- نصب وابستگی‌های Python از ریشه پروژه:
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+برای اجرای تست‌های توسعه:
+
+```powershell
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+`pyarrow` وابستگی الزامی است؛ ساخت و خواندن فایل‌های Parquet در Baseline و Replay بدون آن کامل نمی‌شود. `tzdata` نیز برای شناسایی منطقه زمانی `Asia/Tehran` روی Windows نصب می‌شود.
+
 ## اجرای سرویس‌ها (Windows)
 
 اجرای هر سه سرویس:
