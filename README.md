@@ -199,3 +199,18 @@ python diagnose_collector_v4_initial_backfill.py
 ```
 
 It reports per-series metadata status, exact historical chunk-ledger counts, blocked/retry-exhausted ranges and their last errors without printing raw metric values or credentials.
+
+
+## Model Analysis Telemetry
+
+The Dashboard, Collector V4, Core worker, Baseline worker and Formula V4 Replay append a compact JSONL analysis log to:
+
+```text
+data/logs/model_analysis.jsonl
+```
+
+The log records a one-time 91-day accepted-source history snapshot for each Shad/Rubika series, incremental or corrected source points, point-in-time Formula V4 outputs (Expected, Base, Level, empirical bands, calibration quantiles and S95), five-minute model snapshots, Collector/Core cycle summaries, Baseline workflow stages, Replay candidate results, important state transitions, exceptions and process resource measurements.
+
+The telemetry is observational only. It does not change Collector data, Baseline artifacts, model checkpoints, formula parameters, readiness decisions or alert thresholds. If telemetry writing fails, production collection and model evaluation continue.
+
+The active file rotates at 100 MB and keeps up to three numbered backups. For a later model/formula review, provide `model_analysis.jsonl` and any numbered backups that exist in the same folder. `model_analysis_state.json` and `model_analysis.lock` are internal deduplication/locking files and do not need to be shared.

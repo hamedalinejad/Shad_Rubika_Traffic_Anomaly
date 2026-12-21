@@ -1143,8 +1143,66 @@ def _collect_graph_with_store(
         return False
 
 
+def _analysis_unresolved_initial_chunks(store) -> list[dict[str, Any]]:
+    """Read a small, read-only sample of unresolved historical chunks for analysis logs."""
+    if store is None:
+        return []
+    connection = None
+    try:
+        with store.data_snapshot_lock(wait_seconds=2):
+            uri = store.hot_path.as_uri() + "?mode=ro"
+            connection = sqlite3.connect(uri, uri=True, timeout=2.0)
+            connection.row_factory = sqlite3.Row
+            table = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='collection_chunks'"
+            ).fetchone()
+            if table is None:
+                return []
+            rows = connection.execute(
+                """SELECT start_ms,end_ms,status,attempts,expected_points,
+                          missing_points,off_grid_points,missing_ranges_json,
+                          last_error,updated_at_utc
+                   FROM collection_chunks
+                   WHERE historical_backfill=1 AND status!='success'
+                   ORDER BY start_ms LIMIT 50"""
+            ).fetchall()
+            result = []
+            for row in rows:
+                try:
+                    missing_ranges = json.loads(row["missing_ranges_json"] or "[]")
+                    if not isinstance(missing_ranges, list):
+                        missing_ranges = []
+                except (TypeError, ValueError):
+                    missing_ranges = []
+                result.append({
+                    "start_ms": int(row["start_ms"]),
+                    "end_ms": int(row["end_ms"]),
+                    "status": str(row["status"] or ""),
+                    "attempts": int(row["attempts"] or 0),
+                    "expected_points": int(row["expected_points"] or 0),
+                    "missing_points": int(row["missing_points"] or 0),
+                    "off_grid_points": int(row["off_grid_points"] or 0),
+                    "missing_ranges": missing_ranges[:20],
+                    "last_error": str(row["last_error"] or "")[:1000],
+                    "updated_at_utc": str(row["updated_at_utc"] or ""),
+                })
+            return result
+    except Exception:
+        return []
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception:
+                pass
+
+
 def collect_graph(cfg, graph, request_semaphore=None, recovery_semaphore=None):
     graph_id = str(graph.get("graph_id") or "unknown_graph")
+    started = time.perf_counter()
+    store = None
+    outcome = False
+    error_text = None
     try:
         store = GraphStore(graph, hot_days=int(cfg.get("hot_days", 100)), initialize=False)
         with store.single_instance_lock():
@@ -1157,22 +1215,57 @@ def collect_graph(cfg, graph, request_semaphore=None, recovery_semaphore=None):
             # read-only source import, guarded by exact series/item identity and
             # idempotent timestamps; V4 remains the only live/model read path.
             _import_legacy_bus_history(store, cfg, graph)
-            return _collect_graph_with_store(
+            outcome = bool(_collect_graph_with_store(
                 cfg, graph, store,
                 request_semaphore=request_semaphore,
                 recovery_semaphore=recovery_semaphore,
-            )
+            ))
+            return outcome
     except RuntimeError as exc:
+        error_text = f"{type(exc).__name__}: {exc}"
         print(f"SKIP {graph_id}: {exc}")
         return False
     except PermissionError as exc:
         # Keep a per-graph storage access failure visible without letting it
         # abort the scheduler or the other graph's collection cycle.
+        error_text = f"{type(exc).__name__}: {exc}"
         print(f"ERROR {graph_id}: storage permission denied: {exc}")
         return False
     except OSError as exc:
+        error_text = f"{type(exc).__name__}: {exc}"
         print(f"ERROR {graph_id}: storage I/O failure: {type(exc).__name__}: {exc}")
         return False
+    except Exception as exc:
+        error_text = f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        # A compact audit record is written beside the normal Collector logs.
+        # It is strictly read-only and fail-open: telemetry cannot change the
+        # collection outcome or block the next cycle.
+        if str(graph.get("series_id") or "") in {
+            "SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"
+        }:
+            try:
+                from core.model_analysis_telemetry import get_model_analysis_telemetry
+                metadata = {}
+                if store is not None:
+                    try:
+                        metadata = json.loads(store.metadata_path.read_text(encoding="utf-8"))
+                    except Exception:
+                        metadata = {}
+                storage_summary = metadata.get("coverage") if isinstance(metadata, dict) else None
+                unresolved_chunks = _analysis_unresolved_initial_chunks(store)
+                get_model_analysis_telemetry(PROJECT_ROOT).record_collector_cycle(
+                    graph,
+                    success=outcome,
+                    duration_seconds=time.perf_counter() - started,
+                    storage_summary=storage_summary,
+                    metadata=metadata,
+                    unresolved_chunks=unresolved_chunks,
+                    error=error_text,
+                )
+            except Exception:
+                pass
 
 
 def run_once(graph_ids=None):

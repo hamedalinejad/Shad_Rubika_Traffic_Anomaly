@@ -1426,6 +1426,34 @@ def main() -> None:
     output_dir = ROOT / args.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    telemetry = None
+    formula_config_sha256 = None
+    try:
+        from core.model_analysis_telemetry import get_model_analysis_telemetry
+        telemetry = get_model_analysis_telemetry(ROOT)
+        from collector_v4.baseline_source import formula_v4_model_config_sha256
+        formula_config_sha256 = formula_v4_model_config_sha256(formula_cfg)
+        for sid in requested:
+            telemetry.record_config(sid, formula_cfg, formula_config_sha256)
+        telemetry.record_event(
+            "formula_v4_replay_started",
+            requested_series=requested,
+            history_days=history_days,
+            minimum_history_days=minimum_history_days,
+            selection_days=selection_days,
+            holdout_days=holdout_days,
+            candidate_windows_hours=list(candidate_windows),
+            formula_config_sha256=formula_config_sha256,
+            source=(
+                "collector_v4_immutable_baseline_studio_snapshot"
+                if snapshot_history is not None
+                else "collector_v4_hot_cold_sqlite_read_only"
+            ),
+            apply_requested=bool(args.apply),
+        )
+    except Exception:
+        telemetry = None
+
     report: dict[str, Any] = {
         "algorithm_revision": ALGORITHM_REVISION,
         "core_baseline_store": core_baseline_store_meta,
@@ -1876,6 +1904,19 @@ def main() -> None:
     json_path = output_dir / f"formula_v4_replay_{stamp}.json"
     combined.to_csv(csv_path, index=False, encoding="utf-8-sig")
     write_json_atomic(json_path, report)
+    if telemetry is not None:
+        try:
+            telemetry.record_event(
+                "formula_v4_replay_completed",
+                report_path=str(json_path.relative_to(ROOT)),
+                csv_path=str(csv_path.relative_to(ROOT)),
+                selection_applied=bool(report.get("selection_applied")),
+                apply_blocked=bool(report.get("apply_blocked")),
+                applied_series=report.get("applied_series") or [],
+                series_results=report.get("series") or {},
+            )
+        except Exception:
+            pass
 
     print("READ-ONLY TELEMETRY SOURCE: Collector V4 Hot/Cold SQLite")
     print(f"History context target: {history_days} days · Minimum actual span: {minimum_history_days} days · Selection: {selection_days} days · Holdout: {holdout_days} days")

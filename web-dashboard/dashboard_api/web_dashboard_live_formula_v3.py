@@ -28,6 +28,7 @@ from collector_v4.storage import GraphStore
 from collector_v4.baseline_source import (
     load_v4_registry,
     read_graph_points,
+    read_graph_raw_points_for_analysis,
     read_graph_revision_token,
     read_graph_storage_summary,
     formula_v4_model_config_sha256,
@@ -577,7 +578,13 @@ def _safe_point(row: Any) -> dict[str, Any]:
         "calibration_source", "confidence", "data_quality_status",
         "seasonal_base_source",
     }
-    boolean_keys = {"level_winsorized", "level_rate_limited", "seasonal_reference_break"}
+    boolean_keys = {
+        "level_winsorized", "level_rate_limited", "seasonal_reference_break",
+        "active_baseline_ready", "level_is_fresh", "forecast_error_valid",
+        "calibration_inlier", "has_reference", "has_level", "calibrated",
+        "outside_95", "alert_outside_95", "anomaly_evidence",
+        "seasonal_reference_freeze_active",
+    }
     integer_keys = {
         "timestamp_ms", "reference_count", "reference_week_count",
         "active_baseline_sample_count", "level_sample_count",
@@ -587,6 +594,9 @@ def _safe_point(row: Any) -> dict[str, Any]:
         "calibration_coverage_sample_count_14d",
         "excursion_count", "excursion_duration_ms", "warning_start_ms",
         "timestamp_gap_ms", "flatline_duration_ms",
+        "active_baseline_count", "flatline_start_ms", "flatline_transitions",
+        "critical_score_streak", "seasonal_reference_freeze_release_count",
+        "calibration_evaluated_14d", "calibration_hits_14d", "anomaly_streak",
     }
     point_keys = (
         "timestamp_ms", "expected", "lower_50", "upper_50", "lower_80",
@@ -612,6 +622,16 @@ def _safe_point(row: Any) -> dict[str, Any]:
         "anomaly_direction", "calibration_source", "confidence",
         "data_quality_status", "timestamp_gap_ms", "flatline_duration_ms",
         "level_winsorized", "level_rate_limited", "seasonal_reference_break",
+        "active_baseline_log1p", "active_baseline_sigma_log", "active_baseline_count",
+        "active_baseline_ready", "local_trend", "detrended_residual",
+        "prior_level", "first_winsorized", "preliminary_level", "level_candidate",
+        "level_is_fresh", "forecast_error_valid", "calibration_inlier",
+        "has_reference", "has_level", "calibrated", "outside_95",
+        "alert_outside_95", "anomaly_evidence",
+        "seasonal_reference_freeze_active", "seasonal_reference_freeze_release_count",
+        "calibration_evaluated_14d", "calibration_hits_14d",
+        "flatline_start_ms", "flatline_transitions", "critical_score_streak",
+        "anomaly_streak",
     )
     for key in point_keys:
         value = row.get(key)
@@ -2244,7 +2264,7 @@ def _formula_v4_live_process_lock(
     return store._named_file_lock(".formula-live.lock", wait_seconds=300.0)
 
 
-def build_live_formula_v3_shadow(
+def _build_live_formula_v3_shadow_impl(
     requested: dict[str, list[int]],
     project_root: Path,
     *,
@@ -3158,3 +3178,268 @@ def build_live_formula_v3_shadow(
                 paired_live_lock_wait_seconds, 3
             )
     return results
+
+def build_live_formula_v3_shadow(
+    requested: dict[str, list[int]],
+    project_root: Path,
+    *,
+    candidate_artifacts: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Formula V4 entrypoint with fail-open, research-grade telemetry."""
+    started_monotonic = time.perf_counter()
+    try:
+        results = _build_live_formula_v3_shadow_impl(
+            requested,
+            project_root,
+            candidate_artifacts=candidate_artifacts,
+        )
+    except Exception as build_exc:
+        try:
+            from core.model_analysis_telemetry import get_model_analysis_telemetry
+            get_model_analysis_telemetry(project_root).record_event(
+                "model_build_exception",
+                requested_series=sorted(str(key) for key in requested),
+                exception_type=type(build_exc).__name__,
+                exception=str(build_exc)[:1500],
+            )
+        except Exception:
+            pass
+        raise
+    execution_seconds = time.perf_counter() - started_monotonic
+    paired_ids = {"SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC"}
+
+    # The two single-series workers already write their own model/source records.
+    # The parent records paired alignment and cross-series dependence only.
+    if len(requested) == 2 and set(requested) == paired_ids:
+        try:
+            from core.model_analysis_telemetry import get_model_analysis_telemetry
+            telemetry = get_model_analysis_telemetry(project_root)
+            pair_summary = {}
+            latest_by_series = {}
+            for sid, result in results.items():
+                points = result.get("points") if isinstance(result, dict) else []
+                points = points if isinstance(points, list) else []
+                latest = max(
+                    (point for point in points if isinstance(point, dict)),
+                    key=lambda point: int(point.get("timestamp_ms") or 0),
+                    default={},
+                )
+                latest_by_series[sid] = int(latest.get("timestamp_ms") or 0)
+                diagnostics = (
+                    result.get("formula_v3", {}).get("diagnostics")
+                    if isinstance(result, dict) and isinstance(result.get("formula_v3"), dict)
+                    else {}
+                )
+                pair_summary[sid] = {
+                    "status": result.get("status") if isinstance(result, dict) else "missing",
+                    "source": result.get("source") if isinstance(result, dict) else None,
+                    "latest_point_timestamp_ms": latest_by_series[sid],
+                    "ready_points": diagnostics.get("ready_points") if isinstance(diagnostics, dict) else None,
+                    "matched_points": diagnostics.get("matched_points") if isinstance(diagnostics, dict) else None,
+                    "source_data_version_id": diagnostics.get("source_data_version_id") if isinstance(diagnostics, dict) else None,
+                }
+            valid_latest = [value for value in latest_by_series.values() if value > 0]
+            telemetry.record_event(
+                "paired_model_build",
+                series=pair_summary,
+                latest_timestamp_skew_ms=(max(valid_latest) - min(valid_latest)) if len(valid_latest) == 2 else None,
+                execution_seconds=round(execution_seconds, 3),
+                requested_timestamp_counts={sid: len(values) for sid, values in requested.items()},
+            )
+            if telemetry.should_capture_cross_series_profile():
+                registry = load_v4_registry(project_root)
+                diagnostics_ends = []
+                for result in results.values():
+                    diag = result.get("formula_v3", {}).get("diagnostics") if isinstance(result, dict) else {}
+                    if isinstance(diag, dict) and diag.get("history_context_end_ms"):
+                        diagnostics_ends.append(int(diag["history_context_end_ms"]))
+                upper_ms = max(diagnostics_ends) if diagnostics_ends else int(time.time() * 1000)
+                lower_ms = upper_ms - 7 * _DAY_MS
+                rows_by_series = {}
+                audits = {}
+                for sid in sorted(paired_ids):
+                    graph = registry.get(sid)
+                    if not isinstance(graph, dict):
+                        continue
+                    rows, audit = read_graph_points(
+                        graph, project_root=Path(project_root),
+                        lower_ms=lower_ms, upper_ms=upper_ms,
+                    )
+                    rows_by_series[sid] = rows
+                    audits[sid] = {
+                        "data_version_id": audit.get("data_version_id"),
+                        "rows_sha256": audit.get("rows_sha256"),
+                        "rows_included": audit.get("rows_included"),
+                        "slot_coverage_ratio": audit.get("slot_coverage_ratio"),
+                    }
+                telemetry.record_cross_series_profile(rows_by_series)
+                telemetry.record_event(
+                    "paired_source_audit",
+                    window_start_ms=lower_ms,
+                    window_end_ms=upper_ms,
+                    source_audits=audits,
+                )
+        except Exception as telemetry_exc:
+            try:
+                from core.model_analysis_telemetry import get_model_analysis_telemetry
+                get_model_analysis_telemetry(project_root).record_event(
+                    "paired_telemetry_capture_error",
+                    error_type=type(telemetry_exc).__name__,
+                    error=str(telemetry_exc)[:1000],
+                )
+            except Exception:
+                pass
+        return results
+
+    try:
+        from core.model_analysis_telemetry import get_model_analysis_telemetry
+
+        telemetry = get_model_analysis_telemetry(project_root)
+        baseline_cfg = _read_json(Path(project_root) / "config" / "baseline.json")
+        formula_cfg = ((baseline_cfg.get("algorithm") or {}).get("formula_v3") or {})
+        formula_sha = formula_v4_model_config_sha256(formula_cfg) if isinstance(formula_cfg, dict) else None
+        if isinstance(formula_cfg, dict) and formula_sha:
+            for series_id in results:
+                telemetry.record_config(str(series_id), formula_cfg, formula_sha)
+
+        registry = None
+        for series_id, result in results.items():
+            if not isinstance(result, dict):
+                continue
+            sid = str(series_id)
+            diagnostics = (
+                result.get("formula_v3", {}).get("diagnostics")
+                if isinstance(result.get("formula_v3"), dict) else {}
+            )
+            diagnostics = diagnostics if isinstance(diagnostics, dict) else {}
+            requested_values = [
+                int(value) for value in (requested.get(series_id) or [])
+                if int(value) > 0
+            ]
+            source_rows: list[dict[str, Any]] = []
+            source_audit: dict[str, Any] = {}
+            raw_rows: list[dict[str, Any]] = []
+            raw_audit: dict[str, Any] = {}
+            source_observations: dict[int, dict[str, Any]] = {}
+
+            try:
+                if result.get("status") not in {"live_shadow_error", "error", "failed"} and requested_values:
+                    if registry is None:
+                        registry = load_v4_registry(project_root)
+                    graph = registry.get(sid)
+                    if isinstance(graph, dict):
+                        upper_ms = int(
+                            diagnostics.get("history_context_end_ms")
+                            or (max(_slot(value) for value in requested_values) + _GRID_MS // 2)
+                        )
+                        lower_ms = int(
+                            diagnostics.get("history_context_start_ms")
+                            or (upper_ms - _HISTORY_MS)
+                        )
+                        needs_history = telemetry.needs_history_snapshot(sid)
+                        needs_raw_history = telemetry.needs_raw_history_snapshot(sid)
+                        needs_full_profile = telemetry.needs_full_research_profile(sid)
+                        full_audit_due = telemetry.should_capture_full_source_audit(sid)
+
+                        if needs_history or needs_raw_history or needs_full_profile or full_audit_due:
+                            source_rows, source_audit = read_graph_points(
+                                graph, project_root=Path(project_root),
+                                lower_ms=lower_ms, upper_ms=upper_ms,
+                            )
+                            if needs_history:
+                                telemetry.record_history_snapshot(
+                                    sid, source_rows, source_audit,
+                                    lower_ms=lower_ms, upper_ms=upper_ms,
+                                    formula_config_sha256=formula_sha,
+                                )
+                            if needs_full_profile and not needs_history:
+                                telemetry.record_full_research_profile(
+                                    sid, source_rows, source_audit,
+                                    lower_ms=lower_ms, upper_ms=upper_ms,
+                                )
+                            if full_audit_due and not needs_history:
+                                telemetry.record_full_source_audit(
+                                    sid, source_rows, source_audit,
+                                    lower_ms=lower_ms, upper_ms=upper_ms,
+                                )
+
+                            if needs_raw_history or full_audit_due:
+                                raw_rows, raw_audit = read_graph_raw_points_for_analysis(
+                                    graph, project_root=Path(project_root),
+                                    lower_ms=lower_ms, upper_ms=upper_ms,
+                                )
+                                if needs_raw_history:
+                                    telemetry.record_raw_history_snapshot(
+                                        sid, raw_rows, raw_audit,
+                                        lower_ms=lower_ms, upper_ms=upper_ms,
+                                    )
+                                elif full_audit_due:
+                                    telemetry.record_raw_source_audit(
+                                        sid, raw_rows, raw_audit,
+                                        lower_ms=lower_ms, upper_ms=upper_ms,
+                                    )
+                        elif telemetry.should_capture_source_delta(sid):
+                            delta_lower = max(lower_ms, upper_ms - 7 * _DAY_MS)
+                            source_rows, source_audit = read_graph_points(
+                                graph, project_root=Path(project_root),
+                                lower_ms=delta_lower, upper_ms=upper_ms,
+                            )
+                            telemetry.record_source_delta(sid, source_rows, source_audit)
+                            raw_rows, raw_audit = read_graph_raw_points_for_analysis(
+                                graph, project_root=Path(project_root),
+                                lower_ms=delta_lower, upper_ms=upper_ms,
+                            )
+                            telemetry.record_raw_source_delta(sid, raw_rows, raw_audit)
+                            if telemetry.should_capture_recent_profile(sid):
+                                telemetry.record_source_research_profile(
+                                    sid, source_rows, source_audit
+                                )
+                        else:
+                            # Keep exact observed values beside model points even
+                            # between scheduled source-delta captures.
+                            visible_lower = min(_slot(value) for value in requested_values) - _GRID_MS
+                            visible_upper = max(_slot(value) for value in requested_values) + _GRID_MS
+                            source_rows, source_audit = read_graph_points(
+                                graph, project_root=Path(project_root),
+                                lower_ms=visible_lower, upper_ms=visible_upper,
+                            )
+
+                        source_observations = {}
+                        for row in source_rows:
+                            if not isinstance(row, dict):
+                                continue
+                            source_ts = int(row.get("timestamp_ms") or 0)
+                            slot_ts = int(row.get("baseline_slot_timestamp_ms") or _slot(source_ts))
+                            if source_ts > 0:
+                                source_observations[source_ts] = row
+                            if slot_ts > 0:
+                                source_observations[slot_ts] = row
+
+            except Exception as source_capture_exc:
+                telemetry.record_event(
+                    "source_observation_capture_error",
+                    series_id=sid,
+                    error_type=type(source_capture_exc).__name__,
+                    error=str(source_capture_exc)[:1200],
+                )
+
+            telemetry.record_model_result(
+                sid, result,
+                requested_timestamps=requested.get(series_id) or [],
+                formula_config_sha256=formula_sha,
+                execution_seconds=execution_seconds,
+                source_observations=source_observations,
+            )
+    except Exception as telemetry_exc:
+        # Keep the telemetry path fail-open; it must never change model outputs.
+        try:
+            from core.model_analysis_telemetry import get_model_analysis_telemetry
+            get_model_analysis_telemetry(project_root).record_event(
+                "telemetry_capture_error",
+                error_type=type(telemetry_exc).__name__,
+                error=str(telemetry_exc)[:1500],
+            )
+        except Exception:
+            pass
+    return results
+

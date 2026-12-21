@@ -328,6 +328,34 @@ def main() -> None:
         "an incomplete Baseline is never presented as READY.",
         flush=True,
     )
+    telemetry = None
+    try:
+        from core.model_analysis_telemetry import get_model_analysis_telemetry
+        telemetry = get_model_analysis_telemetry(ROOT)
+        telemetry.record_session_event(
+            "dashboard_start",
+            host=host,
+            port=port,
+            dist_exists=DIST.is_dir(),
+            formula_v4_startup_readiness="background_check",
+        )
+        try:
+            baseline_cfg = json.loads((ROOT / "config" / "baseline.json").read_text(encoding="utf-8-sig"))
+            formula_cfg = ((baseline_cfg.get("algorithm") or {}).get("formula_v3") or {})
+            from collector_v4.baseline_source import formula_v4_model_config_sha256
+            if isinstance(formula_cfg, dict):
+                config_sha = formula_v4_model_config_sha256(formula_cfg)
+                for series_id in ("SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC"):
+                    telemetry.record_config(series_id, formula_cfg, config_sha)
+        except Exception as config_exc:
+            telemetry.record_event(
+                "startup_formula_config_capture_error",
+                error_type=type(config_exc).__name__,
+                error=str(config_exc)[:1000],
+            )
+    except Exception:
+        telemetry = None
+
     _start_background_formula_v4_preparation()
 
     import runpy
@@ -335,7 +363,15 @@ def main() -> None:
     # Keep launcher args out of server.py argv.
     sys.argv = [str(server_py)]
     os.chdir(ROOT)
-    runpy.run_path(str(server_py), run_name="__main__")
+    try:
+        runpy.run_path(str(server_py), run_name="__main__")
+    finally:
+        if telemetry is not None:
+            try:
+                telemetry.record_session_event("dashboard_stop", host=host, port=port)
+                telemetry.close()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

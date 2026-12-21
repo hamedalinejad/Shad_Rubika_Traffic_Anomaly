@@ -236,6 +236,27 @@ def _emit(
         }
         _write_json_atomic(progress_path, progress)
         _write_json_atomic(manifest_path, manifest)
+        # Keep a compact, separate analysis trail for Baseline/Replay lifecycle
+        # decisions. This is diagnostic only and never participates in readiness
+        # or publication decisions.
+        stage_key = str(stage or "").casefold()
+        if (
+            stage in terminal_statuses
+            or "baseline" in stage_key
+            or "snapshot" in stage_key
+            or "formula_v4" in stage_key
+            or "failed" in stage_key
+            or "error" in stage_key
+        ):
+            try:
+                from core.model_analysis_telemetry import get_model_analysis_telemetry
+                get_model_analysis_telemetry(ROOT).record_baseline_event(
+                    stage,
+                    manifest,
+                    current_panel=current_panel,
+                )
+            except Exception:
+                pass
 
 
 def _provenance_path(path: Path) -> str:

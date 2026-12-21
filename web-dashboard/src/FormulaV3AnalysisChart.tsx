@@ -1492,6 +1492,13 @@ export function FormulaV3AnalysisChart({ series, mode = "live", onNeedOlderHisto
   let score95ParityMismatches = 0;
   let warningPoints = 0;
   let criticalPoints = 0;
+  let seasonalBreakPoints = 0;
+  let seasonalBreakAlertPoints = 0;
+  let bandExitAlertPoints = 0;
+  const alertEpisodeStarts = new Set<number>();
+  const relative95BandWidths: number[] = [];
+  const upperLower95TailRatios: number[] = [];
+  const pastCoverage95Values: number[] = [];
   for (const row of matched) {
     const point = row.point;
     const actual = row.actual as number;
@@ -1510,8 +1517,36 @@ export function FormulaV3AnalysisChart({ series, mode = "live", onNeedOlderHisto
     if (finite(point.sigma)) referenceSigmaValues.push(point.sigma);
     if (finite(point.adaptation_scale)) adaptationScaleValues.push(point.adaptation_scale);
     if (finite(point.calibration_effective_n)) calibrationEffectiveValues.push(point.calibration_effective_n);
-    if (point.anomaly_status === "WARNING") warningPoints += 1;
-    if (point.anomaly_status === "CRITICAL") criticalPoints += 1;
+    const isWarning = point.anomaly_status === "WARNING";
+    const isCritical = point.anomaly_status === "CRITICAL";
+    const isOperationalAlert = isWarning || isCritical;
+    const isOutside95 = finite(point.lower_95) && finite(point.upper_95)
+      && (actual < point.lower_95 || actual > point.upper_95);
+    if (isWarning) warningPoints += 1;
+    if (isCritical) criticalPoints += 1;
+    if (point.seasonal_reference_break === true) seasonalBreakPoints += 1;
+    if (isOperationalAlert) {
+      if (finite(point.warning_start_ms) && point.warning_start_ms > 0) {
+        alertEpisodeStarts.add(point.warning_start_ms);
+      }
+      if (point.seasonal_reference_break === true) seasonalBreakAlertPoints += 1;
+      if (isOutside95) bandExitAlertPoints += 1;
+    }
+    if (
+      finite(point.expected) && point.expected > 0
+      && finite(point.lower_95) && finite(point.upper_95)
+      && point.lower_95 <= point.expected && point.expected <= point.upper_95
+    ) {
+      relative95BandWidths.push((point.upper_95 - point.lower_95) / point.expected * 100);
+      const lowerTail = point.expected - point.lower_95;
+      const upperTail = point.upper_95 - point.expected;
+      if (lowerTail > 1e-9 && upperTail >= 0) {
+        upperLower95TailRatios.push(upperTail / lowerTail);
+      }
+    }
+    if (finite(point.calibration_coverage95_14d)) {
+      pastCoverage95Values.push(point.calibration_coverage95_14d * 100);
+    }
 
     if (finite(point.lower_50) && finite(point.upper_50) && point.lower_50 <= point.upper_50) {
       samples50 += 1;
@@ -1580,6 +1615,26 @@ export function FormulaV3AnalysisChart({ series, mode = "live", onNeedOlderHisto
   const medianScore = median(matched.map((row) => row.point.s95).filter(finite));
   const absScore95 = quantile(scoreValues.map(Math.abs), 0.95);
   const medianCalibrationEffectiveN = median(calibrationEffectiveValues);
+  const medianPastCoverage95Pct = median(pastCoverage95Values);
+  const medianRelative95BandWidthPct = median(relative95BandWidths);
+  const medianUpperLower95TailRatio = median(upperLower95TailRatios);
+  const estimatedEffectiveSamplesPer95Tail = medianCalibrationEffectiveN === null
+    ? null
+    : medianCalibrationEffectiveN * 0.025;
+  const bandCoverageAssessment = matched.length < 30 || medianCalibrationEffectiveN === null || medianCalibrationEffectiveN < 30
+    ? "INSUFFICIENT INDEPENDENT EVIDENCE"
+    : medianPastCoverage95Pct === null
+      ? "NO ROLLING COVERAGE EVIDENCE"
+      : medianPastCoverage95Pct > 98
+        ? "OVER-COVERED · WIDTH REVIEW CANDIDATE"
+        : medianPastCoverage95Pct < 92
+          ? "UNDER-COVERED · COVERAGE REVIEW"
+          : "NEAR 95% TARGET";
+  const tailResolutionAssessment = estimatedEffectiveSamplesPer95Tail === null
+    ? "UNAVAILABLE"
+    : estimatedEffectiveSamplesPer95Tail < 10
+      ? "THIN TAIL EVIDENCE · HEURISTIC"
+      : "TAIL EVIDENCE DEPTH · HEURISTIC";
   const segments = buildSegmentStats(drawable, liveByTime);
   const selectedHasCalibrated95 = Boolean(
     selected
@@ -1966,7 +2021,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live", onNeedOlderHisto
               <div><span>MAE · ACTUAL UNITS</span><strong>{formatMetric(mae, series.unit)}</strong></div>
               <div><span>RMSE · ACTUAL UNITS</span><strong>{formatMetric(rmse, series.unit)}</strong></div>
               <div><span>WAPE · RELATIVE ERROR</span><strong>{formatPercent(wape)}</strong></div>
-              <div><span>VS LAST WEEK · ERROR CHANGE</span><strong>{formatPercent(benchmarkImprovement)}</strong><small>{benchmarkSamples.toLocaleString("en-US")} paired samples · Formula WAPE {formatPercent(formulaBenchmarkWape)} vs prior-week WAPE {formatPercent(benchmarkWape)}</small></div>
+              <div><span>WAPE IMPROVEMENT VS LAST WEEK</span><strong>{formatPercent(benchmarkImprovement)}</strong><small>Positive = lower error; negative = higher error · {benchmarkSamples.toLocaleString("en-US")} paired samples · Formula {formatPercent(formulaBenchmarkWape)} vs prior week {formatPercent(benchmarkWape)}</small></div>
               <div><span>BIAS · EXPECTED − ACTUAL</span><strong>{formatPercent(bias)}</strong></div>
               <div><span>INSIDE 50% BAND</span><strong>{formatPercent(coverage50)}</strong><small>{samples50.toLocaleString("en-US")} valid intervals · target 50%</small></div>
               <div><span>INSIDE 80% BAND</span><strong>{formatPercent(coverage80)}</strong><small>{samples80.toLocaleString("en-US")} valid intervals · target 80%</small></div>
@@ -1976,7 +2031,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live", onNeedOlderHisto
               <div><span>MEDIAN S95</span><strong>{formatNumber(medianScore)}</strong></div>
               <div><span>P95 ABSOLUTE S95</span><strong>{formatNumber(absScore95)}</strong></div>
               <div><span>OUTSIDE 95% · ABOVE / BELOW</span><strong>{outsideAbove} / {outsideBelow}</strong></div>
-              <div><span>WARNING / CRITICAL POINTS</span><strong>{warningPoints} / {criticalPoints}</strong></div>
+              <div><span>OPERATIONAL WARNING / CRITICAL POINTS</span><strong>{warningPoints} / {criticalPoints}</strong><small>Point counts; include independent seasonal-reference evidence</small></div>
+              <div><span>UNIQUE ALERT EPISODES</span><strong>{alertEpisodeStarts.size}</strong><small>Grouped by the model's warning-start timestamp</small></div>
+              <div><span>SEASONAL-BREAK ALERT POINTS</span><strong>{seasonalBreakAlertPoints}</strong><small>Can trigger while Observed remains inside the 95% band · {seasonalBreakPoints} seasonal-break points total</small></div>
+              <div><span>95% BAND-EXIT ALERT POINTS</span><strong>{bandExitAlertPoints}</strong><small>Operational alerts caused by an actual 95% interval exit</small></div>
             </div>
           </section>
 
@@ -1989,7 +2047,10 @@ export function FormulaV3AnalysisChart({ series, mode = "live", onNeedOlderHisto
               <div><span>MEDIAN REFERENCE SIGMA</span><strong>{formatNumber(median(referenceSigmaValues))}</strong><small>Six-week reference dispersion</small></div>
               <div><span>MEDIAN ADAPTATION SCALE</span><strong>{formatNumber(median(adaptationScaleValues))}</strong><small>Detrended local residual scale</small></div>
               <div><span>MEDIAN EFFECTIVE N</span><strong>{formatNumber(medianCalibrationEffectiveN)}</strong><small>Block-adjusted evidence estimate</small></div>
-              <div><span>WARNING / CRITICAL</span><strong>{warningPoints} / {criticalPoints}</strong><small>Based on 95% empirical band</small></div>
+              <div><span>PAST 14D · MEDIAN 95% COVERAGE</span><strong>{formatPercent(medianPastCoverage95Pct)}</strong><small>{bandCoverageAssessment} · nominal target 95%</small></div>
+              <div><span>MEDIAN 95% BAND WIDTH / EXPECTED</span><strong>{formatPercent(medianRelative95BandWidthPct)}</strong><small>Full interval width in raw units relative to Expected</small></div>
+              <div><span>MEDIAN UPPER / LOWER TAIL WIDTH</span><strong>{formatNumber(medianUpperLower95TailRatio)}</strong><small>Asymmetry ratio · 1.0 means balanced tails</small></div>
+              <div><span>ESTIMATED EFFECTIVE SAMPLES PER 95% TAIL</span><strong>{formatNumber(estimatedEffectiveSamplesPer95Tail)}</strong><small>{tailResolutionAssessment} · effective N × 2.5%; not a formal guarantee</small></div>
             </div>
             <div className="formula-v3-slice-table">
               <div className="formula-v3-slice-row is-header"><span>TIME SLICE</span><span>READY</span><span>50% COVERAGE</span><span>80% COVERAGE</span><span>95% COVERAGE</span><span>MEDIAN S95</span></div>
@@ -2004,7 +2065,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live", onNeedOlderHisto
                 </div>
               ))}
             </div>
-            <small className="formula-v3-calibration-note">The 50%, 80%, and 95% intervals use separate lower/upper empirical forecast-error quantiles. ReferenceSigma does not determine interval width. Effective sample count is a block-based estimate, not a formal independence guarantee.</small>
+            <small className="formula-v3-calibration-note">The 50%, 80%, and 95% intervals use separate lower/upper empirical forecast-error quantiles. ReferenceSigma does not determine interval width. Over-coverage and thin-tail indicators are diagnostics only: bands are not automatically narrowed. Any width change must pass a separate chronological holdout and block-aware interval-score comparison. Effective sample count is a block-based estimate, not a formal independence guarantee.</small>
           </section>
       </>
       <div className="formula-v3-history-meta">
@@ -2036,7 +2097,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live", onNeedOlderHisto
         <span>4 · Seasonal Calibration uses signed log1p forecast errors: same weekday/30-minute bin over 56 days, same time bin over 14 days, then global 14-day fallback. Quantiles are strictly past-only.</span>
         <span>5 · READY requires sufficient reference evidence, enough samples in the current Level window, a fresh Level update, finite 50/80/95 empirical intervals, and block-adjusted calibration evidence. Missing samples are never filled.</span>
       </div>
-      <small className="formula-v3-analysis-foot">S95 is a normalized empirical 95% band score, not a Z-score. The score uses the matching upper or lower tail width. Warning/Critical persistence is measured from actual timestamps; thresholds remain replay-calibratable and are not mathematical coverage guarantees.</small>
+      <small className="formula-v3-analysis-foot">S95 is a normalized empirical 95% band score, not a Z-score. The score uses the matching upper or lower tail width. Warning/Critical can be triggered by either a persistent 95% band excursion or an independent Seasonal Reference break; therefore operational alerts may exist while the outside-95 count is zero. Persistence uses actual timestamps; thresholds remain replay-calibratable and are not mathematical coverage guarantees.</small>
 
     </div>
   );

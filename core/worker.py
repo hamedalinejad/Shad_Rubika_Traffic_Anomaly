@@ -31,6 +31,7 @@ from core.features import OFF_GRID_TIMESTAMP_REASONS, grid_timestamp_error
 from core.stores import CoreStateStore, EvaluationStore
 from process_utils import is_process_alive
 
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 log = get_logger("core.worker")
 
 
@@ -650,17 +651,40 @@ class CoreWorker:
             yield
 
     def run_once(self) -> dict[str, Any]:
-        with self._exclusive_cycle_lock():
+        started = time.perf_counter()
+        try:
+            with self._exclusive_cycle_lock():
+                try:
+                    result = self._run_once_unlocked()
+                finally:
+                    reload_status = getattr(self, "_config_reload_status", "applied")
+                    runtime_phase = (
+                        "restart_required" if reload_status == "restart_required"
+                        else "config_reload_invalid" if reload_status == "invalid"
+                        else "cycle"
+                    )
+                    self._write_baseline_runtime_status(runtime_phase)
             try:
-                return self._run_once_unlocked()
-            finally:
-                reload_status = getattr(self, "_config_reload_status", "applied")
-                runtime_phase = (
-                    "restart_required" if reload_status == "restart_required"
-                    else "config_reload_invalid" if reload_status == "invalid"
-                    else "cycle"
+                from core.model_analysis_telemetry import get_model_analysis_telemetry
+                get_model_analysis_telemetry(PROJECT_ROOT).record_core_cycle(
+                    result,
+                    duration_seconds=time.perf_counter() - started,
                 )
-                self._write_baseline_runtime_status(runtime_phase)
+            except Exception:
+                pass
+            return result
+        except Exception as exc:
+            try:
+                from core.model_analysis_telemetry import get_model_analysis_telemetry
+                get_model_analysis_telemetry(PROJECT_ROOT).record_event(
+                    "core_cycle_exception",
+                    exception_type=type(exc).__name__,
+                    exception=str(exc)[:1500],
+                    duration_seconds=round(time.perf_counter() - started, 3),
+                )
+            except Exception:
+                pass
+            raise
 
     def _run_once_unlocked(self) -> dict[str, Any]:
         cycle_started = time.monotonic()

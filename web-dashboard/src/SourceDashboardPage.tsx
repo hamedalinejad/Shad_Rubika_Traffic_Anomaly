@@ -1075,7 +1075,10 @@ function QueryAnalytics({
                   <small className="query-source-audit">
                     {series.source_audit.source_type === "legacy_collector_bus" ? "LEGACY COLLECTOR BUS RANGE AUDIT" : "COLLECTOR V4 HOT/COLD RANGE AUDIT"} · {Number(series.source_audit.rows_included || 0).toLocaleString("en-US")} usable rows · {Number(series.source_audit.observed_two_minute_slots || 0).toLocaleString("en-US")} unique 2-min slots / {Number(series.source_audit.expected_two_minute_slots || 0).toLocaleString("en-US")} expected · {Number(series.source_audit.dashboard_same_slot_rows_collapsed || 0).toLocaleString("en-US")} same-slot duplicates collapsed · {typeof series.source_audit.slot_coverage_ratio === "number" ? (series.source_audit.slot_coverage_ratio * 100).toFixed(2) + "% coverage between first/last rows" : "coverage unavailable"}
                     {typeof series.source_audit.requested_window_slot_coverage_ratio === "number" && (
-                      <> · selected-window coverage {(series.source_audit.requested_window_slot_coverage_ratio * 100).toFixed(2)}% ({Number(series.source_audit.requested_window_observed_two_minute_slots || 0).toLocaleString("en-US")}/{Number(series.source_audit.requested_window_expected_two_minute_slots || 0).toLocaleString("en-US")} slots) · missing {Number(series.source_audit.requested_window_missing_two_minute_slots || 0).toLocaleString("en-US")}</>
+                      <>
+                        {" "}· selected-window coverage {(series.source_audit.requested_window_slot_coverage_ratio * 100).toFixed(2)}% ({Number(series.source_audit.requested_window_observed_two_minute_slots || 0).toLocaleString("en-US")}/{Number(series.source_audit.requested_window_expected_two_minute_slots || 0).toLocaleString("en-US")} slots) · missing {Number(series.source_audit.requested_window_missing_two_minute_slots || 0).toLocaleString("en-US")}
+                        {series.source_audit.requested_window_slot_coverage_ratio < 0.9 && " · BELOW 90% SOURCE-COVERAGE TARGET"}
+                      </>
                     )}
                     · grid offset P95 {typeof series.source_audit.timestamp_offset_ms?.p95 === "number" ? series.source_audit.timestamp_offset_ms.p95.toLocaleString("en-US") + " ms" : "—"}
                     {typeof series.source_audit.source_cadence?.median_seconds === "number" && (
@@ -1095,7 +1098,12 @@ function QueryAnalytics({
                         .join(", ")}</>
                     )}
                     {series.source_audit.collection_health?.initial_collection_status && (
-                      <> · initial backfill {String(series.source_audit.collection_health.initial_collection_status).toUpperCase()} · {Number(series.source_audit.collection_health.initial_chunk_status_counts?.success || 0).toLocaleString("en-US")}/{Number(series.source_audit.collection_health.expected_initial_chunks || 0).toLocaleString("en-US")} historical chunks successful</>
+                      <>
+                        {" "}· initial backfill {String(series.source_audit.collection_health.initial_collection_status).toUpperCase()} · {Number(series.source_audit.collection_health.initial_chunk_status_counts?.success || 0).toLocaleString("en-US")}/{Number(series.source_audit.collection_health.expected_initial_chunks || 0).toLocaleString("en-US")} historical chunks successful
+                        {Number(series.source_audit.collection_health.unresolved_initial_chunk_count || 0) > 0 && (
+                          <> · unresolved {Number(series.source_audit.collection_health.unresolved_initial_chunk_count).toLocaleString("en-US")} ({Object.entries((series.source_audit.collection_health.initial_chunk_status_counts || {}) as Record<string, unknown>).filter(([status, count]) => status !== "success" && Number(count) > 0).map(([status, count]) => `${status} ${Number(count).toLocaleString("en-US")}`).join(", ") || "status unavailable"})</>
+                        )}
+                      </>
                     )}
                     {series.source_audit.collection_health?.legacy_bus_history_import && (
                       <> · legacy history import {String(series.source_audit.collection_health.legacy_bus_history_import.status || "unknown").toUpperCase()} · {Number(series.source_audit.collection_health.legacy_bus_history_import.inserted || 0).toLocaleString("en-US")} imported into V4 · {Number(series.source_audit.collection_health.legacy_bus_history_import.conflicts || 0).toLocaleString("en-US")} conflicts</>

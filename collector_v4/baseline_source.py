@@ -1652,3 +1652,132 @@ def create_graph_snapshot(
         "manifest_path": manifest_path,
         "manifest": manifest,
     }
+
+def read_graph_raw_points_for_analysis(
+    graph: dict[str, Any],
+    *,
+    project_root: Path = ROOT,
+    lower_ms: int | None = None,
+    upper_ms: int | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Read every stored Hot/Cold raw row, including excluded/conflicted rows.
+
+    This is an analysis-only, read-only path. It never feeds model calculations
+    and intentionally preserves duplicate Hot/Cold records and quality states.
+    """
+    project_root = Path(project_root).resolve()
+    store = GraphStore(graph, root=project_root / "data" / "graphs", initialize=False)
+    output: list[dict[str, Any]] = []
+    audit: dict[str, Any] = {
+        "series_id": str(graph.get("series_id") or ""),
+        "graph_id": str(graph.get("graph_id") or ""),
+        "store_counts": {},
+        "conflict_marker_count": 0,
+        "collection_chunks": [],
+        "read_only": True,
+    }
+    with store.data_snapshot_lock(wait_seconds=3):
+        for store_name, path in (("hot", store.hot_path), ("cold", store.cold_path)):
+            if not path.exists():
+                audit["store_counts"][store_name] = 0
+                continue
+            conn = sqlite3.connect(f"file:{path.resolve().as_posix()}?mode=ro", uri=True, timeout=5.0)
+            conn.row_factory = sqlite3.Row
+            try:
+                columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(raw_points)")}
+                required = {"timestamp_ms", "value", "grid_status"}
+                if not required.issubset(columns):
+                    audit.setdefault("schema_errors", {})[store_name] = sorted(required - columns)
+                    continue
+                selected = [
+                    "rowid AS row_id", "timestamp_ms", "value",
+                    "value_raw" if "value_raw" in columns else "NULL AS value_raw",
+                    "collected_at_utc" if "collected_at_utc" in columns else "NULL AS collected_at_utc",
+                    "source_lag_seconds" if "source_lag_seconds" in columns else "NULL AS source_lag_seconds",
+                    "grid_status",
+                    "query_hash" if "query_hash" in columns else "'' AS query_hash",
+                ]
+                query = "SELECT " + ", ".join(selected) + " FROM raw_points"
+                clauses, params = [], []
+                if lower_ms is not None:
+                    clauses.append("timestamp_ms >= ?")
+                    params.append(int(lower_ms))
+                if upper_ms is not None:
+                    clauses.append("timestamp_ms <= ?")
+                    params.append(int(upper_ms))
+                if clauses:
+                    query += " WHERE " + " AND ".join(clauses)
+                query += " ORDER BY timestamp_ms, rowid"
+                rows = conn.execute(query, params).fetchall()
+                audit["store_counts"][store_name] = len(rows)
+                conflict_timestamps: set[int] = set()
+                has_conflicts = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='conflicts'"
+                ).fetchone()
+                if has_conflicts:
+                    conflict_query = "SELECT DISTINCT timestamp_ms FROM conflicts"
+                    conflict_params: list[int] = []
+                    conflict_clauses = []
+                    if lower_ms is not None:
+                        conflict_clauses.append("timestamp_ms >= ?")
+                        conflict_params.append(int(lower_ms))
+                    if upper_ms is not None:
+                        conflict_clauses.append("timestamp_ms <= ?")
+                        conflict_params.append(int(upper_ms))
+                    if conflict_clauses:
+                        conflict_query += " WHERE " + " AND ".join(conflict_clauses)
+                    conflict_timestamps = {
+                        int(row[0]) for row in conn.execute(conflict_query, conflict_params)
+                    }
+                audit["conflict_marker_count"] += len(conflict_timestamps)
+                for row in rows:
+                    item = dict(row)
+                    item["source_store"] = store_name
+                    item["conflict_marker"] = int(item["timestamp_ms"]) in conflict_timestamps
+                    output.append(item)
+
+                if store_name == "hot":
+                    has_ledger = conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='collection_chunks'"
+                    ).fetchone()
+                    if has_ledger:
+                        ledger_query = (
+                            "SELECT start_ms,end_ms,status,historical_backfill,attempts,"
+                            "points_received,points_inserted,points_existing,conflicts,"
+                            "invalid_points,expected_points,missing_points,off_grid_points,"
+                            "missing_ranges_json,last_error,updated_at_utc "
+                            "FROM collection_chunks"
+                        )
+                        ledger_clauses, ledger_params = [], []
+                        if lower_ms is not None:
+                            ledger_clauses.append("end_ms > ?")
+                            ledger_params.append(int(lower_ms))
+                        if upper_ms is not None:
+                            ledger_clauses.append("start_ms < ?")
+                            ledger_params.append(int(upper_ms))
+                        if ledger_clauses:
+                            ledger_query += " WHERE " + " AND ".join(ledger_clauses)
+                        ledger_query += " ORDER BY start_ms"
+                        for chunk in conn.execute(ledger_query, ledger_params):
+                            chunk_item = dict(chunk)
+                            try:
+                                chunk_item["missing_ranges"] = json.loads(
+                                    chunk_item.pop("missing_ranges_json") or "[]"
+                                )
+                            except Exception:
+                                chunk_item["missing_ranges"] = []
+                            audit["collection_chunks"].append(chunk_item)
+            finally:
+                conn.close()
+    audit["raw_rows_total"] = len(output)
+    audit["raw_rows_min_timestamp_ms"] = min(
+        (int(row["timestamp_ms"]) for row in output), default=None
+    )
+    audit["raw_rows_max_timestamp_ms"] = max(
+        (int(row["timestamp_ms"]) for row in output), default=None
+    )
+    audit["quality_counts"] = dict(Counter(
+        str(row.get("grid_status") or "unknown") for row in output
+    ))
+    return output, audit
+
