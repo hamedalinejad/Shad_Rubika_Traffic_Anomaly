@@ -650,6 +650,35 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
             mode, start_ms, now_ms, summary["received"], summary["inserted"],
             status, started=started, quality=quality,
         )
+        try:
+            from src.analysis_log import write_event
+            write_event(ROOT, "collector_graph_cycle", "collector_v4", {
+                "graph_id": graph.get("graph_id"),
+                "series_id": graph.get("series_id"),
+                "mode": mode,
+                "status": status,
+                "requested_start_ms": start_ms,
+                "requested_end_ms": now_ms,
+                "chunks_total": len(ranges),
+                "chunks_failed": summary.get("failed_chunks"),
+                "chunks_retried": summary.get("retried_chunks"),
+                "retries_total": summary.get("retries_total"),
+                "points_received": summary.get("received"),
+                "points_inserted": summary.get("inserted"),
+                "points_already_present": summary.get("already_present"),
+                "duplicates_in_batch": summary.get("duplicates_in_batch"),
+                "conflicts": summary.get("conflicts"),
+                "invalid_points": summary.get("invalid"),
+                "missing_grid_points": summary.get("missing_points"),
+                "off_grid_points": summary.get("off_grid_points"),
+                "pending_recovery_chunks": pending_after,
+                "unresolved_chunks": unresolved_after,
+                "coverage": quality,
+                "latest_timestamp_ms": store.latest_timestamp(),
+                "cold_moved": cold_moved,
+            }, severity="WARNING" if incomplete or quality_warnings else "INFO")
+        except Exception:
+            pass
         coverage_text = (
             f"{quality['coverage_percent']:.2f}%"
             if quality["coverage_percent"] is not None else "n/a"
@@ -674,6 +703,19 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
                 )
             except Exception as record_exc:
                 print(f"ERROR {graph['graph_id']}: unable to record failed run: {record_exc}")
+        try:
+            from src.analysis_log import write_event
+            write_event(ROOT, "collector_graph_error", "collector_v4", {
+                "graph_id": graph.get("graph_id"),
+                "series_id": graph.get("series_id"),
+                "mode": mode,
+                "error_type": type(exc).__name__,
+                "error": str(exc)[:1500],
+                "requested_start_ms": start_ms,
+                "requested_end_ms": now_ms,
+            }, severity="ERROR")
+        except Exception:
+            pass
         print(f"ERROR {graph['graph_id']}: {type(exc).__name__}: {exc}")
         return False
 
@@ -764,6 +806,16 @@ def main():
         return 0 if run_once(args.graph) else 1
     interval = max(1, int(cfg.get("collection_interval_seconds", 120)))
     minimum_pause = max(1.0, float(cfg.get("minimum_cycle_pause_seconds", 5)))
+    try:
+        from src.analysis_log import write_event
+        write_event(ROOT, "collector_process_start", "collector_v4", {
+            "interval_seconds": interval,
+            "graphs": [{"graph_id": item.get("graph_id"), "series_id": item.get("series_id")} for item in cfg.get("graphs", [])],
+            "initial_history_days": cfg.get("initial_history_days"),
+            "hot_days": cfg.get("hot_days"),
+        })
+    except Exception:
+        pass
     while True:
         cycle_started = time.monotonic()
         try:

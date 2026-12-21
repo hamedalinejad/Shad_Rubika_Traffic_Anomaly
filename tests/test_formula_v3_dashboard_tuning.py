@@ -212,7 +212,9 @@ class FormulaV3DashboardTuningTests(unittest.TestCase):
     def test_full_shadow_refresh_clears_previous_window_points_when_no_source_rows_exist(self):
         page = (ROOT / "web-dashboard" / "src" / "SourceDashboardPage.tsx").read_text(encoding="utf-8")
         self.assertIn("let formulaV3Items: Record<string, any> = includeShadow ? {} : formulaV3ItemsRef.current", page)
-        self.assertIn("if (includeShadow) formulaV3ItemsRef.current = {}", page)
+        self.assertIn("const requested = new Set(seriesTimestamps[seriesId] || [])", page)
+        self.assertIn("requested.has(Number(point.timestamp_ms))", page)
+        self.assertNotIn("if (includeShadow) formulaV3ItemsRef.current = {}", page)
         self.assertIn("const currentTimestamps = new Set((series.points || []).map((point) => Number(point.timestamp_ms)))", page)
 
     def test_frozen_saved_reference_is_never_auto_selected_when_live_model_is_warming(self):
@@ -268,7 +270,9 @@ class FormulaV3DashboardTuningTests(unittest.TestCase):
         guard_index = page.index("if (refreshInFlight.current)")
         request_index = page.index("const requestId = ++requestSequence.current", guard_index)
         self.assertGreater(request_index, guard_index)
-        self.assertIn("setData({ ...result, panels: rawFirstPanels } as DcnPayload)", page)
+        self.assertIn("setData((previous) => {", page)
+        self.assertIn("return { ...result, panels: rawFirstPanels } as DcnPayload", page)
+        self.assertIn("validTimestamps.has(Number(point.timestamp_ms))", page)
         self.assertIn("latest_raw_data_timestamp_ms", page)
         self.assertIn("latest eligible source sample", page.lower())
 

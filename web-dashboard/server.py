@@ -344,12 +344,26 @@ def main() -> None:
     print(f"API     : http://{HOST}:{PORT}/api/core/rules-config")
     print("=" * 64)
     print("Press Ctrl+C to stop.")
+    analysis_monitor = None
     try:
+        # The monitor writes one compact, process-safe JSONL file. Its historical
+        # seed runs in a daemon thread and never delays dashboard availability.
+        try:
+            from src.analysis_log import start_analysis_monitor
+            analysis_monitor = start_analysis_monitor(PROJECT_ROOT, interval_seconds=300, history_days=84)
+            print(f"Analysis log: {PROJECT_ROOT / 'data' / 'logs' / 'model_analysis.jsonl'}")
+        except Exception as exc:
+            print(f"WARNING: analysis logging could not start: {type(exc).__name__}: {exc}")
         globals()["_HTTP_SERVER"] = server
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nDashboard stopped.")
     finally:
+        if analysis_monitor is not None:
+            try:
+                analysis_monitor.stop()
+            except Exception:
+                pass
         server.server_close()
 
 

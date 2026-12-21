@@ -999,6 +999,20 @@ def run_worker(args: argparse.Namespace) -> int:
     # The API writes the immutable selected History source map before spawning
     # this process. Preserve it; never synthesize a second History run here.
     initial_manifest = _read_json(manifest_path) or {}
+    analysis_started = time.perf_counter()
+    try:
+        from src.analysis_log import write_event
+        write_event(ROOT, "baseline_build_worker_started", "baseline_builder", {
+            "run_id": run_dir.name,
+            "mode": args.mode,
+            "window_days": args.window_days,
+            "source_type": (initial_manifest.get("source") or {}).get("source_type"),
+            "selected_folders": initial_manifest.get("selected_folders") or [],
+            "expected_panels": initial_manifest.get("expected_panels"),
+            "reference_workers": initial_manifest.get("reference_workers"),
+        })
+    except Exception:
+        pass
     history_sources = (
         initial_manifest.get("history_sources")
         if isinstance(initial_manifest.get("history_sources"), dict) else {}
@@ -1263,6 +1277,32 @@ def run_worker(args: argparse.Namespace) -> int:
             manifest=manifest,
             stage=terminal_stage,
         )
+        try:
+            from src.analysis_log import write_event
+            panel_summaries = []
+            for panel in manifest.get("panels") or []:
+                if isinstance(panel, dict):
+                    panel_summaries.append({key: panel.get(key) for key in (
+                        "series_id", "panel_folder", "status", "baseline_rows",
+                        "baseline_ready_slots", "baseline_insufficient_slots",
+                        "baseline_slot_coverage_ratio", "baseline_ready_coverage_ratio",
+                        "baseline_compute_seconds", "baseline_total_seconds",
+                        "baseline_window_days", "baseline_window_effective_days",
+                        "algorithm_version", "formula_v3", "experimental_v3_preview", "error",
+                    ) if key in panel})
+            write_event(ROOT, "baseline_build_worker_finished", "baseline_builder", {
+                "run_id": run_dir.name,
+                "status": manifest.get("status"),
+                "stage": terminal_stage,
+                "completed_panels": manifest.get("completed_panels"),
+                "failed_panels": manifest.get("failed_panels"),
+                "expected_panels": manifest.get("expected_panels"),
+                "elapsed_seconds": round(time.perf_counter() - analysis_started, 3),
+                "fatal_error": manifest.get("fatal_error"),
+                "panels": panel_summaries,
+            }, severity="WARNING" if manifest.get("status") not in {"completed", "completed_with_errors"} else "INFO")
+        except Exception:
+            pass
         return (
             0 if manifest["status"] == "completed"
             else (130 if manifest["status"] == "stopped" else 1)
@@ -1345,6 +1385,17 @@ def run_worker(args: argparse.Namespace) -> int:
             manifest=manifest,
             stage="failed",
         )
+        try:
+            from src.analysis_log import write_event
+            write_event(ROOT, "baseline_build_worker_failed", "baseline_builder", {
+                "run_id": run_dir.name,
+                "error_type": type(exc).__name__,
+                "error": str(exc)[:1500],
+                "traceback": manifest.get("traceback"),
+                "elapsed_seconds": round(time.perf_counter() - analysis_started, 3),
+            }, severity="ERROR")
+        except Exception:
+            pass
         print(manifest["fatal_error"], file=sys.stderr)
         traceback.print_exc()
         return 2

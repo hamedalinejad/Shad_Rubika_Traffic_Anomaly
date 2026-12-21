@@ -1034,8 +1034,9 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
     // could therefore be cancelled and re-queued repeatedly, delaying the first
     // complete graph/model update until polling happened to stop.
     if (refreshInFlight.current) {
-      refreshPending.current = true;
-      refreshPendingIncludeShadow.current = refreshPendingIncludeShadow.current || includeShadow;
+      // A periodic poll during a slow shadow rebuild must not create an
+      // endless chain of complete 84-day rebuilds. The in-flight refresh
+      // already fetches the latest consistent Collector V4 snapshot.
       return;
     }
     const requestId = ++requestSequence.current;
@@ -1076,25 +1077,51 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
 
       let baselineItems: Record<string, any> = {};
       let formulaV3Items: Record<string, any> = includeShadow ? {} : formulaV3ItemsRef.current;
-      if (includeShadow) formulaV3ItemsRef.current = {};
+      // Keep the last successfully completed prediction while the next
+      // causal evaluation runs. A refresh is not a model reset.
+
 
       // Publish raw telemetry immediately. The operator should not wait for
       // the historical model or the legacy baseline endpoint before seeing
       // the actual Collector V4 points on the main chart.
       if (isShadRubika && requestId === requestSequence.current) {
-        const rawFirstPanels = (result.panels || []).map((panel: DcnPanel) => ({
-          ...panel,
-          series: (panel.series || []).map((series) => ({
-            ...series,
-            baseline_points: [],
-            baseline_status: "loading",
-            baseline_reason: null,
-            formula_v3_points: [],
-            formula_v3_status: "loading_history",
-            formula_v3_reason: "Raw data is visible. Formula V3 is calculating from the existing Collector V4 history.",
-          })),
-        }));
-        setData({ ...result, panels: rawFirstPanels } as DcnPayload);
+        setData((previous) => {
+          const previousBySeries = new Map<string, any>();
+          for (const previousPanel of previous?.panels || []) {
+            for (const previousSeries of previousPanel.series || []) {
+              if (previousSeries.series_id) previousBySeries.set(previousSeries.series_id, previousSeries);
+            }
+          }
+          const rawFirstPanels = (result.panels || []).map((panel: DcnPanel) => ({
+            ...panel,
+            series: (panel.series || []).map((series) => {
+              const old = previousBySeries.get(series.series_id || "");
+              const validTimestamps = new Set((series.points || []).map((point) => Number(point.timestamp_ms)));
+              const oldPredictions = (old?.formula_v3_points || []).filter(
+                (point: any) => validTimestamps.has(Number(point.timestamp_ms)),
+              );
+              const oldBaseline = (old?.baseline_points || []).filter(
+                (point: any) => validTimestamps.has(Number(point.timestamp_ms)),
+              );
+              return {
+                ...series,
+                baseline_points: oldBaseline,
+                baseline_status: oldBaseline.length ? old?.baseline_status : "loading",
+                baseline_reason: oldBaseline.length ? old?.baseline_reason : null,
+                formula_v3_points: oldPredictions,
+                formula_v3_status: oldPredictions.length ? "shadow_partial_ready" : "loading_history",
+                formula_v3_reason: oldPredictions.length
+                  ? "Refreshing Formula V3 from Collector V4. Existing predictions are retained only at their original timestamps; newly collected points await calculation."
+                  : "Raw data is visible. Formula V3 is calculating from the existing Collector V4 history.",
+                formula_v3_meta: oldPredictions.length ? old?.formula_v3_meta : null,
+                formula_v3_live_meta: oldPredictions.length ? old?.formula_v3_live_meta : null,
+                formula_v3_frozen_points: oldPredictions.length ? old?.formula_v3_frozen_points : [],
+                formula_v3_frozen_meta: oldPredictions.length ? old?.formula_v3_frozen_meta : null,
+              };
+            }),
+          }));
+          return { ...result, panels: rawFirstPanels } as DcnPayload;
+        });
         setLastUpdatedAt(Date.now());
         setError("");
       }
@@ -1117,8 +1144,32 @@ export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | 
       const [baselineResult, shadowResult] = await Promise.all([baselinePromise, shadowPromise]);
       baselineItems = baselineResult?.items || {};
       if (includeShadow) {
-        formulaV3Items = shadowResult?.items || {};
-        formulaV3ItemsRef.current = formulaV3Items;
+        const nextItems = shadowResult?.items || {};
+        const retainedItems: Record<string, any> = {};
+        for (const [seriesId, next] of Object.entries(nextItems) as [string, any][]) {
+          const previous = formulaV3ItemsRef.current[seriesId];
+          const oldPoints = Array.isArray(previous?.points) ? previous.points : [];
+          const newPoints = Array.isArray(next?.points) ? next.points : [];
+          const requested = new Set(seriesTimestamps[seriesId] || []);
+          const retainedOld = oldPoints.filter((point: any) =>
+            requested.has(Number(point.timestamp_ms)) &&
+            !newPoints.some((current: any) => Number(current.timestamp_ms) === Number(point.timestamp_ms))
+          );
+          // Never substitute an old revision when a new one has actually
+          // returned evaluated points. A temporary failure is explicitly shown.
+          if (newPoints.length === 0 && retainedOld.length > 0) {
+            retainedItems[seriesId] = {
+              ...previous,
+              points: retainedOld,
+              status: "shadow_partial_ready",
+              reason: `Live refresh incomplete (${String(next?.status || "unavailable")}: ${String(next?.reason || "no model response")}). Displaying only previously evaluated timestamps.`,
+            };
+          } else {
+            retainedItems[seriesId] = next;
+          }
+        }
+        formulaV3Items = retainedItems;
+        formulaV3ItemsRef.current = retainedItems;
       }
       if (requestId !== requestSequence.current) return;
       const panelsWithBaselines = (result.panels || []).map((panel: DcnPanel) => ({

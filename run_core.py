@@ -43,6 +43,12 @@ def _record_lifecycle(message: str) -> None:
             timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
             handle.write(f"{timestamp} | INFO    | core.process | {message} pid={os.getpid()}\n")
             handle.flush()
+        try:
+            from src.analysis_log import write_event
+            event = "core_process_start" if message == "process_start" else "core_process_exit"
+            write_event(ROOT, event, "core", {"pid": os.getpid(), "lifecycle": message})
+        except Exception:
+            pass
     except OSError:
         pass
 

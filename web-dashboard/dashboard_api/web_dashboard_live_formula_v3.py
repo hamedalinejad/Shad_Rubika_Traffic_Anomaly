@@ -597,7 +597,7 @@ def _write_cached(
             (series_id, fingerprint, payload, now, diagnostics_payload),
         )
 
-def build_live_formula_v3_shadow(
+def _build_live_formula_v3_shadow_impl(
     requested: dict[str, list[int]],
     project_root: Path,
 ) -> dict[str, dict[str, Any]]:
@@ -1035,4 +1035,35 @@ def build_live_formula_v3_shadow(
                     "frozen_reference_meta": frozen_meta,
                     "points": [],
                 }
+    return results
+
+
+def build_live_formula_v3_shadow(
+    requested: dict[str, list[int]],
+    project_root: Path,
+) -> dict[str, dict[str, Any]]:
+    """Instrument the existing Formula V3 evaluator without changing its math."""
+    started = time.perf_counter()
+    try:
+        results = _build_live_formula_v3_shadow_impl(requested, project_root)
+    except Exception as exc:
+        try:
+            from src.analysis_log import write_event
+            write_event(project_root, "formula_v3_engine_error", "formula_v3", {
+                "requested_series": sorted(requested),
+                "requested_points": {sid: len(values) for sid, values in requested.items()},
+                "error_type": type(exc).__name__,
+                "error": str(exc)[:1500],
+            }, severity="ERROR")
+        except Exception:
+            pass
+        raise
+    try:
+        from src.analysis_log import log_formula_v3_results
+        log_formula_v3_results(
+            project_root, results, elapsed_seconds=time.perf_counter() - started
+        )
+    except Exception:
+        # Diagnostics must never alter or interrupt the live model response.
+        pass
     return results
