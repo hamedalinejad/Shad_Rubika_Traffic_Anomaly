@@ -113,6 +113,42 @@ def _levels(residual, window, minimum_width):
     return slow, .88 * correction
 
 
+def adaptive_candidate(x, center, floor):
+    """Past-only challenger; never used to change the published bands."""
+    actual = pd.Series(x)
+    lag = actual.shift(1)
+    reference = pd.Series(center)
+    noise = actual.diff().abs().shift(1).rolling(DAY, min_periods=45).median()
+    threshold = (6 * noise).clip(lower=max(.03, 2 * floor), upper=.30)
+    shock = actual.diff().abs() > threshold
+    # Freeze until six consecutive observations return near the pre-shock level.
+    # Missing observations never count as recovery. Guard at t uses only t-1.
+    guarded = np.zeros(len(actual), dtype=bool)
+    anchor = None
+    tolerance = 0.0
+    recovered = 0
+    for i in range(len(actual)):
+        guarded[i] = anchor is not None
+        value = actual.iat[i]
+        if anchor is not None:
+            recovered = recovered + 1 if np.isfinite(value) and abs(value-anchor) <= tolerance else 0
+            if recovered >= 6:
+                anchor = None
+                recovered = 0
+        elif i and bool(shock.iat[i]) and np.isfinite(lag.iat[i]):
+            anchor = lag.iat[i]
+            tolerance = float(threshold.iat[i]) * .55
+            recovered = 0
+    # Learn from paired, already observed errors; independently for each series.
+    candidates = np.array([0., .25, .5, .75, 1.])
+    predictions = [reference + a * (lag-reference) if a else reference for a in candidates]
+    losses = np.column_stack([(actual-p).abs().shift(1).rolling(DAY, min_periods=90).mean() for p in predictions])
+    ready = np.isfinite(losses).all(axis=1)
+    choice = np.argmin(np.where(np.isfinite(losses), losses, np.inf), axis=1)
+    weight = np.where(ready & ~guarded & lag.notna().to_numpy(), candidates[choice], 0.)
+    return center + weight * np.nan_to_num(lag.to_numpy()-center), weight
+
+
 def _bands(error, scale, minute, cfg, floor):
     """Blend recent signed quantiles with the same local two-hour time block."""
     z = pd.Series(error / scale)

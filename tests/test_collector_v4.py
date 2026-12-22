@@ -567,6 +567,13 @@ class FormulaV4CollectorTests(unittest.TestCase):
         })
         self.assertEqual(self.store.pending_chunks(limit=10), [(3000, 4000)])
 
+    def test_exhausted_transport_retries_after_cooldown(self):
+        self.store.record_chunk(1000, 2000, "failed", attempts=12, error="timeout")
+        self.store.record_chunk(3000, 4000, "blocked", attempts=12, error="unauthorized")
+        with sqlite3.connect(self.store.hot_path) as conn:
+            conn.execute("UPDATE collection_chunks SET updated_at_utc='2000-01-01T00:00:00Z'")
+        self.assertEqual(self.store.pending_chunks(limit=10), [(1000, 2000)])
+
     def test_exhausted_chunk_requires_explicit_manual_requeue(self):
         start, end = 60_000, 660_000
         self.store.record_chunk(start, end, "failed", attempts=12, error="repeated transport failure")

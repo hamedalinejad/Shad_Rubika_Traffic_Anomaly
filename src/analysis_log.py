@@ -882,7 +882,7 @@ class AnalysisMonitor:
             return
         write_event(self.root, "process_start", "dashboard", {
             "application": "Grafana-31",
-            "version": "1.2.5",
+            "version": "1.2.6",
             "monitor_interval_seconds": self.interval_seconds,
             "history_seed_days": 1,
             "log_file": f"data/logs/{_LOG_NAME}",
@@ -1044,7 +1044,7 @@ class AnalysisMonitor:
         for sid, graph in graphs.items():
             lower_ms = max(now_ms - _DAY_MS, (self._last_seen.get(sid, now_ms) or now_ms) - 15 * 60_000)
             try:
-                rows, audit = read_graph_points(graph, project_root=self.root, lower_ms=lower_ms, upper_ms=now_ms)
+                rows, audit = read_graph_points(graph, project_root=self.root, lower_ms=min(lower_ms, now_ms - _DAY_MS), upper_ms=now_ms)
             except Exception as exc:
                 write_event(self.root, "collector_snapshot_read_error", "analysis_logger", {
                     "series_id": sid, "error_type": type(exc).__name__, "error": str(exc)[:1000]
@@ -1070,9 +1070,7 @@ class AnalysisMonitor:
             previous_revision_total = self._last_revision_total.get(sid, revision_total)
             revision_delta = revision_total - previous_revision_total
             historical_revision = (
-                len(changed) > expected_new + 5
-                or revision_delta > expected_new + 5
-                or revision_delta < 0
+                any(row[0] <= previous_latest for row in changed)
             )
             if changed:
                 encoded, digest, raw_size = _compressed_json(changed)
@@ -1138,16 +1136,16 @@ class AnalysisMonitor:
         config_bytes = json.dumps(config, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
         snapshot = {
             "application": "Grafana-31",
-            "version": "1.2.5",
+            "version": "1.2.6",
             "monitor_interval_seconds": self.interval_seconds,
             "history_seed_days": 1,
             "formula_v3_config_sha256": hashlib.sha256(config_bytes).hexdigest(),
             
             "collector_v4": collector,
             "formula_v3_cache": formula_cache,
-            "core_baseline_runtime": core,
+            "core_baseline_runtime": {k: v for k,v in core.items() if k not in {"loaded_file_signature", "series", "opened_resources"}},
             "core_detections": core_detections,
-            "legacy_collector": legacy_collector,
+            "legacy_collector": {k: legacy_collector.get(k) for k in ("available", "status", "last_cycle_status")},
             "baseline_build": baseline_job,
             "process_resources": resources,
         }
@@ -1225,7 +1223,7 @@ def log_formula_v3_results(project_root: Path | str, results: dict[str, Any], *,
             now_mono = time.monotonic()
             with _FORMULA_LOG_LOCK:
                 last_logged = _FORMULA_LOG_LAST.get(throttle_key, 0.0)
-                if now_mono - last_logged < 300.0:
+                if now_mono - last_logged < 1800.0:
                     continue
                 _FORMULA_LOG_LAST[throttle_key] = now_mono
 
@@ -1318,7 +1316,7 @@ def log_formula_v3_results(project_root: Path | str, results: dict[str, Any], *,
             record_trace = now_mono - previous_trace >= 300.0
             if record_trace:
                 _FORMULA_LOG_LAST[trace_key] = now_mono
-        research_trace, research_digest = _research_point_trace(points[-30:]) if record_trace else (None, None)
+        research_trace, research_digest = _research_point_trace(points[-3:]) if record_trace else (None, None)
         result_errors = [row["expected"] - row["actual"] for row in ready_rows]
         interval_width50 = [row["upper50"] - row["lower50"] for row in ready_rows]
         interval_width80 = [row["upper80"] - row["lower80"] for row in ready_rows]

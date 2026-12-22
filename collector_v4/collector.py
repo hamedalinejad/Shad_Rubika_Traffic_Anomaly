@@ -744,6 +744,9 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
                 "mode": mode,
                 "error_type": type(exc).__name__,
                 "error": str(exc)[:1500],
+                "filename": str(getattr(exc, "filename", None)),
+                "winerror": getattr(exc, "winerror", None),
+                "traceback": __import__("traceback").format_exc()[-3000:],
                 "requested_start_ms": start_ms,
                 "requested_end_ms": now_ms,
             }, severity="ERROR")
@@ -803,7 +806,7 @@ def main():
     parser.add_argument(
         "--retry-exhausted",
         action="store_true",
-        help="Manually re-queue blocked chunks and failures that reached the automatic 12-request ceiling, then exit",
+        help="Manually re-queue blocked or exhausted chunks without waiting for automatic cooldown, then exit",
     )
     args = parser.parse_args()
     cfg = load_registry()

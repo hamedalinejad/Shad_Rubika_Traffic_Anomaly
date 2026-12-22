@@ -15,9 +15,9 @@ from collector_v4.baseline_source_v4 import read_graph_points, read_graph_revisi
 from collector_v4.files import _replace_with_retry
 from collector_v4.grid import DAY_MS, GRID_MS, MAX_OFFSET_MS, due_slot
 from collector_v4.storage import GraphStore, ROOT
-from src.baseline_v4 import DAY, evaluate, episodes, validate
+from src.baseline_v4 import DAY, evaluate, episodes, validate, adaptive_candidate
 
-VERSION = "1.2.4"
+VERSION = "1.2.7"
 DISPLAY_DAYS = 28
 FIELDS = ("time", "value", "source", "expected", "low", "high", "innerLow", "innerHigh",
           "status", "weeks", "calibration", "previous")
@@ -80,6 +80,15 @@ def build(graph, cfg, now, root=ROOT):
     del rows
     model = evaluate(ts, values, cfg, graph)
     stop = (latest - first) // GRID_MS + 1
+    challenger, weights = adaptive_candidate(np.log1p(values), np.log1p(model["expected"]), cfg["series"][graph["series_id"]]["minimum_log_width"])
+    shadow = np.expm1(challenger)
+    section = slice(max(0, stop - 7 * DAY), stop)
+    actual = values[section]
+    reference = model["expected"][section]
+    candidate = shadow[section]
+    mask = np.isfinite(actual) & np.isfinite(reference) & np.isfinite(candidate)
+    total = actual[mask].sum()
+    shadow_score = {"samples": int(mask.sum()), "reference_wape": float(100*np.abs(actual[mask]-reference[mask]).sum()/total) if total > 0 else None, "candidate_wape": float(100*np.abs(actual[mask]-candidate[mask]).sum()/total) if total > 0 else None, "latest_weight": float(weights[stop-1]), "latest_expected": numeric(shadow[stop-1]), "mode": "shadow_only"}
     start = max(0, stop - DISPLAY_DAYS * DAY)
     events = episodes(ts, values, model, cfg["long_event_minutes"])
     events = [e for e in events if (e["returned"] or e["last"]) >= ts[start]]
@@ -98,7 +107,7 @@ def build(graph, cfg, now, root=ROOT):
         "weeks": int(model["weeks"][stop-1]), "calibration": int(model["calibration"][stop-1]),
         "state": model["status"][stop-1], "score": score(values, model, (due - first)//GRID_MS + 1)
             if latest >= due - 7 * DAY_MS else dict(samples=0, paired=0, coverage=None, wape=None, previousWape=None),
-        "duplicates": duplicates, "excluded": audit["rows_excluded_by_reason"],
+        "shadow": shadow_score, "duplicates": duplicates, "excluded": audit["rows_excluded_by_reason"],
         "rows": int(np.count_nonzero(source)), "version": audit["data_version_id"],
         "startSource": audit["source_timestamp_min_ms"], "delay95": audit["timestamp_offset_ms"]["p95"],
     }
@@ -166,14 +175,21 @@ class Pipeline:
                         if data["value"][i] is not None and data["expected"][i] is not None:
                             points.append(i)
                     recent = points[-30:]
+                    previous_rows = getattr(self, "_logged_rows", {})
+                    current_rows = {data["time"][i]: [data[k][i] for k in FIELDS] for i in recent}
+                    delta = [row for t, row in current_rows.items() if previous_rows.get(t) != row]
+                    self._logged_rows = current_rows
                     widths = [(data["high"][i] - data["low"][i]) / data["expected"][i]
                               for i in points if data["high"][i] is not None and data["low"][i] is not None and data["expected"][i] > 0]
-                    write_event(self.root, "baseline_v4_evaluation", "baseline_v4", {
+                    if delta or not previous_rows:
+                        write_event(self.root, "baseline_v4_evaluation", "baseline_v4", {
                         "info": result["info"], "samples_recent": len(points),
                         "relative_band_width_p50": float(np.median(widths)) if widths else None,
                         "relative_band_width_p95": float(np.percentile(widths, 95)) if widths else None,
                         "columns": list(FIELDS),
-                        "recent_points": [[data[k][i] for k in FIELDS] for i in recent],
+                        "recent_points": delta,
+                        "trace_mode": "changed_rows_only",
+                        "issued_forecast": [[data[k][i] for k in FIELDS] for i in range(len(data["time"])) if data["status"][i] == "forecast"][:1],
                     })
                 except Exception:
                     pass

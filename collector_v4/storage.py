@@ -697,8 +697,7 @@ class GraphStore:
         A partial chunk caused only by a small number of missing source slots
         was previously fetched again every two-minute collector cycle. When
         Grafana keeps returning the same already-stored rows, that loop repeats
-        redundant records without repairing the gap. Keep transport failures
-        capped at 12 attempts; defer coverage-only retries for 15 minutes,
+        redundant records without repairing the gap. Defer exhausted transport failures for 24 hours; defer coverage-only retries for 15 minutes,
         1 hour, then every 6 hours so a temporary upstream gap cannot become
         permanently unrecoverable after the initial retry budget.
         """
@@ -710,7 +709,7 @@ class GraphStore:
                      AND (
                          (
                              COALESCE(last_error,'') NOT LIKE 'Coverage incomplete:%'
-                             AND attempts < 12
+                             AND (attempts < 12 OR julianday(updated_at_utc) <= julianday('now','-24 hours'))
                          )
                          OR (
                              COALESCE(last_error,'') LIKE 'Coverage incomplete:%'
