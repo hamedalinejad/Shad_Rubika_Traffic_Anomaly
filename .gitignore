@@ -1,47 +1,6 @@
+config/secrets*.json
+data/
+bin/
+*.pyc
 __pycache__/
-*.py[cod]
-*.pyo
-.mypy_cache/
 .venv/
-venv/
-.env
-
-# runtime data
-logs/*.log*
-data/logs/*.log
-data/bus/*.sqlite
-data/bus/*.sqlite-shm
-data/bus/*.sqlite-wal
-data/raw/*.csv
-data/historical/*
-!data/historical/.gitkeep
-data/baseline/*
-!data/baseline/.gitkeep
-data/reports/*
-!data/reports/.gitkeep
-data/inbox/new/*
-!data/inbox/new/.gitkeep
-data/inbox/processed/*
-!data/inbox/processed/.gitkeep
-data/inbox/failed/*
-!data/inbox/failed/.gitkeep
-src/__pycache__/prepare_historical.cpython-314.pyc
-src/__pycache__/utils.cpython-314.pyc
-
-# local secrets (never commit)
-config/secrets.json
-config/secrets.local.json
-
-data/events/*.sqlite
-data/events/*.sqlite-shm
-data/events/*.sqlite-wal
-
-data/core/*.sqlite
-data/core/*.sqlite-*
-
-# Runtime output from the standalone history collector (keep directory only)
-raw_collector/*
-!raw_collector/.gitkeep
-
-# Collector loop heartbeat is runtime telemetry, not source data
-data/runtime/*.json

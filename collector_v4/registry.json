@@ -42,10 +42,12 @@
   "fallback_cadence_seconds": 10,
   "max_data_points_per_chunk": 1000000,
   "max_source_lag_seconds": 1800,
-  "future_timestamp_tolerance_seconds": 120,
+  "future_timestamp_tolerance_seconds": 0,
   "ledger_retention_days": 30,
-  "max_concurrent_graphs": 4,
+  "max_concurrent_graphs": 2,
   "max_concurrent_grafana_requests": 4,
   "minimum_payload_chunk_seconds": 60,
-  "minimum_cycle_pause_seconds": 5
+  "minimum_cycle_pause_seconds": 5,
+  "expected_source_lag_seconds": 300,
+  "allowed_delay_seconds": 60
 }

@@ -1,0 +1,22 @@
+{
+  "history_days": 100,
+  "reference_weeks": 8,
+  "minimum_weeks": 3,
+  "calibration_days": 14,
+  "minimum_calibration_slots": 1440,
+  "forecast_minutes": 60,
+  "outer_coverage": 0.95,
+  "long_event_minutes": 40,
+  "series": {
+    "SHAD_RUBIKA_TRAFFIC": {
+      "minimum_log_width": 0.012,
+      "short_window_slots": 9
+    },
+    "SHAD_RUBIKA_SESSIONS": {
+      "minimum_log_width": 0.008,
+      "short_window_slots": 11
+    }
+  },
+  "seasonal_mad_cap": 0.1,
+  "forecast_inflation_cap": 2.0
+}

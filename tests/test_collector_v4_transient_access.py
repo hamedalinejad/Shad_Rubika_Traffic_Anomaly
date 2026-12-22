@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from collector_v4.baseline_source import _read_only
+from collector_v4.baseline_source_v4 import _read_only
 from collector_v4.storage import GraphStore
 
 
@@ -56,7 +56,7 @@ class CollectorV4TransientAccessTests(unittest.TestCase):
                     raise PermissionError(errno.EACCES, "Permission denied")
                 return original_connect(*args, **kwargs)
 
-            with patch("collector_v4.baseline_source.sqlite3.connect", side_effect=transient_connect):
+            with patch("collector_v4.baseline_source_v4.sqlite3.connect", side_effect=transient_connect):
                 conn = _read_only(path)
                 try:
                     self.assertEqual(conn.execute("SELECT value FROM raw_points WHERE timestamp_ms=1").fetchone()[0], 30_000_000)
@@ -71,8 +71,8 @@ class CollectorV4TransientAccessTests(unittest.TestCase):
             path = Path(temporary) / "sessions.sqlite"
             with sqlite3.connect(path):
                 pass
-            with patch("collector_v4.baseline_source._READ_RETRY_DELAYS_SECONDS", (0.001,) * 6), patch(
-                "collector_v4.baseline_source.sqlite3.connect",
+            with patch("collector_v4.baseline_source_v4._READ_RETRY_DELAYS_SECONDS", (0.001,) * 6), patch(
+                "collector_v4.baseline_source_v4.sqlite3.connect",
                 side_effect=PermissionError(errno.EACCES, "Permission denied"),
             ):
                 with self.assertRaises(PermissionError):

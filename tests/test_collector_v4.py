@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from collector_v4 import collector
-from collector.grafana_client import GrafanaClientError
+from collector_v4.grafana_client import GrafanaClientError
 from collector_v4.storage import GraphStore
 
 
@@ -35,7 +35,7 @@ class FormulaV4CollectorTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def test_expected_grid_audit_reports_exact_missing_ranges_and_off_grid_samples(self):
+    def test_expected_grid_audit_accepts_full_60s_delay_and_reports_exact_missing_ranges(self):
         result = collector._expected_grid_coverage(
             60_000, 660_000,
             [(60_000, 1), (180_000, 2), (240_000, 9), (540_000, 3)],
@@ -44,7 +44,7 @@ class FormulaV4CollectorTests(unittest.TestCase):
         )
         self.assertEqual(result["expected_points"], 5)
         self.assertEqual(result["missing_points"], 2)
-        self.assertEqual(result["off_grid_points"], 1)
+        self.assertEqual(result["off_grid_points"], 0)
         self.assertEqual(result["missing_ranges"], [
             {"start_ms": 300_000, "end_ms": 420_000}
         ])
@@ -52,7 +52,7 @@ class FormulaV4CollectorTests(unittest.TestCase):
         self.assertEqual(result["median_interval_seconds"], 120.0)
         self.assertEqual(
             result["timestamp_phase_assessment"],
-            "odd_minute_phase_with_delayed_or_off_phase_samples",
+            "odd_minute_phase_60s",
         )
 
     def test_expected_grid_audit_detects_leading_and_trailing_missing_slots(self):

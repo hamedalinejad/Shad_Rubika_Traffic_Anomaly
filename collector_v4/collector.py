@@ -6,6 +6,7 @@ import json
 import math
 import re
 import sys
+import sqlite3
 import time
 import threading
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
@@ -17,9 +18,11 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from collector.grafana_client import GrafanaClient, GrafanaClientError
-from collector.extract import extract_points, EmptyResultError
+from collector_v4.grafana_client import GrafanaClient, GrafanaClientError
+from collector_v4.extract import extract_points, EmptyResultError
 from collector_v4.storage import GraphStore, ROOT
+from collector_v4.grid import (GRID_MS, GRID_PHASE_MS, LAG_MS, MAX_OFFSET_MS, due_slot,
+                               floor_slot, map_source, next_poll)
 
 CONFIG = Path(__file__).with_name("registry.json")
 # A one-hour-or-longer empty historical response is treated as incomplete, not complete history.
@@ -30,6 +33,9 @@ def load_registry():
     cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
     if not isinstance(cfg, dict):
         raise ValueError("Formula V4 registry must be a JSON object.")
+    if (cfg.get("expected_source_lag_seconds", 300), cfg.get("allowed_delay_seconds", 60),
+            cfg.get("collection_interval_seconds", 120)) != (300, 60, 120):
+        raise ValueError("Shad/Rubika requires 300s lag, 60s grace and 120s cadence.")
     graphs = cfg.get("graphs")
     if not isinstance(graphs, list) or not graphs:
         raise ValueError("Formula V4 registry must contain at least one graph.")
@@ -174,7 +180,7 @@ def _fetch_chunk(
                     payload,
                     ["time", "clock*1000", "Time"],
                     [graph["value_alias"], "value", "Value"],
-                    preserve_raw_values=True,
+                    preserve_raw_values=True, keep_conflicts=True,
                 )
             except EmptyResultError as exc:
                 if int(end_ms) - int(start_ms) >= _EMPTY_MULTI_HOUR_RETRY_THRESHOLD_MS:
@@ -182,7 +188,8 @@ def _fetch_chunk(
                         "Empty successful response for a historical range of at least one hour."
                     ) from exc
                 points = []
-            return points, attempt, attempt + 1, []
+            # Some datasource adapters return an inclusive endpoint.
+            return [(ts, v) for ts, v in points if start_ms <= ts < end_ms], attempt, attempt + 1, []
         except Exception as exc:
             if _is_payload_too_large(exc):
                 minimum_ms = max(1, int(float(minimum_split_seconds) * 1000))
@@ -229,7 +236,7 @@ def _chunk_ranges(start_ms: int, end_ms: int, chunk_days: int):
     # Anchor every chunk boundary to the expected odd-minute 120s phase.
     # Five-day chunks are an exact multiple of 120s, so this prevents a source
     # sample delayed by a few seconds from straddling two historical chunks.
-    phase_ms, grid_ms = 60_000, 120_000
+    phase_ms, grid_ms = GRID_PHASE_MS, GRID_MS
     requested_start = max(0, int(start_ms))
     aligned_start = requested_start - ((requested_start - phase_ms) % grid_ms)
     aligned_start = max(0, aligned_start)
@@ -261,7 +268,7 @@ def _max_points_for_range(cfg, graph, store, ranges):
     return min(hard_cap, max(2000, estimated))
 
 
-def _expected_grid_coverage(start_ms, end_ms, points, *, now_ms, source_lag_seconds=600):
+def _expected_grid_coverage(start_ms, end_ms, points, *, now_ms, source_lag_seconds=300):
     """Audit every mature expected 120-second slot in the requested half-open chunk.
 
     Source timestamps are mapped to the nearest odd-minute slot for auditing only.
@@ -269,12 +276,14 @@ def _expected_grid_coverage(start_ms, end_ms, points, *, now_ms, source_lag_seco
     the expected grid is derived from the chunk bounds, not the first/last observed
     samples, so leading, trailing and completely empty gaps are visible.
     """
-    grid_ms = 120_000
-    phase_ms = 60_000
-    phase_tolerance_ms = 30_000
-    mature_end_ms = min(int(end_ms), int(now_ms) - max(0, int(source_lag_seconds)) * 1000)
+    grid_ms, phase_ms = GRID_MS, GRID_PHASE_MS
+    phase_tolerance_ms = MAX_OFFSET_MS
+    # Audit the slot's release deadline, not the raw source timestamp.
+    # A 00:06:00 sample belongs to 00:05 even at the 00:11:00 cutoff.
+    deadline = int(now_ms) - int(source_lag_seconds * 1000) - MAX_OFFSET_MS
+    last_complete = min(int(end_ms) - MAX_OFFSET_MS - 1, deadline)
     first_expected = int(start_ms) + ((phase_ms - int(start_ms)) % grid_ms)
-    expected_slots = list(range(first_expected, mature_end_ms, grid_ms)) if mature_end_ms > first_expected else []
+    expected_slots = list(range(first_expected, last_complete + 1, grid_ms))
     expected_set = set(expected_slots)
 
     timestamps = set()
@@ -283,7 +292,12 @@ def _expected_grid_coverage(start_ms, end_ms, points, *, now_ms, source_lag_seco
             ts = int(item[0])
         except (TypeError, ValueError, IndexError, OverflowError):
             continue
-        if int(start_ms) <= ts < mature_end_ms:
+        try:
+            number = float(item[1])
+        except (TypeError, ValueError, IndexError, OverflowError):
+            continue
+        if (math.isfinite(number) and number >= 0 and int(start_ms) <= ts < int(end_ms)
+                and map_source(ts)[0] in expected_set):
             timestamps.add(ts)
 
     ordered = sorted(timestamps)
@@ -292,12 +306,10 @@ def _expected_grid_coverage(start_ms, end_ms, points, *, now_ms, source_lag_seco
     mapped_slots: set[int] = set()
     offsets: list[int] = []
     for ts in ordered:
-        remainder = (ts - phase_ms) % grid_ms
-        signed_offset = remainder if remainder <= grid_ms // 2 else remainder - grid_ms
-        slot = ts - signed_offset
+        slot, distance = map_source(ts)
         if slot in expected_set:
             mapped_slots.add(slot)
-        offsets.append(abs(signed_offset))
+        offsets.append(distance)
 
     missing_slots = [slot for slot in expected_slots if slot not in mapped_slots]
     missing_ranges = []
@@ -319,7 +331,7 @@ def _expected_grid_coverage(start_ms, end_ms, points, *, now_ms, source_lag_seco
         "off_grid_points": off_grid,
         "missing_ranges": [
             {"start_ms": int(start), "end_ms": int(end)}
-            for start, end in missing_ranges[:1000]
+            for start, end in missing_ranges
         ],
         "observed_intervals": len(deltas),
         "median_interval_seconds": round(cadence_ms / 1000.0, 3) if cadence_ms else None,
@@ -370,6 +382,7 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
         f"(maxDataPoints={max_points:,}; chunk target={chunk_days} days)"
     )
     historical_ranges = historical_ranges or set()
+    store.ensure_initial_backfill_chunks(historical_ranges)
     for start, end in ranges:
         store.record_chunk(
             start, end, "in_progress", historical_backfill=(start, end) in historical_ranges, attempts=0
@@ -418,10 +431,12 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
                     )
                     timing_stats = _expected_grid_coverage(
                         start, end, points, now_ms=int(time.time() * 1000),
-                        source_lag_seconds=float(cfg.get("expected_source_lag_seconds", 600)),
+                        source_lag_seconds=float(cfg.get("expected_source_lag_seconds", 300)),
                     )
                     stats.update(timing_stats)
                     stats["request_attempts"] = int(request_count)
+                    if not errors and points:
+                        store.resolve_overlapping_gaps(start, end, points)
                     if errors:
                         permanent_only = any(not bool(item.get("retryable")) for item in errors)
                         chunk_status = "blocked" if permanent_only else "failed"
@@ -441,8 +456,12 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
                             f"Coverage incomplete: {missing}/{int(stats.get('expected_points', 0))} "
                             "expected 120-second slots are missing."
                         )
+                        # Commit smaller retry jobs before closing the parent. An
+                        # isolated missing slot must not re-download five days.
+                        split = store.queue_missing(start, end, stats["missing_ranges"])
                         store.record_chunk(
-                            start, end, "partial", historical_backfill=historical_backfill,
+                            start, end, "success" if split else "partial",
+                            historical_backfill=historical_backfill,
                             attempts=request_count, stats=stats, error=detail
                         )
                         totals["failed_chunks"] += 1
@@ -538,9 +557,18 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
             store.mark_initial_collection_started(
                 start_ms, now_ms, chunk_days=int(cfg.get("chunk_days", 5))
             )
-        current_ranges = _chunk_ranges(
-            start_ms, now_ms, int(cfg.get("chunk_days", 5))
-        )
+        chunk_days = int(cfg.get("chunk_days", 5))
+        # Split a long restart into a small live tail and a verified catch-up.
+        # Previously, valid samples older than 30 minutes became stale forever.
+        recent = floor_slot(now_ms - max(12 * 3600, int(cfg.get("incremental_overlap_seconds", 900))) * 1000)
+        catchup = []
+        if mode != "initial" and start_ms < recent - 8 * GRID_MS:
+            catchup = _chunk_ranges(start_ms, recent, chunk_days)
+            current_ranges = _chunk_ranges(recent, now_ms, chunk_days) + catchup
+            # The priority 12-hour range also contains historical observations.
+            catchup = current_ranges.copy()
+        else:
+            current_ranges = _chunk_ranges(start_ms, now_ms, chunk_days)
         # Reconstruct any chunk ledger rows missing because the process was
         # interrupted while recording the original range list. Existing success
         # and failure rows are preserved; only absent ranges are inserted.
@@ -551,6 +579,7 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
         if (
             mode == "recovery"
             and initial_in_progress
+            and initial_status not in {"partial", "partial_history"}
             and initial_start is not None
             and initial_end is not None
             and initial_chunk_days is not None
@@ -568,10 +597,14 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
         recovery_limit = max(1, min(100, int(cfg.get("max_recovery_chunks_per_cycle", 2))))
         recovery_records = store.pending_chunk_records(limit=recovery_limit)
         recovery_ranges = [(start, end) for start, end, _historical in recovery_records]
-        ranges = list(dict.fromkeys(recovery_ranges + current_ranges))
+        ranges = list(dict.fromkeys(current_ranges + recovery_ranges))
         historical_ranges = {
             (start, end) for start, end, historical in recovery_records if historical
         }
+        historical_ranges.update(catchup)
+        historical_ranges.update((a,b) for a,b in current_ranges if a < now_ms - int(cfg.get("max_source_lag_seconds", 1800))*1000)
+        historical_ranges.update((start, end) for start, end in recovery_ranges
+                                 if start < now_ms - int(cfg.get("max_source_lag_seconds", 1800)) * 1000)
         if mode == "initial":
             historical_ranges.update(current_ranges)
         # Preflight local query/configuration and credentials only after the
@@ -802,9 +835,15 @@ def main():
                 print(f"SKIP {graph['graph_id']}: {exc}")
         print(f"Formula V4 recovery: {total} blocked/exhausted chunk(s) re-queued; normal collector loop can resume.")
         return 0
+    # Check credentials before creating a blocked 100-day history ledger.
+    try:
+        _client(cfg)
+    except GrafanaClientError as exc:
+        print(f"Collector configuration: {exc}")
+        return 2
     if not args.loop:
         return 0 if run_once(args.graph) else 1
-    interval = max(1, int(cfg.get("collection_interval_seconds", 120)))
+    interval = GRID_MS // 1000
     minimum_pause = max(1.0, float(cfg.get("minimum_cycle_pause_seconds", 5)))
     try:
         from src.analysis_log import write_event
@@ -817,16 +856,39 @@ def main():
     except Exception:
         pass
     while True:
-        cycle_started = time.monotonic()
         try:
             run_once(args.graph)
         except Exception as exc:
             # Keep the service loop alive after a transient cycle-level failure.
             print(f"ERROR Formula V4 collector cycle: {type(exc).__name__}: {exc}")
-        elapsed = time.monotonic() - cycle_started
-        # The interval is measured from cycle start, but an overrun must never
-        # turn into a zero-sleep, immediate restart loop.
-        time.sleep(max(minimum_pause, interval - elapsed))
+        # Anchor to the wall clock. Do not let a restart shift the 2-minute phase.
+        now = int(time.time() * 1000)
+        target = due_slot(now)
+        missing = []
+        for graph in cfg["graphs"]:
+            if args.graph and graph["graph_id"] not in args.graph:
+                continue
+            try:
+                store = GraphStore(graph, initialize=False)
+                last = store.latest_timestamp()
+                if last and map_source(last)[0] < target:
+                    missing.append(graph["graph_id"])
+            except (OSError, RuntimeError, sqlite3.Error):
+                continue
+        wake = next_poll(now, bool(missing))
+        time.sleep(max(minimum_pause, (wake - now) / 1000))
+        # Retry only the series still waiting after the normal read.
+        if missing and wake == target + LAG_MS + MAX_OFFSET_MS + 5_000:
+            if due_slot(int(time.time() * 1000)) == target:
+                try:
+                    run_once(missing)
+                except Exception as exc:
+                    print(f"ERROR during delayed-slot read: {exc}")
+                now = int(time.time() * 1000)
+                if due_slot(now) == target:
+                    time.sleep(max(minimum_pause, (next_poll(now, False) - now) / 1000))
+                else:
+                    time.sleep(minimum_pause)
 
 
 if __name__ == "__main__":

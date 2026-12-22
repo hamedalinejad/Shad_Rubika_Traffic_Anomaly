@@ -1,8 +1,7 @@
 """Compact, source-grounded diagnostics for later model and baseline analysis.
 
-The file is JSONL. Large historical telemetry is stored as independently
-compressed, checksummed chunks inside the same file so a later review can
-replay candidate formulas without needing a second export file.
+The rotating JSONL log retains recent telemetry and model diagnostics.
+Full historical replay requires the original collector databases.
 """
 from __future__ import annotations
 
@@ -23,7 +22,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3
+_MAX_LOG_BYTES = 4 * 1024 * 1024
+_LOG_BACKUPS = 15
 _LOG_NAME = "model_analysis.jsonl"
 _LOCK_NAME = "model_analysis.lock"
 _DAY_MS = 86_400_000
@@ -196,6 +197,15 @@ def write_event(
         with lock_path.open("a+b") as lock_handle:
             _file_lock(lock_handle)
             try:
+                # Rotate under the same interprocess lock as append (Windows safe).
+                if len(line) > _MAX_LOG_BYTES:
+                    return False
+                if log_path.exists() and log_path.stat().st_size + len(line) > _MAX_LOG_BYTES:
+                    for index in range(_LOG_BACKUPS, 1, -1):
+                        previous = log_path.with_name(f"{_LOG_NAME}.{index - 1}")
+                        if previous.exists():
+                            os.replace(previous, log_path.with_name(f"{_LOG_NAME}.{index}"))
+                    os.replace(log_path, log_path.with_name(f"{_LOG_NAME}.1"))
                 with log_path.open("ab", buffering=0) as output:
                     output.write(line)
             finally:
@@ -297,7 +307,7 @@ def _telemetry_research_profile(rows: list[dict[str, Any]], *, now_ms: int) -> d
     series = sorted(dedup.items())
     result: dict[str, Any] = {
         "schema": "research_features_v1", "derived_only": True,
-        "source_points": len(series), "feature_windows_minutes": [10, 30, 60, 180, 360, 1440],
+        "source_points": len(series), "feature_windows_minutes": [10, 60, 360, 1440],
         "timestamp_policy": "source_epoch_utc; no gap filling or resampling",
     }
     if not series:
@@ -306,7 +316,7 @@ def _telemetry_research_profile(rows: list[dict[str, Any]], *, now_ms: int) -> d
     latest = series[-1][0]
     result["latest_timestamp_ms"] = latest
     result["age_seconds"] = max(0, (now_ms - latest) / 1000)
-    for minutes in (10, 30, 60, 180, 360, 1440):
+    for minutes in (10, 60, 360, 1440):
         cut = latest - minutes * 60_000
         bucket = [(ts, v) for ts, v in series if ts >= cut]
         vals = [v for _, v in bucket]
@@ -854,7 +864,7 @@ class AnalysisMonitor:
     def __init__(self, project_root: Path | str, *, interval_seconds: int = 300, history_days: int = 84):
         self.root = Path(project_root).resolve()
         self.interval_seconds = max(120, int(interval_seconds))
-        self.history_days = max(56, min(100, int(history_days)))
+        self.history_days = 1  # logging only; never changes model training history
         self.session_id = uuid.uuid4().hex[:16]
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -872,9 +882,9 @@ class AnalysisMonitor:
             return
         write_event(self.root, "process_start", "dashboard", {
             "application": "Grafana-31",
-            "version": "1.0.6",
+            "version": "1.2.5",
             "monitor_interval_seconds": self.interval_seconds,
-            "history_seed_days": self.history_days,
+            "history_seed_days": 1,
             "log_file": f"data/logs/{_LOG_NAME}",
         }, session_id=self.session_id)
         self._thread = threading.Thread(target=self._run, name="model-analysis-log", daemon=True)
@@ -891,10 +901,10 @@ class AnalysisMonitor:
 
     def _write_seed(self, reason: str, *, only_missing: bool = False) -> None:
         now_ms = int(time.time() * 1000)
-        lower_ms = now_ms - self.history_days * _DAY_MS + 1
+        lower_ms = now_ms - _DAY_MS + 1
         write_event(self.root, "history_seed_started", "analysis_logger", {
             "reason": reason,
-            "history_days": self.history_days,
+            "history_days": 1,
             "chunk_days": 7,
             "lower_timestamp_ms": lower_ms,
             "upper_timestamp_ms": now_ms,
@@ -969,7 +979,7 @@ class AnalysisMonitor:
                 "encoding": "zlib+base64+json",
                 "payload_sha256": chunk_hash,
                 "uncompressed_bytes": raw_size,
-                "research_week_profile": _historical_research_profile(rows),
+                "research_recent_profile": _telemetry_research_profile(rows, now_ms=now_ms),
                 "source_audit": {
                     key: audit.get(key) for key in (
                         "data_version_id", "db_revisions", "rows_sha256", "rows_in_union",
@@ -994,7 +1004,7 @@ class AnalysisMonitor:
             for row in rows:
                 ts = int(row.get("timestamp_ms") or 0)
                 if ts >= cutoff:
-                    recent_values[ts] = str(row.get("value_raw") if row.get("value_raw") is not None else row.get("value"))
+                    recent_values[ts] = json.dumps(_compact_row(row)[1:6], separators=(",", ":"))
             chunk_index += 1
             cursor = upper_exclusive
         self._last_seen[sid] = last_timestamp
@@ -1013,7 +1023,7 @@ class AnalysisMonitor:
             "row_count": total_rows,
             "first_timestamp_ms": first_timestamp,
             "last_timestamp_ms": last_timestamp or None,
-            "history_days": self.history_days,
+            "history_days": 1,
             "chunk_days": chunk_days,
             "chunk_count": chunk_index,
             "chunk_audits": chunk_audits,
@@ -1045,7 +1055,7 @@ class AnalysisMonitor:
             changed: list[list[Any]] = []
             for row in rows:
                 ts = int(row.get("timestamp_ms") or 0)
-                value_key = str(row.get("value_raw") if row.get("value_raw") is not None else row.get("value"))
+                value_key = json.dumps(_compact_row(row)[1:6], separators=(",", ":"))
                 if ts > 0 and seen.get(ts) != value_key:
                     changed.append(_compact_row(row))
                     seen[ts] = value_key
@@ -1088,7 +1098,7 @@ class AnalysisMonitor:
                 "research_telemetry_profile": research_profile,
                 "latest_timestamp_ms": latest,
                 "latest_value": rows[-1].get("value") if rows else None,
-                "rows_last_24h": len(rows),
+                "rows_in_read_window": len(rows),
                 "delta_points_logged": len(changed),
                 "historical_revision_suspected": historical_revision,
                 "raw_revision_delta": revision_delta,
@@ -1111,10 +1121,10 @@ class AnalysisMonitor:
                     "expected_new_slots": expected_new,
                     "raw_revision_delta": revision_delta,
                     "latest_timestamp_ms": latest,
-                    "action": "full_causal_history_reseed",
+                    "action": "retain_database_history_and_log_recent_deltas",
                 }, severity="WARNING", session_id=self.session_id)
-                self._write_seed("historical_revision")
-                break
+                # Historical corrections remain in the source database.
+                # Do not re-export all history or skip the other series.
         return result
 
     def _runtime_snapshot(self, collector: dict[str, Any]) -> None:
@@ -1128,15 +1138,12 @@ class AnalysisMonitor:
         config_bytes = json.dumps(config, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
         snapshot = {
             "application": "Grafana-31",
-            "version": "1.0.6",
+            "version": "1.2.5",
             "monitor_interval_seconds": self.interval_seconds,
-            "history_seed_days": self.history_days,
+            "history_seed_days": 1,
             "formula_v3_config_sha256": hashlib.sha256(config_bytes).hexdigest(),
-            "formula_v3_config": config,
-            "formula_v3_specification": _formula_specification(config),
-            "source_fingerprints": self._source_fingerprint_cache or {},
+            
             "collector_v4": collector,
-            "research_protocol": _research_protocol(),
             "formula_v3_cache": formula_cache,
             "core_baseline_runtime": core,
             "core_detections": core_detections,
@@ -1147,11 +1154,11 @@ class AnalysisMonitor:
         write_event(self.root, "periodic_system_snapshot", "analysis_logger", snapshot, session_id=self.session_id)
         core_signature = json.dumps(core, sort_keys=True, separators=(",", ":"), default=str)
         if core_signature != self._last_core_signature:
-            write_event(self.root, "core_baseline_state_change", "core", core, session_id=self.session_id)
+            # Full current state is already included in periodic_system_snapshot.
             self._last_core_signature = core_signature
         job_signature = json.dumps(baseline_job, sort_keys=True, separators=(",", ":"), default=str)
         if job_signature != self._last_job_signature:
-            write_event(self.root, "baseline_build_state_change", "baseline_builder", baseline_job, session_id=self.session_id)
+            # Full current state is already included in periodic_system_snapshot.
             self._last_job_signature = job_signature
 
     def _run(self) -> None:
@@ -1213,7 +1220,7 @@ def log_formula_v3_results(project_root: Path | str, results: dict[str, Any], *,
         points = item.get("points") if isinstance(item.get("points"), list) else []
         status = str(item.get("status") or "unknown")
         cache_hit = diagnostics.get("cache_hit") is True or diagnostics.get("cache_preflight_hit") is True
-        if cache_hit or "error" in status.casefold():
+        if cache_hit or "error" in status.casefold() or status in {"shadow_ready", "shadow_partial_ready"}:
             throttle_key = (str(sid), status, str(diagnostics.get("formula_config_sha256") or ""))
             now_mono = time.monotonic()
             with _FORMULA_LOG_LOCK:
@@ -1311,7 +1318,7 @@ def log_formula_v3_results(project_root: Path | str, results: dict[str, Any], *,
             record_trace = now_mono - previous_trace >= 300.0
             if record_trace:
                 _FORMULA_LOG_LAST[trace_key] = now_mono
-        research_trace, research_digest = _research_point_trace(points) if record_trace else (None, None)
+        research_trace, research_digest = _research_point_trace(points[-30:]) if record_trace else (None, None)
         result_errors = [row["expected"] - row["actual"] for row in ready_rows]
         interval_width50 = [row["upper50"] - row["lower50"] for row in ready_rows]
         interval_width80 = [row["upper80"] - row["lower80"] for row in ready_rows]

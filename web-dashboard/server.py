@@ -211,7 +211,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
     def end_headers(self) -> None:
         # Apply browser security headers to API responses and static assets alike.
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Frame-Options", "SAMEORIGIN" if urlparse(self.path).path.startswith("/v4/") else "DENY")
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         path = urlparse(self.path).path
@@ -287,6 +287,15 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         path = parsed.path.rstrip("/") or "/"
         if not self._authorize_api_request(path):
             return
+        if path in {"/api/v4/status", "/api/v4/monitor"}:
+            try:
+                from dashboard_api.v4 import response
+                self.send_json(200, response(path, parsed.query, self.server.v4_pipelines))
+            except (ValueError, KeyError, OverflowError):
+                self.send_json(400, {"error": "Invalid parameters"})
+            except Exception:
+                self.send_json(503, {"error": "V4 unavailable"})
+            return
         from dashboard_api.core import handle_core_get
         from dashboard_api.collector import handle_collector_get
         from dashboard_api.history import handle_history_get
@@ -344,6 +353,11 @@ def main() -> None:
     print(f"API     : http://{HOST}:{PORT}/api/core/rules-config")
     print("=" * 64)
     print("Press Ctrl+C to stop.")
+    from dashboard_api.v4 import Pipeline, load_registry, rebuild
+    server.v4_pipelines = [Pipeline(g) for g in load_registry()["graphs"]]
+    v4_stop = threading.Event()
+    v4_worker = threading.Thread(target=rebuild, args=(server.v4_pipelines, v4_stop), daemon=True)
+    v4_worker.start()
     analysis_monitor = None
     try:
         # The monitor writes one compact, process-safe JSONL file. Its historical
@@ -359,6 +373,8 @@ def main() -> None:
     except KeyboardInterrupt:
         print("\nDashboard stopped.")
     finally:
+        v4_stop.set()
+        v4_worker.join(timeout=5)
         if analysis_monitor is not None:
             try:
                 analysis_monitor.stop()

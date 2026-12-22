@@ -702,6 +702,12 @@ def _collect_series_once(
 
     query_started = time.monotonic()
     try:
+        # Recover historical samples before advancing the live cursor. A failed
+        # historical request must not silently skip the outage on the next cycle.
+        if base_bus is not None and series.get("bus_table"):
+            from collector.restart_recovery import recover
+            recovery_bus = bus or (base_bus if series["bus_table"] == base_bus.table else base_bus.for_table(series["bus_table"]))
+            recover(client, recovery_bus, body, series, cfg, phase_sec, query_identity, query_hash)
         payload = client.query(body)
         query_duration_seconds = time.monotonic() - query_started
         _last_status_by_series.pop((series_id, "transport"), None)

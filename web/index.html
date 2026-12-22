@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#09111c">
+<title>پایش شاد و روبیکا | TrafficWatch</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header><div class="wrap top">
+  <div class="brand">
+    <svg viewBox="0 0 40 40" fill="none" aria-hidden="true"><rect x="1" y="1" width="38" height="38" rx="11" fill="#103735" stroke="#29635e"/><path d="M7 21h6l4-11 6 20 4-12 2 3h5" stroke="#58e9cc" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <div><h1>پایش شاد و روبیکا</h1><small dir="ltr">TRAFFICWATCH &nbsp; / &nbsp; V4</small></div>
+  </div>
+  <div class="clock"><span id="today"></span><b id="clock" dir="ltr">--:--:--</b><span>تهران</span></div>
+  <div class="actions">
+    <button id="inspect">وضعیت بیس‌لاین</button>
+    <button id="reload" title="دریافت آخرین وضعیت" aria-label="به‌روزرسانی">↻</button>
+  </div>
+</div></header>
+<main class="wrap">
+  <div id="notice" role="status" hidden></div>
+  <section class="toolbar">
+    <div class="row">
+      <button id="live" class="live selected"><i></i>زنده</button>
+      <div class="seg" id="ranges">
+        <button data-n="30">۱ ساعت</button><button data-n="90">۳ ساعت</button>
+        <button data-n="180">۶ ساعت</button><button data-n="360" class="selected">۱۲ ساعت</button>
+        <button data-n="720">۲۴ ساعت</button><button data-n="2160">۳ روز</button><button data-n="5040">۷ روز</button>
+      </div>
+    </div>
+    <div class="row">
+      <button id="back" aria-label="بازهٔ قبل" title="بازهٔ قبل">→</button>
+      <button id="period" title="انتخاب پایان بازه">در حال دریافت…</button>
+      <button id="next" aria-label="بازهٔ بعد" title="بازهٔ بعد">←</button>
+    </div>
+  </section>
+  <div class="legend">
+    <span><i class="actual"></i>مشاهده</span>
+    <span><i class="normal"></i>انتظار</span>
+    <span><i class="area"></i>باند بیرونی</span>
+    <span><i class="project"></i>پیش‌بینی</span>
+    <span><i class="up"></i>بالاتر</span>
+    <span><i class="down"></i>پایین‌تر</span>
+    <span><i class="return"></i>بازگشت</span>
+    <span><i class="gap"></i>دادهٔ مفقود</span>
+    <label title="مرز بالا برابر با یک و مرز پایین برابر با منفی یک است"><input id="relative" type="checkbox">فاصلهٔ نسبی از انتظار</label>
+    <label><input id="inner" type="checkbox" checked>باند میانی</label>
+    <label><input id="weekly" type="checkbox">هفتهٔ قبل</label>
+  </div>
+  <p id="relativeHelp" hidden>در نمای نسبی، خط صفر مقدار مورد انتظار و خطوط ۱+ و ۱− مرزهای باند هستند. عدد ۲ یعنی فاصله از انتظار، دو برابر فاصله تا مرز بالاست. محور عمودی این نما غیرخطی است.</p>
+  <div id="graphs"></div>
+  <div class="explain"><span id="lag">گام ۲ دقیقه · تأخیر منبع ۵ دقیقه · مهلت ۶۰ ثانیه</span>
+  <span>برای بزرگ‌نمایی روی نمودار بکشید. با دوبار کلیک به نمای زنده برگردید.</span></div>
+  <section class="panel log">
+    <div class="loghead"><h2>خروج و بازگشت <b id="total"></b></h2>
+    <div class="row">
+      <select id="filter" aria-label="نوع خروج"><option value="all">همهٔ خروج‌ها</option><option value="multi">چنداسلاتی</option><option value="long">طولانی</option><option value="open">باز</option></select>
+      <button id="csv">دریافت CSV</button>
+    </div></div>
+    <div class="tablewrap"><table><thead><tr><th>نمودار</th><th>جهت</th><th>شروع مشاهده</th><th>بازگشت</th><th>تعداد اسلات</th><th>بیشترین فاصله از مرز</th><th>نمایش</th></tr></thead><tbody id="events"></tbody></table></div>
+    <div class="footer"><span id="note"></span><button id="more" hidden>موارد بیشتر</button></div>
+  </section>
+</main>
+<template id="chart">
+  <article class="panel">
+    <div class="headline">
+      <div class="metric"><span class="symbol"></span><h2></h2><span class="badge"></span></div>
+      <div class="sub"></div>
+      <div class="readings"></div>
+    </div>
+    <div class="plot"><canvas tabindex="0"></canvas><div class="hint" hidden></div><div class="empty" hidden></div></div>
+    <div class="base"><span class="source"></span><span class="last"></span></div>
+  </article>
+</template>
+<dialog id="detail"><form method="dialog"><button class="close" aria-label="بستن">×</button></form>
+  <h2>کیفیت بیس‌لاین و داده</h2><div id="stats"></div>
+</dialog>
+<dialog id="jump"><form method="dialog"><button class="close" aria-label="بستن">×</button></form>
+  <h2>پایان بازه به وقت تهران</h2>
+  <form id="jumpForm"><label>تاریخ میلادی و ساعت<input dir="ltr" type="datetime-local" id="chosen" required></label><button class="selected">نمایش بازه</button></form>
+</dialog>
+</body>
+</html>

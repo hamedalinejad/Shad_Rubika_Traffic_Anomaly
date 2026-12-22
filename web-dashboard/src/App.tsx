@@ -28,7 +28,7 @@ import { DCNDashboardPage, KeyhanDashboardPage, MciWanDashboardPage } from "./DC
 import { ShadRubikaDashboardPage } from "./ShadRubikaDashboardPage";
 import "./App.css";
 
-type NavId = "series" | "live-collector" | "dcn-dashboard" | "mci-wan-dashboard" | "keyhan-dashboard" | "shad-rubika-dashboard" | "collector-config" | "baseline" | "rules" | "evaluations" | "system-status" | "history-collector" | "baseline-studio";
+type NavId = "shad-rubika-v4" | "series" | "live-collector" | "dcn-dashboard" | "mci-wan-dashboard" | "keyhan-dashboard" | "shad-rubika-dashboard" | "collector-config" | "baseline" | "rules" | "evaluations" | "system-status" | "history-collector" | "baseline-studio";
 
 const NAV: { id: NavId; label: string; description: string; icon: typeof Activity }[] = [
   { id: "series", label: "Traffic series", description: "Live measurements and raw telemetry", icon: Activity },
@@ -38,6 +38,7 @@ const NAV: { id: NavId; label: string; description: string; icon: typeof Activit
   { id: "mci-wan-dashboard", label: "MCI-WAN Dashboard", description: "All source Grafana MCI-WAN panels, DDoS and WAF metrics", icon: Waves },
   { id: "keyhan-dashboard", label: "Keyhan Dashboard", description: "Keyhan user metrics and all source panels", icon: Waves },
   { id: "shad-rubika-dashboard", label: "Shad Rubika Dashboard", description: "Live and historical Shad/Rubika traffic, sessions and baseline deviations", icon: Waves },
+  { id: "shad-rubika-v4", label: "Shad Rubika V4", description: "Live and historical Shad/Rubika traffic, sessions and baseline deviations", icon: Waves },
   { id: "baseline", label: "Baselines", description: "Reference versions and coverage", icon: Database },
   { id: "rules", label: "Rule studio", description: "Canonical detection configuration", icon: Settings2 },
   { id: "evaluations", label: "Evaluations", description: "Decision history and evidence", icon: Search },
@@ -54,6 +55,7 @@ const HERO_COPY: Record<NavId, { kicker: string; headline: string; accent: strin
   "mci-wan-dashboard": { kicker: "MCI-WAN · EDGE OBSERVABILITY", headline: "See beyond the edge.", accent: "Understand the flow.", description: "Correlate WAN traffic, security signals and service behavior across the source panels.", tags: ["WAN TELEMETRY", "EDGE SIGNALS", "SECURITY CONTEXT"], mode: "wide" },
   "keyhan-dashboard": { kicker: "KEYHAN · USER INTELLIGENCE", headline: "Map the activity.", accent: "Understand the pattern.", description: "Track Keyhan user populations and regional activity from the original Grafana panels.", tags: ["USER SIGNALS", "REGIONAL VIEW", "SOURCE ALIGNED"], mode: "wide" },
   "shad-rubika-dashboard": { kicker: "SHAD / RUBIKA · TRAFFIC INTELLIGENCE", headline: "Connect the signals.", accent: "Reveal the pattern.", description: "A unified view of Shad and Rubika sessions, traffic and regional network behavior.", tags: ["SESSION INTELLIGENCE", "TRAFFIC SIGNALS", "UNIFIED VIEW"], mode: "immersive" },
+  "shad-rubika-v4": { kicker: "SHAD / RUBIKA · TRAFFIC INTELLIGENCE", headline: "Connect the signals.", accent: "Reveal the pattern.", description: "A unified view of Shad and Rubika sessions, traffic and regional network behavior.", tags: ["SESSION INTELLIGENCE", "TRAFFIC SIGNALS", "UNIFIED VIEW"], mode: "immersive" },
   baseline: { kicker: "BASELINE INTELLIGENCE · REFERENCE MODEL", headline: "Know the normal.", accent: "Recognize the unusual.", description: "Inspect active reference versions, coverage and the evidence behind expected behavior.", tags: ["REFERENCE CONTEXT", "COVERAGE AWARE", "VERSIONED DATA"], mode: "compact" },
   rules: { kicker: "DETECTION ENGINE · RULE CONTROL", headline: "Define the boundary.", accent: "Detect the deviation.", description: "Tune detection logic, per-series policies and source availability alert thresholds.", tags: ["RULE-DRIVEN ANALYSIS", "PER-SERIES POLICY", "ALERT CONTROL"], mode: "immersive" },
   evaluations: { kicker: "DECISION INTELLIGENCE · EVIDENCE", headline: "From signal to decision.", accent: "Every result has evidence.", description: "Review evaluations alongside live source health, rule outcomes and traceable context.", tags: ["LIVE SOURCE HEALTH", "DECISION HISTORY", "TRACEABLE EVIDENCE"], mode: "wide" },
@@ -254,6 +256,7 @@ export default function App() {
             {nav === "mci-wan-dashboard" && <MciWanDashboardPage />}
             {nav === "keyhan-dashboard" && <KeyhanDashboardPage />}
             {nav === "shad-rubika-dashboard" && <ShadRubikaDashboardPage />}
+            {nav === "shad-rubika-v4" && <iframe title="Shad Rubika V4" src="/v4/index.html" style={{width:"100%",height:"85vh",border:0}} />}
             {nav === "baseline" && <BaselinePage />}
             {nav === "rules" && <RulesConfigPage />}
             {nav === "evaluations" && <EvaluationsPage />}

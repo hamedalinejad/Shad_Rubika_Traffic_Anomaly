@@ -10,7 +10,7 @@ from decimal import Decimal, InvalidOperation
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from history_collector.storage import write_json_atomic
+from collector_v4.files import write_json_atomic
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -120,13 +120,18 @@ class GraphStore:
             yield
 
     @staticmethod
+    @contextmanager
     def _connect(path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(path, timeout=30)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=FULL")
-        conn.execute("PRAGMA busy_timeout=30000")
-        return conn
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=FULL")
+            conn.execute("PRAGMA busy_timeout=30000")
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init(self, path: Path) -> None:
         with self._connect(path) as conn:
@@ -453,7 +458,7 @@ class GraphStore:
             except (InvalidOperation, TypeError, ValueError, OverflowError):
                 invalid += 1
                 continue
-            if timestamp_ms <= 0 or not math.isfinite(value):
+            if timestamp_ms <= 0 or not math.isfinite(value) or value < 0:
                 invalid += 1
                 continue
             grouped.setdefault(timestamp_ms, []).append((value, raw_text))
@@ -508,7 +513,7 @@ class GraphStore:
 
             for timestamp_ms, values in grouped.items():
                 original = existing.get(timestamp_ms)
-                distinct_values = {Decimal(raw).normalize() for _number, raw in values}
+                distinct_values = {Decimal(raw) for _number, raw in values}
                 # Count repeated observations in this response regardless of
                 # whether the timestamp was already present in either store.
                 duplicates_in_batch += max(0, len(values) - 1)
@@ -634,6 +639,51 @@ class GraphStore:
                     str(error)[:1000] if error else None, utc_now(),
                 ),
             )
+
+    def queue_missing(self, start, end, gaps):
+        """Persist only incomplete spans. A crash before the parent commit is safe."""
+        from collector_v4.grid import GRID_MS
+        records = []
+        for gap in gaps:
+            left = gap["start_ms"]
+            right = min(end, gap["end_ms"] + GRID_MS)
+            if (start, end) == (left, right):
+                return False
+            count = 1 + (gap["end_ms"] - left) // GRID_MS
+            records.append((left, right, count, count, json.dumps([gap]),
+                            "Coverage incomplete: waiting for delayed source points", utc_now()))
+        if not records:
+            return False
+        with self._connect(self.hot_path) as conn:
+            conn.executemany(
+                """INSERT OR IGNORE INTO collection_chunks(
+                    start_ms,end_ms,status,historical_backfill,attempts,expected_points,
+                    missing_points,missing_ranges_json,last_error,updated_at_utc
+                ) VALUES(?,?,'partial',1,1,?,?,?,?,?)""", records)
+        return True
+
+    def resolve_overlapping_gaps(self, start, end, points):
+        """An overlapping live query can finish previously queued missing spans."""
+        from collector_v4.grid import GRID_MS, map_source
+        with self._connect(self.hot_path) as conn:
+            pending = conn.execute(
+                """SELECT start_ms,end_ms,missing_ranges_json FROM collection_chunks
+                   WHERE status='partial' AND start_ms>=? AND end_ms<=?
+                   AND last_error LIKE 'Coverage incomplete:%'""", (start, end)).fetchall()
+            if not pending:
+                return
+            seen = {map_source(int(ts))[0] for ts, value in points if float(value) >= 0}
+            for left, right, raw in pending:
+                ranges = json.loads(raw or "[]")
+                if not ranges or not all(isinstance(span, dict) for span in ranges):
+                    continue
+                if all(t in seen for span in ranges for t in range(
+                        span["start_ms"], span["end_ms"] + 1, GRID_MS)):
+                    conn.execute(
+                        """UPDATE collection_chunks SET status='success',last_error=NULL,
+                           missing_points=0,missing_ranges_json='[]',updated_at_utc=?
+                           WHERE start_ms=? AND end_ms=? AND status='partial'""",
+                        (utc_now(), left, right))
 
     def has_chunk_history(self) -> bool:
         with self._connect(self.hot_path) as conn:
