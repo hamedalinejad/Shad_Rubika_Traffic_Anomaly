@@ -14,6 +14,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from src.auto_volatility import adaptive_multiplier
+
 from src.baseline_v3_model import _weighted_empirical_quantiles
 
 GRID_MS = 120_000
@@ -32,8 +34,10 @@ def _finite(value: Any) -> float | None:
 
 
 def _bool(value: Any) -> bool:
-    if value is None or (isinstance(value, float) and np.isnan(value)):
+    if value is None or pd.isna(value):
         return False
+    if isinstance(value, str):
+        return value.strip().casefold() in {"true", "1"}
     return bool(value)
 
 
@@ -80,6 +84,11 @@ def append_formula_v4_points(
         max(12, int(round(level_window_hours * 30 * 0.5))),
     ))
     adaptation_scale_floor = float(cfg.get("adaptation_scale_floor", 0.01))
+    volatility_cap = cfg.get("band_volatility_cap")
+    if volatility_cap is not None:
+        volatility_cap = float(volatility_cap)
+    if volatility_cap is not None and (not np.isfinite(volatility_cap) or not 1.0 <= volatility_cap <= 3.0):
+        raise ValueError("band_volatility_cap must be between 1 and 3")
     winsor_clip_scale = float(cfg.get("winsor_clip_scale", 4.0))
     max_level_abs_log = float(cfg.get("max_level_abs_log", 0.80))
     max_level_step_log_per_sample = float(cfg.get("max_level_step_log_per_sample", 0.003))
@@ -158,17 +167,18 @@ def append_formula_v4_points(
         raise ValueError("Formula V4 checkpoint is missing state fields: " + ", ".join(missing))
 
     history = checkpoint
-    history_timestamp_values = pd.to_numeric(
-        history["timestamp_ms"], errors="coerce"
-    ).to_numpy(dtype=np.int64)
-    if (
-        history_timestamp_values.size > 1
-        and np.any(np.diff(history_timestamp_values) <= 0)
-    ):
-        history = history.sort_values("timestamp_ms").reset_index(drop=True)
-        history_timestamp_values = pd.to_numeric(
-            history["timestamp_ms"], errors="coerce"
-        ).to_numpy(dtype=np.int64)
+    raw_history_ts = pd.to_numeric(history["timestamp_ms"], errors="coerce").to_numpy(dtype=np.float64)
+    if (np.any(~np.isfinite(raw_history_ts)) or np.any(raw_history_ts <= 0)
+        or np.any(raw_history_ts != np.floor(raw_history_ts))
+        or np.any(raw_history_ts % GRID_MS != 60_000)
+        or np.any(raw_history_ts >= 2**63)):
+        raise ValueError("Invalid canonical checkpoint timestamps.")
+    history_timestamp_values = raw_history_ts.astype(np.int64)
+    if np.any(np.diff(history_timestamp_values) <= 0):
+        history = history.sort_values("timestamp_ms", key=lambda col: pd.to_numeric(col)).reset_index(drop=True)
+        history_timestamp_values = np.sort(history_timestamp_values)
+    if np.any(np.diff(history_timestamp_values) <= 0):
+        raise ValueError("Duplicate checkpoint slots; rebuild required.")
     incoming = new_observations.sort_values(
         "baseline_slot_timestamp_ms"
     ).reset_index(drop=True).copy()
@@ -178,6 +188,8 @@ def append_formula_v4_points(
     ).to_numpy(dtype=np.float64)
     if (
         np.any(~np.isfinite(timestamps))
+        or np.any(timestamps <= 0)
+        or np.any(timestamps >= 2**63)
         or np.any(timestamps != np.floor(timestamps))
         or np.any(timestamps % GRID_MS != 60_000)
         or np.any(np.diff(timestamps) <= 0)
@@ -427,7 +439,7 @@ def append_formula_v4_points(
     for source in incoming.to_dict(orient="records"):
         timestamp = int(source["baseline_slot_timestamp_ms"])
         raw_value = _finite(source.get("value"))
-        if raw_value is None or raw_value <= -1:
+        if raw_value is None or raw_value < 0:
             raise ValueError(f"Invalid Formula V4 input value at {timestamp}.")
         value_log1p = float(np.log1p(raw_value))
 
@@ -563,13 +575,12 @@ def append_formula_v4_points(
             float(np.median([value for _sample_time, value in volatility_queue]))
             if len(volatility_queue) >= 30 else float("nan")
         )
-        band_volatility_multiplier = 1.0
-        if np.isfinite(short_volatility_scale) and np.isfinite(volatility_reference_scale):
-            band_volatility_multiplier = float(np.clip(
-                max(short_volatility_scale, adaptation_scale_floor)
-                / max(volatility_reference_scale, adaptation_scale_floor),
-                0.7, 3.0,
-            ))
+        volatility_low, volatility_high = (
+            np.quantile([v for _, v in volatility_queue], [.05, .95])
+            if len(volatility_queue) >= 30 else (np.nan, np.nan))
+        band_volatility_multiplier = float(adaptive_multiplier(
+            short_volatility_scale, volatility_reference_scale,
+            volatility_low, volatility_high, adaptation_scale_floor, volatility_cap))
 
         seasonal_scale = max(
             sigma if np.isfinite(sigma) else 0.0,

@@ -773,7 +773,7 @@ def _checkpoint_frame_is_valid(
         or np.any(np.diff(timestamps) <= 0)
         or int(timestamps[-1]) != int(last_timestamp_ms)
         or np.any(~np.isfinite(raw_values))
-        or np.any(raw_values <= -1.0)
+        or np.any(raw_values < 0)
         or np.any(~np.isfinite(log_values))
     ):
         return False
@@ -1562,7 +1562,7 @@ def _historical_artifact_rows(
                             value = float(row.get("value_raw") or "")
                         except (TypeError, ValueError, OverflowError):
                             continue
-                        if timestamp <= 0 or not math.isfinite(value) or value <= -1:
+                        if timestamp <= 0 or not math.isfinite(value) or value < 0:
                             continue
                         # Keep the complete immutable artifact in the cache. Apply
                         # the requested-time cutoff after loading so a later live
@@ -1610,13 +1610,16 @@ def _normalise_observations(rows: list[dict[str, Any]]) -> pd.DataFrame:
         if status in {"interpolated", "conflict", "future_timestamp", "invalid"}:
             continue
         try:
-            timestamp = int(row["source_ts"])
-        except (TypeError, ValueError, OverflowError):
+            raw_timestamp = row["source_ts"]
+            timestamp = int(raw_timestamp)
+            if isinstance(raw_timestamp, bool) or float(raw_timestamp) != timestamp:
+                continue
+        except (KeyError, TypeError, ValueError, OverflowError):
             continue
         if timestamp <= 0 or timestamp > int(time.time() * 1000) + 120_000:
             continue
         value = _finite(row.get("raw_value"))
-        if value is None or value <= -1:
+        if value is None or value < 0:
             continue
         slot = _slot(timestamp)
         if slot % _GRID_MS != _GRID_PHASE_MS:
@@ -1718,7 +1721,7 @@ def _build_frozen_reference_points(
         if pd.notna(raw_timestamp) and pd.notna(raw_value):
             timestamp = int(raw_timestamp)
             value = float(raw_value)
-            if math.isfinite(value) and value > -1:
+            if math.isfinite(value) and value >= 0:
                 history_by_slot[timestamp] = value
 
     live_by_timestamp: dict[int, float] = {}
@@ -1731,7 +1734,7 @@ def _build_frozen_reference_points(
         except (TypeError, ValueError, OverflowError):
             continue
         value = _finite(row.get("raw_value"))
-        if timestamp > 0 and value is not None and value > -1:
+        if timestamp > 0 and value is not None and value >= 0:
             live_by_timestamp[timestamp] = value
 
     anchor_level = float(anchor["level"])

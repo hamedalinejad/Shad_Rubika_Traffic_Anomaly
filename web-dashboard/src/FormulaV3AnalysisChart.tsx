@@ -1861,7 +1861,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live", onNeedOlderHisto
   const offlineBuild = series.formula_v3_build_metrics || null;
 
   return (
-    <div className={"formula-v3-analysis" + (expanded ? " is-expanded" : "")}>
+    <div className={"formula-v3-analysis" + (expanded ? " is-expanded" : "")} data-monitor-series={JSON.stringify({actual: series.points, model: frozenMode ? [] : livePoints})}>
       <div className="formula-v3-analysis-heading">
         <div>
           <strong>{frozenMode ? "FROZEN HISTORICAL V4 · LIVE TEST" : "FORMULA V4 · LIVE WALK-FORWARD"}</strong>

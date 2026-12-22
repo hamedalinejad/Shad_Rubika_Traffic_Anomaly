@@ -11,7 +11,7 @@ def _records(path: Path):
 
 
 def test_history_snapshot_is_compact_and_written_once(tmp_path):
-    telemetry = ModelAnalysisTelemetry(tmp_path)
+    telemetry = ModelAnalysisTelemetry(tmp_path, compact=False)
     rows = [
         {
             "timestamp_ms": 120_000 + i * 120_000,
@@ -57,7 +57,7 @@ def test_history_snapshot_is_compact_and_written_once(tmp_path):
 
 
 def test_source_delta_logs_new_and_corrected_rows_only(tmp_path):
-    telemetry = ModelAnalysisTelemetry(tmp_path)
+    telemetry = ModelAnalysisTelemetry(tmp_path, compact=False)
     audit = {"data_version_id": "v1", "rows_sha256": "h1"}
     row = {
         "timestamp_ms": 1_800_000,
@@ -87,7 +87,7 @@ def test_source_delta_logs_new_and_corrected_rows_only(tmp_path):
 
 
 def test_model_points_are_deduplicated_and_transitions_are_logged(tmp_path):
-    telemetry = ModelAnalysisTelemetry(tmp_path)
+    telemetry = ModelAnalysisTelemetry(tmp_path, compact=False)
     point = {
         "timestamp_ms": 1_700_000_000_000,
         "expected": 100.0,
@@ -120,7 +120,7 @@ def test_model_points_are_deduplicated_and_transitions_are_logged(tmp_path):
 
 
 def test_collector_and_baseline_events_are_captured(tmp_path):
-    telemetry = ModelAnalysisTelemetry(tmp_path)
+    telemetry = ModelAnalysisTelemetry(tmp_path, compact=False)
     graph = {"graph_id": "SHAD_SESSIONS", "series_id": "SHAD_RUBIKA_SESSIONS"}
     telemetry.record_collector_cycle(
         graph,
@@ -148,7 +148,7 @@ def test_collector_and_baseline_events_are_captured(tmp_path):
 
 
 def test_formula_config_snapshot_is_deduplicated_and_redacts_secrets(tmp_path):
-    telemetry = ModelAnalysisTelemetry(tmp_path)
+    telemetry = ModelAnalysisTelemetry(tmp_path, compact=False)
     config = {
         "history_weeks": 6,
         "calibration_primary_days": 56,
@@ -165,7 +165,7 @@ def test_formula_config_snapshot_is_deduplicated_and_redacts_secrets(tmp_path):
 
 
 def test_core_cycle_records_runtime_and_degraded_events(tmp_path):
-    telemetry = ModelAnalysisTelemetry(tmp_path)
+    telemetry = ModelAnalysisTelemetry(tmp_path, compact=False)
     telemetry.record_core_cycle(
         {
             "fetched": 20,
@@ -186,7 +186,7 @@ def test_core_cycle_records_runtime_and_degraded_events(tmp_path):
 
 
 def test_model_point_revision_is_logged_when_same_timestamp_output_changes(tmp_path):
-    telemetry = ModelAnalysisTelemetry(tmp_path)
+    telemetry = ModelAnalysisTelemetry(tmp_path, compact=False)
     ts = 1_700_000_000_000
     base_point = {
         "timestamp_ms": ts, "expected": 100.0, "lower_95": 90.0,
@@ -218,7 +218,7 @@ def test_model_point_revision_is_logged_when_same_timestamp_output_changes(tmp_p
 
 
 def test_research_profile_contains_temporal_autocorrelation_and_window_features(tmp_path):
-    telemetry = ModelAnalysisTelemetry(tmp_path)
+    telemetry = ModelAnalysisTelemetry(tmp_path, compact=False)
     start = 1_760_000_000_000
     rows = []
     for index in range(3 * 7 * 24 * 30):
@@ -251,7 +251,7 @@ def test_research_profile_contains_temporal_autocorrelation_and_window_features(
 
 
 def test_raw_history_snapshot_and_raw_delta_preserve_quality_and_store_identity(tmp_path):
-    telemetry = ModelAnalysisTelemetry(tmp_path)
+    telemetry = ModelAnalysisTelemetry(tmp_path, compact=False)
     rows = [
         {
             "source_store": "hot", "row_id": 1, "timestamp_ms": 1_700_000_000_000,
@@ -284,7 +284,7 @@ def test_raw_history_snapshot_and_raw_delta_preserve_quality_and_store_identity(
 
 
 def test_cross_series_profile_captures_level_change_and_lag_relationship(tmp_path):
-    telemetry = ModelAnalysisTelemetry(tmp_path)
+    telemetry = ModelAnalysisTelemetry(tmp_path, compact=False)
     start = 1_760_000_000_000
     traffic, sessions = [], []
     for index in range(7 * 24 * 30):
@@ -306,7 +306,7 @@ def test_cross_series_profile_captures_level_change_and_lag_relationship(tmp_pat
 
 
 def test_full_source_audit_does_not_mislabel_out_of_window_days_as_missing(tmp_path):
-    telemetry = ModelAnalysisTelemetry(tmp_path)
+    telemetry = ModelAnalysisTelemetry(tmp_path, compact=False)
     start = 1_700_000_000_000
     rows = [
         {"timestamp_ms": start + i * 120_000, "value": 10.0 + i,

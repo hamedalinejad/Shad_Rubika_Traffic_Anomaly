@@ -1125,7 +1125,7 @@ function QueryAnalytics({
 export function SourceDashboardPage({ dashboardType }: { dashboardType: "dcn" | "mci-wan" | "keyhan-users" | "shad-rubika" }) {
   const [data, setData] = useState<DcnPayload | null>(null);
   const [limit, setLimit] = useState("180");
-  const [rangeHours, setRangeHours] = useState("24");
+  const [rangeHours, setRangeHours] = useState("12");
   const [rangeEndMs, setRangeEndMs] = useState<number | null>(null);
   const [historyOverview, setHistoryOverview] = useState<HistoryOverview | null>(null);
   const [historyOverviewError, setHistoryOverviewError] = useState("");

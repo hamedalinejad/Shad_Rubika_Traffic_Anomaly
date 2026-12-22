@@ -90,6 +90,35 @@ def _streak_stats(points: list[dict[str, Any]], threshold: float) -> tuple[int, 
     return runs_ge_3, longest, longest * 2
 
 
+def band_episodes(points: list[dict[str, Any]], threshold: float = 1.0) -> list[dict[str, Any]]:
+    """Observed excursions; missing slots never imply recovery."""
+    episodes = []
+    active = None
+    previous = None
+    for point in sorted(points, key=lambda p: p["timestamp_ms"]):
+        ts = point["timestamp_ms"]
+        if previous is not None and ts == previous:
+            raise ValueError("Duplicate timestamp in band episode input")
+        direction = ("above" if point["actual"] >= point["expected"] else "below") if point["score_ratio"] > threshold else None
+        contiguous = previous is not None and ts - previous == GRID_MS
+        if active is not None and (not contiguous or direction != active["direction"]):
+            active["end_reason"] = "gap" if not contiguous else ("returned_inside" if direction is None else "direction_changed")
+            active["return_timestamp_ms"] = ts if active["end_reason"] == "returned_inside" else None
+            episodes.append(active)
+            active = None
+        if direction is not None:
+            if active is None:
+                active = {"start_timestamp_ms": ts, "direction": direction, "points": 0, "peak_score": 0.0, "end_reason": "open", "return_timestamp_ms": None}
+            active["last_outside_timestamp_ms"] = ts
+            active["points"] += 1
+            active["peak_score"] = max(active["peak_score"], point["score_ratio"])
+            active["observed_span_ms"] = ts - active["start_timestamp_ms"]
+        previous = ts
+    if active is not None:
+        episodes.append(active)
+    return episodes
+
+
 def analyse_points(
     points: list[dict[str, Any]],
     target_pct: float,
@@ -160,6 +189,7 @@ def analyse_points(
         "candidate_longest_run": candidate_longest,
         "candidate_longest_minutes": candidate_minutes,
         "hourly": hourly,
+        "episodes": band_episodes(ordered),
     }
 
 
@@ -180,7 +210,7 @@ def load_points(path: Path, days: int, series_id_override: str | None = None) ->
             raise ValueError("CSV must contain value_raw or value.")
         if "s95" not in columns and not (
             {"forecast_error", "calibration_q025", "calibration_q975"} <= columns
-            or {"lower_95", "upper_95", "value_raw"} <= columns
+            or {"lower_95", "upper_95"} <= columns
         ):
             raise ValueError("CSV must contain s95, calibrated quantiles, or lower_95/upper_95.")
 
@@ -231,6 +261,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--days", type=int, default=14, help="Trailing days relative to the newest CSV timestamp (default: 14)")
     parser.add_argument("--target", type=float, default=1.0, help="Candidate outer-envelope exit target in percent (default: 1)")
     parser.add_argument("--holdout-days", type=int, default=3, help="Most recent days reserved for out-of-sample validation (default: 3)")
+    parser.add_argument("--episodes-json", type=Path, default=None, help="Export observed holdout excursions as JSON")
     parser.add_argument("--series-id", default=None, help="Override series_id when the CSV does not contain it")
     parser.add_argument("--min-samples", type=int, default=None, help="Minimum READY rows for a tail-factor estimate (default: max(200, 1000/target%%))")
     args = parser.parse_args(argv)
@@ -254,6 +285,7 @@ def main(argv: list[str] | None = None) -> int:
         minimum = args.min_samples or max(200, math.ceil(1000.0 / args.target))
         calibration_days = args.days - args.holdout_days
         print(f"Calibration: oldest {calibration_days} days; holdout: newest {args.holdout_days} days")
+        episode_export = {}
         for series_id, points in sorted(grouped.items()):
             print()
             print(f"[{series_id}]")
@@ -277,6 +309,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  Calibration exits after candidate: {calibration['candidate_exit_pct']:.2f}%")
             else:
                 print("  Candidate multiplier: NOT ESTIMATED (insufficient calibration tail sample)")
+            episode_export[series_id] = holdout["episodes"]
             print(f"  Holdout READY samples: {holdout['sample_count']:,}")
             print(f"  Holdout current 95% exits: {holdout['current_exits']:,} / {holdout['sample_count']:,} ({holdout['current_exit_pct']:.2f}%)")
             print(f"  Holdout current runs >=3 points: {holdout['current_runs_ge_3']:,}; longest: {holdout['current_longest_run']} points ({holdout['current_longest_minutes']} min)")
@@ -292,6 +325,9 @@ def main(argv: list[str] | None = None) -> int:
                     f"{hour['current_exit_pct']:>6.2f}% -> {hour['candidate_exit_pct']:>6.2f}%"
                 )
         print()
+        if args.episodes_json is not None:
+            import json
+            args.episodes_json.write_text(json.dumps(episode_export, indent=2), encoding="utf-8")
         print("IMPORTANT: the multiplier is calibrated on earlier data and evaluated on a separate holdout. It is a display-envelope candidate only; S95, alert thresholds, model config and CSV files are not changed.")
         print("Note: adjacent two-minute points are autocorrelated; inspect the reported exit streaks and holdout results, not only the marginal exit percentage.")
         return 0

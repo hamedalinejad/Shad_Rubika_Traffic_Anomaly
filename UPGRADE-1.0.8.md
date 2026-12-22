@@ -1,0 +1,9 @@
+# Network monitoring maintenance update 1.0.8
+
+Preserves the original React source and prebuilt dist, both collectors, Core, configuration and existing Formula V4 model. No new alarm policy or unvalidated model parameters are activated.
+
+Changes: reject negative traffic/session values consistently in historical and incremental model inputs and live API/checkpoint validation; parse serialized boolean flags safely; reject fractional or missing live timestamps instead of silently truncating or raising KeyError. The live API source and deployed dist copy are synchronized. Existing nearest-grid mapping already handles positive delays up to and including 60 seconds, preserving raw source timestamps. The five-minute publication lag is not subtracted from sample timestamps.
+
+Band report: `python band_exit_report.py PATH_TO_WALK_FORWARD.csv --episodes-json episodes.json` exports holdout excursions with direction, first and last observed outside timestamps, observed span, peak score, and confirmed return timestamp. Missing slots terminate an observed episode with unknown recovery; open episodes have no confirmed return. This is a CLI report, not a new React visualization. Input must be canonical, unique two-minute slots.
+
+Validation: five focused tests passed (network upgrade, band report, local volatility); Python compilation passed. The incremental suite produced ten passing test markers before the execution timeout; full suite not certified. PyArrow is absent in the test environment. No live Grafana or real historical dataset was available; no claim of improved forecast accuracy is made. Rebuild baseline/checkpoints with existing Baseline Studio and run existing replay on real history before production adoption. Back up existing data/config first. React assets were retained, not rebuilt.

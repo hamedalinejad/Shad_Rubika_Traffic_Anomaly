@@ -32,7 +32,7 @@ SCHEMA_VERSION = 2
 SNAPSHOT_INTERVAL_SECONDS = 300
 SOURCE_DELTA_INTERVAL_SECONDS = 300
 SOURCE_HASH_RETENTION_MS = 8 * 24 * 60 * 60 * 1000
-MAX_LOG_BYTES = 100 * 1024 * 1024
+MAX_LOG_BYTES = 16 * 1024 * 1024
 BACKUP_COUNT = 3
 HISTORY_CHUNK_ROWS = 500
 
@@ -327,8 +327,8 @@ _POINT_FIELDS = (
 
 RESEARCH_PROFILE_VERSION = 2
 FULL_SOURCE_AUDIT_INTERVAL_SECONDS = 6 * 60 * 60
-RECENT_PROFILE_INTERVAL_SECONDS = 30 * 60
-CROSS_SERIES_PROFILE_INTERVAL_SECONDS = 30 * 60
+RECENT_PROFILE_INTERVAL_SECONDS = 6 * 60 * 60
+CROSS_SERIES_PROFILE_INTERVAL_SECONDS = 6 * 60 * 60
 SOURCE_DELTA_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000
 ANALYSIS_TIMEZONE = "Asia/Tehran"
 
@@ -990,7 +990,8 @@ class _CrossProcessFileLock:
 
 
 class ModelAnalysisTelemetry:
-    def __init__(self, project_root: Path):
+    def __init__(self, project_root: Path, *, compact: bool = True):
+        self.compact = compact
         self.project_root = Path(project_root).resolve()
         self.log_dir = self.project_root / "data" / "logs"
         self.log_path = self.log_dir / "model_analysis.jsonl"
@@ -1030,8 +1031,8 @@ class ModelAnalysisTelemetry:
             "log_schema_version": SCHEMA_VERSION,
             "snapshot_interval_seconds": SNAPSHOT_INTERVAL_SECONDS,
             "source_history_policy": (
-                "one-time 91-day raw snapshot; 5-minute 7-day deltas; "
-                "6-hour full-history reconciliation; rolling research profiles"
+                "compact history summaries; source corrections; model points; 6-hour research profiles"
+                if self.compact else "full diagnostic history"
             ),
             "analysis_timezone": ANALYSIS_TIMEZONE,
             "research_profile_version": RESEARCH_PROFILE_VERSION,
@@ -1123,16 +1124,43 @@ class ModelAnalysisTelemetry:
         except OSError:
             pass
 
+    def _compact_record(self, record: dict[str, Any]) -> dict[str, Any] | None:
+        kind = record.get("record_type")
+        if kind in {"source_history_chunk", "raw_source_history_chunk", "temporal_profile_chunk"}:
+            # The source databases remain authoritative; snapshot metadata and profiles remain.
+            return None
+        result = {k: v for k, v in record.items() if not k.endswith("_full")}
+        if kind in {"source_history_revision_chunk", "raw_source_history_revision_chunk", "raw_source_point_delta"}:
+            rows = result.pop("rows", [])
+            result["omitted_row_count"] = len(rows)
+            if kind == "raw_source_point_delta":
+                result["corrected_row_count"] = sum(r.get("revision_kind") == "corrected" for r in rows if isinstance(r, dict))
+        if kind == "source_point_delta":
+            rows = result.get("rows", [])
+            result["new_row_count"] = sum(r.get("revision_kind") == "new" for r in rows)
+            result["rows"] = [r for r in rows if r.get("revision_kind") == "corrected"]
+        if kind in {"model_point", "model_point_revision"}:
+            point = result.get("point", {})
+            result["point"] = {k: v for k, v in point.items() if v is not None}
+        return result
+
     def _write_record(self, record: dict[str, Any]) -> bool:
         try:
+            if self.compact:
+                record = self._compact_record(record)
+                if record is None:
+                    return True
             payload = {
                 "schema_version": SCHEMA_VERSION,
+                "telemetry_mode": "compact" if self.compact else "full",
                 "session_id": self.session_id,
                 "ts_utc": _now_iso(),
                 **_safe(record),
             }
             line = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
             encoded_size = len(line.encode("utf-8"))
+            if encoded_size > MAX_LOG_BYTES:
+                return False
             with self._lock:
                 self.log_dir.mkdir(parents=True, exist_ok=True)
                 with _CrossProcessFileLock(self.lock_path):

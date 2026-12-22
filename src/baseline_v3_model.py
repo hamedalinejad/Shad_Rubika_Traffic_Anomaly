@@ -12,10 +12,12 @@ from typing import Any, Callable
 import numpy as np
 import pandas as pd
 
+from src.auto_volatility import adaptive_multiplier
+
 GRID_INTERVAL_MS = 120_000
 DAY_MS = 86_400_000
 WEEK_MS = 7 * DAY_MS
-ALGORITHM_REVISION = "4.3.9"
+ALGORITHM_REVISION = "4.3.10"
 
 
 def _median(values: list[float] | np.ndarray) -> float:
@@ -151,6 +153,11 @@ def build_formula_v3_walk_forward(
         max(12, int(round(level_window_hours * 30 * 0.5))),
     ))
     adaptation_scale_floor = float(cfg.get("adaptation_scale_floor", 0.01))
+    volatility_cap = cfg.get("band_volatility_cap")
+    if volatility_cap is not None:
+        volatility_cap = float(volatility_cap)
+    if volatility_cap is not None and (not np.isfinite(volatility_cap) or not 1.0 <= volatility_cap <= 3.0):
+        raise ValueError("band_volatility_cap must be between 1 and 3")
     winsor_clip_scale = float(cfg.get("winsor_clip_scale", 4.0))
     max_level_abs_log = float(cfg.get("max_level_abs_log", 0.80))
     max_level_step_log_per_sample = float(cfg.get("max_level_step_log_per_sample", 0.003))
@@ -262,15 +269,15 @@ def build_formula_v3_walk_forward(
     ts_raw, y_raw = ts_raw[valid], y_raw[valid]
     if not y_raw.size:
         raise RuntimeError("Formula v3 has no finite observations.")
-    if np.any(ts_raw != np.floor(ts_raw)):
+    if np.any(ts_raw <= 0) or np.any(ts_raw >= 2**63) or np.any(ts_raw != np.floor(ts_raw)):
         raise ValueError("Formula v3 requires integral millisecond timestamps.")
     timestamps = ts_raw.astype(np.int64)
     if np.any(np.diff(timestamps) <= 0):
         raise ValueError("Formula v3 requires unique, strictly increasing timestamps.")
     if np.any((timestamps % GRID_INTERVAL_MS) != 60_000):
         raise ValueError("Formula v3 requires the project's two-minute odd-minute :00 timestamp grid.")
-    if np.any(y_raw <= -1):
-        raise ValueError("Formula v3 ln(1+y) requires every value to be greater than -1.")
+    if np.any(y_raw < 0):
+        raise ValueError("Network telemetry requires non-negative observations.")
 
     x = np.log1p(y_raw)
     n = len(timestamps)
@@ -288,7 +295,7 @@ def build_formula_v3_walk_forward(
     if "active_baseline_ready" in ordered.columns:
         active_baseline_ready = (
             ordered.loc[valid, "active_baseline_ready"]
-            .fillna(False).astype(bool).to_numpy(dtype=bool)
+            .map(lambda value: str(value).strip().casefold() in {"true", "1", "1.0"}).to_numpy(dtype=bool)
         )
     else:
         active_baseline_ready = np.zeros(n, dtype=bool)
@@ -722,27 +729,20 @@ def build_formula_v3_walk_forward(
     # 14-day median of the one-hour robust scale. A minimum of 30 historical
     # scale observations is required; until then the multiplier remains 1.
     band_volatility_reference_scale = np.full(n, np.nan, dtype=np.float64)
+    volatility_low = np.full(n, np.nan)
+    volatility_high = np.full(n, np.nan)
     for bucket in np.unique(secondary_bucket):
         indexes = np.flatnonzero(secondary_bucket == bucket)
         scale_series = pd.Series(
             short_volatility_scale[indexes], index=utc_index[indexes]
         )
-        band_volatility_reference_scale[indexes] = scale_series.rolling(
-            "14D", min_periods=30, closed="left"
-        ).median().to_numpy(dtype=np.float64)
-    band_volatility_multiplier = np.ones(n, dtype=np.float64)
-    valid_volatility_ratio = (
-        np.isfinite(short_volatility_scale)
-        & np.isfinite(band_volatility_reference_scale)
-    )
-    if np.any(valid_volatility_ratio):
-        volatility_ratio = (
-            np.maximum(short_volatility_scale[valid_volatility_ratio], adaptation_scale_floor)
-            / np.maximum(band_volatility_reference_scale[valid_volatility_ratio], adaptation_scale_floor)
-        )
-        band_volatility_multiplier[valid_volatility_ratio] = np.clip(
-            volatility_ratio, 0.7, 3.0
-        )
+        rolling = scale_series.rolling("14D", min_periods=30, closed="left")
+        band_volatility_reference_scale[indexes] = rolling.median().to_numpy()
+        volatility_low[indexes] = rolling.quantile(.05).to_numpy()
+        volatility_high[indexes] = rolling.quantile(.95).to_numpy()
+    band_volatility_multiplier = adaptive_multiplier(
+        short_volatility_scale, band_volatility_reference_scale,
+        volatility_low, volatility_high, adaptation_scale_floor, volatility_cap)
 
     calibration_started = perf_counter()
 
@@ -1546,6 +1546,7 @@ def build_formula_v3_walk_forward(
             "short_window": "prior 1h robust MAD of detrended residuals",
             "reference_window": "strictly prior 14D median in the same Tehran half-hour bin",
             "multiplier_bounds": [0.7, 3.0],
+            "policy": "prior same-clock scale quantiles (5%, 95%), or explicit legacy override",
             "minimum_reference_samples": 30,
         },
         "adaptation_scale_formula": "max(1.4826 * rolling median absolute residual after local 1h median trend removal, configured per-series floor); 6h scale for winsorization, separate 1h scale for causal band-width adaptation",

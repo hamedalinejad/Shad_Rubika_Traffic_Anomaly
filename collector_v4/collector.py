@@ -299,6 +299,24 @@ def _chunk_ranges(start_ms: int, end_ms: int, chunk_days: int):
     ]
 
 
+def _restart_ranges(start_ms, now_ms, interval_ms=120_000):
+    """Newest 12h first; durable older chunks, with boundary overlap for jitter."""
+    phase = interval_ms // 2
+    def floor(t):
+        return max(0, t - ((t - phase) % interval_ms))
+    boundary = floor(now_ms - 12 * 3600_000)
+    start = floor(start_ms)
+    if start >= boundary:
+        return []
+    ranges = [(max(0, boundary - interval_ms), now_ms)]
+    cursor = boundary
+    while cursor > start:
+        previous = max(start, cursor - 12 * 3600_000)
+        ranges.append((max(0, previous - interval_ms), cursor + interval_ms))
+        cursor = previous
+    return ranges
+
+
 def _max_points_for_range(cfg, graph, store, ranges):
     durations = [max(1, end - start) for start, end in ranges]
     max_duration_seconds = max(durations, default=86400000) / 1000.0
@@ -343,7 +361,7 @@ def _expected_grid_coverage(start_ms, end_ms, points, *, now_ms, source_lag_seco
             ts = int(item[0])
         except (TypeError, ValueError, IndexError, OverflowError):
             continue
-        if int(start_ms) <= ts < mature_end_ms:
+        if int(start_ms) <= ts < int(end_ms):
             timestamps.add(ts)
 
     ordered = sorted(timestamps)
@@ -899,13 +917,19 @@ def _collect_graph_with_store(
             )
             start_ms = max(0, int(last) - overlap_seconds * 1000)
 
+        # Initial-history gaps already have their own durable ledger. Recover
+        # only the post-contract outage separately, even if the initial audit fails.
+        outage_start = start_ms
+        if mode == "recovery" and has_initial_bounds:
+            outage_start = max(start_ms, int(initial["requested_to_ms"]) - interval_ms)
+        restart_ranges = _restart_ranges(outage_start, now_ms, interval_ms) if mode != "initial" and last is not None else []
         if mode == "recovery":
             # Historical recovery is handled by its bounded chunk queue. Keep
             # the ordinary current-data request near the live tail instead of
             # replaying the entire gap from an old last_timestamp on every cycle.
             recovery_tail_ms = max(interval_ms * 3, min(max_source_lag_ms, 30 * 60_000))
-            start_ms = max(start_ms, now_ms - recovery_tail_ms)
-        current_ranges = _chunk_ranges(start_ms, now_ms, chunk_days)
+            start_ms = max(start_ms, min(outage_start, now_ms - recovery_tail_ms))
+        current_ranges = restart_ranges or _chunk_ranges(start_ms, now_ms, chunk_days)
         if initial_complete and not initial_window_healthy:
             print(
                 f"{graph['graph_id']}: completed initial-history marker rejected; "
@@ -969,6 +993,11 @@ def _collect_graph_with_store(
             limit=recovery_limit,
             historical_backfill=True if mode in {"initial", "recovery"} else None,
         )
+        if mode in {"initial", "recovery"}:
+            # A separate quota prevents initial history from starving outage repair.
+            recovery_records += store.pending_chunk_records(
+                limit=recovery_limit, historical_backfill=False,
+            )
         recovery_ranges = [(start, end) for start, end, _historical in recovery_records]
 
         # A first 100-day backfill must not delay the current operator view.
@@ -1025,6 +1054,8 @@ def _collect_graph_with_store(
             recovery_only_ranges = set(recovery_ranges) - set(current_ranges)
         else:
             recovery_only_ranges = set()
+        if restart_ranges:
+            recovery_only_ranges.update(restart_ranges[1:])
         summary = _fetch(
             client, graph, ranges, cfg, store, query_hash,
             historical_ranges=historical_ranges,

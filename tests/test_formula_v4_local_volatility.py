@@ -13,6 +13,7 @@ DAY_MS = 86_400_000
 def _config() -> dict:
     return {
         "history_weeks": 6,
+        "band_volatility_cap": 3.0,
         "window_radius_slots": 3,
         "minimum_reference_samples": 18,
         "minimum_reference_weeks": 4,
