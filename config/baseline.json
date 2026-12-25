@@ -104,7 +104,8 @@
       "minimum_level_samples": 60,
       "level_window_hours": 2,
       "level_exclusion_hours": 0.25,
-      "preview_only": true,
+      "preview_only": false,
+      "production_promote": true,
       "reference_workers": 5,
       "reference_chunk_rows": 50000,
       "level_profiles": {

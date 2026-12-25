@@ -19,6 +19,9 @@ from typing import Any, Optional
 import numpy as np
 import pandas as pd
 
+from core.baseline_contract import BASELINE_SCHEMA_VERSION, GRID_CONTRACT_VERSION
+from core.baseline_versions import publish_version_from_dataframe
+from core.config import resolve_path
 from core.features import (
     IRAN,
     OFF_GRID_TIMESTAMP_REASONS,
@@ -610,18 +613,20 @@ class BaselineBuilder:
 
     # ------------------------------------------------------------------
     def save(self) -> Path:
-        """Write only the isolated formula-v3 CSV and its report; never publish Active."""
+        """Persist the formula-v3 CSV/report and, when production promotion is
+        enabled in config, publish an active Baseline version keyed by
+        (series_id, weekday_index, slot_index) so Core live detection can use
+        the same same-weekday / same-clock-bin recurrence the model trained on.
+        """
         if self.baseline is None or self.baseline.empty:
             raise RuntimeError("No formula-v3 artifact is available to report.")
         formula_cfg = self.algorithm_config.get("formula_v3")
         if (
             not isinstance(formula_cfg, dict)
             or formula_cfg.get("enabled") is not True
-            or formula_cfg.get("preview_only") is not True
         ):
             raise RuntimeError(
-                "This branch permits formula-v3 offline preview only; "
-                "active Baseline publication is disabled."
+                "baseline.algorithm.formula_v3 must be explicitly enabled."
             )
 
         preview = self.meta.get("experimental_v3_preview")
@@ -634,7 +639,9 @@ class BaselineBuilder:
         report_path = self.reports_dir / (
             "baseline_v3_walk_forward_report_" + uuid.uuid4().hex[:10] + ".json"
         )
-        self.meta["publication_mode"] = "offline_preview_only"
+        self.meta["publication_mode"] = (
+            "production" if bool(formula_cfg.get("production_promote")) else "offline_preview_only"
+        )
         self.meta["active_baseline_changed"] = False
         self.meta["files"] = {
             "formula_v3_csv": short_path(preview_path),
@@ -653,7 +660,138 @@ class BaselineBuilder:
                 temporary.unlink(missing_ok=True)
             except OSError:
                 pass
+
+        # Promote READY slots to an active, versioned Baseline when configured.
+        if bool(formula_cfg.get("production_promote")) and self.panel is not None:
+            self._publish_active_baseline(preview_path)
+            self.meta["active_baseline_changed"] = True
+        elif bool(formula_cfg.get("production_promote")) and self.panel is None:
+            self.meta["active_baseline_changed"] = False
+            self.meta["active_baseline_skip_reason"] = "no_panel_context"
+
         return preview_path
+
+    # ------------------------------------------------------------------
+    def _publish_active_baseline(self, artifact_csv_path: Path) -> None:
+        """Convert the Formula V4 timestamp-level artifact into an active,
+        versioned Baseline table keyed by (series_id, weekday_index,
+        slot_index).
+
+        Only READY slots are published. A slot is READY when Formula V4 found
+        enough same-weekday, same-clock-bin weekly recurrences (6 prior weeks
+        ± radius slots) and a fresh adaptive Level. Because slot identity is
+        preserved in the artifact, Friday 09:30 is always judged against
+        Friday 09:30 — never against Saturday 09:30 or any other weekday.
+        """
+        import pandas as pd
+
+        formula_cfg = self.algorithm_config.get("formula_v3") or {}
+        # PanelContext.panel_key is the canonical baseline folder (Registry
+        # baseline_folder), e.g. shad_traffic.
+        panel_folder = getattr(self.panel, "baseline_folder", None) or self.panel.panel_key
+        root = resolve_path("data/baseline")
+        baseline_id = f"v4_{self.series_id}_{int(time.time())}"
+
+        artifact = pd.read_csv(artifact_csv_path)
+        if artifact.empty:
+            raise RuntimeError("Formula-v3 artifact is empty; cannot publish active Baseline.")
+        if "weekday_index" not in artifact.columns or "slot_index" not in artifact.columns:
+            raise RuntimeError("Formula-v3 artifact missing weekday_index / slot_index keys.")
+
+        status_in = (
+            artifact["status"].astype(str).str.strip().str.upper()
+            if "status" in artifact.columns
+            else pd.Series(["INSUFFICIENT"] * len(artifact))
+        )
+        ready_mask = status_in.eq("READY")
+        if not np.any(ready_mask):
+            raise RuntimeError("No READY slots in Formula-v3 artifact; refusing to publish an empty Baseline.")
+
+        median_col = (
+            "expected"
+            if "expected" in artifact.columns
+            else ("base" if "base" in artifact.columns else None)
+        )
+        if median_col is None:
+            raise RuntimeError("Formula-v3 artifact has no expected/base column for Baseline median.")
+
+        decision = pd.DataFrame(
+            {
+                "series_id": artifact.loc[ready_mask, "series_id"].astype(str).fillna(self.series_id),
+                "weekday_index": artifact.loc[ready_mask, "weekday_index"].astype("int64"),
+                "slot_index": artifact.loc[ready_mask, "slot_index"].astype("int64"),
+                "count": pd.to_numeric(
+                    artifact.loc[ready_mask, "reference_count"], errors="coerce"
+                )
+                .fillna(1)
+                .astype("int64"),
+                "median": pd.to_numeric(artifact.loc[ready_mask, median_col], errors="coerce"),
+                "sigma": pd.to_numeric(
+                    artifact.loc[ready_mask, "reference_sigma"], errors="coerce"
+                ),
+                "status": np.full(int(ready_mask.sum()), "READY", dtype=object),
+            }
+        )
+        # Lower/upper 95% bands when available (decision path does not require them,
+        # but they make the active artifact self-describing for dashboards).
+        for band_col in ("lower_95", "upper_95"):
+            if band_col in artifact.columns:
+                decision[band_col] = pd.to_numeric(artifact.loc[ready_mask, band_col], errors="coerce")
+
+        # Drop any rows whose median could not be resolved; a READY slot without
+        # a usable center must not sit in the active decision index.
+        before_drop = len(decision)
+        decision = decision.dropna(subset=["median"]).reset_index(drop=True)
+        if decision.empty:
+            raise RuntimeError("No READY slots with a resolvable median; refusing to publish.")
+        self.meta["active_baseline_dropped_no_median"] = int(before_drop - len(decision))
+
+        manifest = {
+            "baseline_id": baseline_id,
+            "series_id": self.series_id,
+            "schema_version": int(BASELINE_SCHEMA_VERSION),
+            "grid_contract_version": GRID_CONTRACT_VERSION,
+            "algorithm": "causal_weekly_reference_adaptive_level_hierarchical_error_calibration_v4",
+            "algorithm_version": 4,
+            "panel_folder": panel_folder,
+            "source": "formula_v4_walk_forward",
+            "history_weeks": int(formula_cfg.get("history_weeks", 6)),
+            "window_radius_slots": int(formula_cfg.get("window_radius_slots", 3)),
+            "min_samples_ready": int(self.min_samples),
+            "ready_slots": int(len(decision)),
+            "total_slots": int(len(decision)),
+            "ready_ratio": 1.0,
+            "query_identity": self.series_id,
+            "query_hash": "",
+            "timezone": "Asia/Tehran",
+            "published_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds").replace(
+                "+00:00", "Z"
+            ),
+            "input_range": {
+                "window_start": self.meta.get("window_start"),
+                "window_end": self.meta.get("window_end"),
+            },
+        }
+
+        result = publish_version_from_dataframe(
+            root=root,
+            panel_folder=panel_folder,
+            baseline_id=baseline_id,
+            frame=decision,
+            manifest=manifest,
+            activate_after=True,
+            expected_series_id=self.series_id,
+            export_current_mirror=True,
+        )
+        if not result.get("published"):
+            raise RuntimeError(
+                "Active Baseline publication failed: "
+                f"{result.get('errors') or result.get('validation')}"
+            )
+        self.meta["active_baseline_id"] = baseline_id
+        self.meta["active_baseline_version_dir"] = result.get("version_dir")
+        self.meta["active_baseline_activated"] = bool(result.get("activated"))
+        self.meta["active_baseline_published_slots"] = int(len(decision))
 
     # ------------------------------------------------------------------
     def print_report(self) -> None:

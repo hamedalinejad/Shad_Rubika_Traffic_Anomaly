@@ -80,8 +80,11 @@ def default_rules_section() -> dict[str, Any]:
                 "parameters": {
                     "default": {
                         "enabled": True,
+                        "mode": "percent",
                         "high_pct": 15.0,
                         "low_pct": -20.0,
+                        "sigma_high": 3.0,
+                        "sigma_low": -3.0,
                     },
                     "by_series": {},
                 },
@@ -142,6 +145,11 @@ def _validate_rule_parameters(rule_id: str, params: dict[str, Any], label: str) 
     elif rule_id == RULE_BASELINE_MEDIAN:
         finite_number("high_pct", minimum=0)
         finite_number("low_pct", maximum=0)
+        mode = params.get("mode")
+        if mode is not None and str(mode).strip().lower() not in {"percent", "sigma", "either"}:
+            raise RuleConfigError(f"{label}.mode must be one of percent/sigma/either")
+        finite_number("sigma_high")
+        finite_number("sigma_low")
 
 
 def validate_rules_section(

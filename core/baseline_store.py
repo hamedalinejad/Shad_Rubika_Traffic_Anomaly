@@ -743,11 +743,13 @@ class BaselineStore:
 
 
 def decision_fields(row: dict) -> dict:
-    """C1.4.2: Core decision path only reads count/median/status (+ keys)."""
+    """C1.4.2: Core decision path reads count/median/status (+ keys) and the
+    per-slot robust scale (sigma) so live detection can compare against the
+    same weekday/clock-bin spread instead of a blind global percent."""
     if not row:
         return {}
     out = {}
-    for key in ("series_id", "weekday_index", "slot_index", "count", "median", "status", "baseline_id"):
+    for key in ("series_id", "weekday_index", "slot_index", "count", "median", "sigma", "status", "baseline_id"):
         if key in row:
             out[key] = row[key]
     return out

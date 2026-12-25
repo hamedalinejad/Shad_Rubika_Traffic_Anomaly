@@ -278,7 +278,17 @@ def evaluate_baseline_median(
     *,
     rule_version: int = 1,
 ) -> RuleResult:
-    """BASELINE rule: deviation from active READY slot median (inclusive bounds)."""
+    """BASELINE rule: deviation from active READY slot median.
+
+    Two adaptive modes are supported so a Friday 09:30 slot is judged against
+    its own learned spread, not a blunt global percent:
+      - "percent": fixed high_pct / low_pct around the median (legacy default).
+      - "sigma":   (observed - median) / robust_sigma vs sigma_high / sigma_low.
+      - "either":  MATCH when either mode triggers.
+
+    ``sigma`` is the per (series, weekday, slot) robust scale learned at
+    Baseline build time, so weekday/seasonality is respected at detection time.
+    """
     rid = RULE_BASELINE_MEDIAN
     if not params.get("enabled", True):
         return RuleResult(rid, STATUS_SKIPPED, "rule_disabled", rule_version=rule_version)
@@ -314,41 +324,74 @@ def evaluate_baseline_median(
     if observed is None:
         return RuleResult(rid, STATUS_SKIPPED, "invalid_value", rule_version=rule_version)
 
-    high = _finite(params.get("high_pct"))
-    low = _finite(params.get("low_pct"))
-    if high is None and low is None:
-        return RuleResult(rid, STATUS_SKIPPED, "no_thresholds", rule_version=rule_version)
+    mode = str(params.get("mode") or "percent").strip().lower()
+    if mode not in {"percent", "sigma", "either"}:
+        return RuleResult(rid, STATUS_SKIPPED, "invalid_mode", {"mode": mode}, rule_version=rule_version)
 
-    # Normalize operands first to avoid overflowing observed - median
-    # when both values are large but their relative deviation is ordinary.
-    try:
-        deviation_pct = (observed / abs(median) - median / abs(median)) * 100.0
-    except (OverflowError, ZeroDivisionError):
-        deviation_pct = math.inf
-    if not math.isfinite(deviation_pct):
-        return RuleResult(
-            rid,
-            STATUS_SKIPPED,
-            "percentage_overflow",
-            {"median": median, "value": observed},
-            rule_version=rule_version,
-        )
-    matched = False
-    if high is not None and deviation_pct >= high:
-        matched = True
-    if low is not None and deviation_pct <= low:
-        matched = True
+    high_pct = _finite(params.get("high_pct"))
+    low_pct = _finite(params.get("low_pct"))
+    # Prefer the learned per-slot robust scale; fall back to MAD if present.
+    sigma = _finite(
+        baseline_row.get("sigma")
+    ) or _finite(baseline_row.get("robust_sigma")) or _finite(baseline_row.get("mad"))
+    sigma_high = _finite(params.get("sigma_high"))
+    sigma_low = _finite(params.get("sigma_low"))
+
+    pct_match = False
+    pct_dev = None
+    if mode in {"percent", "either"}:
+        if high_pct is None and low_pct is None:
+            return RuleResult(rid, STATUS_SKIPPED, "no_thresholds", rule_version=rule_version)
+        # Normalize operands first to avoid overflowing observed - median
+        # when both values are large but their relative deviation is ordinary.
+        try:
+            deviation_pct = (observed / abs(median) - median / abs(median)) * 100.0
+        except (OverflowError, ZeroDivisionError):
+            deviation_pct = math.inf
+        if not math.isfinite(deviation_pct):
+            return RuleResult(
+                rid,
+                STATUS_SKIPPED,
+                "percentage_overflow",
+                {"median": median, "value": observed},
+                rule_version=rule_version,
+            )
+        pct_dev = deviation_pct
+        if high_pct is not None and deviation_pct >= high_pct:
+            pct_match = True
+        if low_pct is not None and deviation_pct <= low_pct:
+            pct_match = True
+
+    sigma_match = False
+    sigma_dev = None
+    if mode in {"sigma", "either"}:
+        if sigma is None or sigma <= 0:
+            return RuleResult(rid, STATUS_SKIPPED, "sigma_unavailable", {"median": median}, rule_version=rule_version)
+        if sigma_high is None and sigma_low is None:
+            return RuleResult(rid, STATUS_SKIPPED, "no_sigma_thresholds", rule_version=rule_version)
+        sigma_dev = (observed - median) / sigma
+        if sigma_high is not None and sigma_dev >= sigma_high:
+            sigma_match = True
+        if sigma_low is not None and sigma_dev <= sigma_low:
+            sigma_match = True
+
+    matched = pct_match or sigma_match
     return RuleResult(
         rid,
         STATUS_MATCH if matched else STATUS_NO_MATCH,
         "baseline_deviation_matched" if matched else "baseline_within_band",
         {
             "baseline_id": baseline_row.get("baseline_id"),
-            "deviation_pct": deviation_pct,
+            "mode": mode,
             "median": median,
             "value": observed,
-            "high_pct": high,
-            "low_pct": low,
+            "deviation_pct": pct_dev,
+            "deviation_sigma": sigma_dev,
+            "sigma": sigma,
+            "sigma_high": sigma_high,
+            "sigma_low": sigma_low,
+            "high_pct": high_pct,
+            "low_pct": low_pct,
         },
         rule_version=rule_version,
     )

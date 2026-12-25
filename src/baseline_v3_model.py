@@ -12,6 +12,7 @@ from typing import Any, Callable
 import numpy as np
 import pandas as pd
 
+from core.features import _WEEKDAY_INDEX_BY_PYTHON
 from src.auto_volatility import adaptive_multiplier
 
 GRID_INTERVAL_MS = 120_000
@@ -1260,9 +1261,22 @@ def build_formula_v3_walk_forward(
     status[has_level] = "CALIBRATION_WARMUP"
     status[calibrated] = "READY"
 
+    # Calendar keys carried explicitly in the artifact so every row is directly
+    # addressable by (series, weekday_index, slot_index) and the
+    # weekday/seasonal separation (Friday 09:30 vs Saturday 09:30) is verifiable
+    # downstream without reconstructing local time.
+    tehran_for_keys = utc_index.tz_convert("Asia/Tehran")
+    py_weekday = tehran_for_keys.day_of_week.to_numpy(dtype=np.int64)
+    weekday_index = np.take(_WEEKDAY_INDEX_BY_PYTHON, py_weekday).astype(np.int64)
+    _hour = tehran_for_keys.hour.to_numpy(dtype=np.int64)
+    _minute = tehran_for_keys.minute.to_numpy(dtype=np.int64)
+    slot_index = ((_hour * 60 + _minute - 1) // 2).astype(np.int64)
+
     result = pd.DataFrame({
         "series_id": str(ordered["series_id"].iloc[0]) if "series_id" in ordered.columns else "",
         "timestamp_ms": timestamps,
+        "weekday_index": weekday_index,
+        "slot_index": slot_index,
         "value_raw": y_raw,
         "active_baseline_log1p": active_baseline_log1p,
         "active_baseline_sigma_log": active_baseline_sigma_log,
