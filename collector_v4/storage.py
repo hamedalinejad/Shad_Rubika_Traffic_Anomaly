@@ -475,6 +475,7 @@ class GraphStore:
 
         timestamps = list(grouped)
         existing: dict[int, tuple[float, str, str]] = {}
+        known_conflicts: set[int] = set()
         stored_conflicts: set[int] = set()
         now = utc_now()
         received_ms = datetime.now(timezone.utc).timestamp() * 1000
@@ -483,6 +484,7 @@ class GraphStore:
         already_present = 0
         duplicates_in_batch = 0
         conflict_count = 0
+        revalidated = 0
 
         with self._connect(self.hot_path) as hot, self._connect(self.cold_path) as cold:
             hot.execute("BEGIN IMMEDIATE")
@@ -493,6 +495,9 @@ class GraphStore:
                 batch = timestamps[offset:offset + 400]
                 placeholders = ",".join("?" for _ in batch)
                 params = tuple(batch)
+                for database in (hot, cold):
+                    known_conflicts.update(row[0] for row in database.execute(
+                        f"SELECT DISTINCT timestamp_ms FROM conflicts WHERE timestamp_ms IN ({placeholders})", params))
                 for row in hot.execute(
                     f"SELECT timestamp_ms,value,value_raw,grid_status FROM raw_points WHERE timestamp_ms IN ({placeholders})",
                     params,
@@ -531,7 +536,9 @@ class GraphStore:
                     # clock skew is corrected; a stale point may become accepted
                     # or historical_backfill depending on its current source lag.
                     source_lag = (received_ms - timestamp_ms) / 1000.0
-                    if original_quality in {"stale", "future_timestamp"}:
+                    if (original_quality in {"stale", "future_timestamp"} and matching
+                            and not mismatch_values and timestamp_ms not in stored_conflicts
+                            and timestamp_ms not in known_conflicts):
                         repaired_quality = (
                             "future_timestamp"
                             if source_lag < -max(0.0, float(future_tolerance_seconds))
@@ -543,11 +550,13 @@ class GraphStore:
                         )
                         if repaired_quality != original_quality:
                             for database in (hot, cold):
-                                database.execute(
+                                updated = database.execute(
                                     "UPDATE raw_points SET grid_status=?,collected_at_utc=?,source_lag_seconds=? "
-                                    "WHERE timestamp_ms=? AND grid_status=?",
-                                    (repaired_quality, now, source_lag, timestamp_ms, original_quality),
+                                    "WHERE timestamp_ms=? AND grid_status=? AND (query_hash=? OR query_hash='')",
+                                    (repaired_quality, now, source_lag, timestamp_ms, original_quality, query_hash),
                                 )
+                                if original_quality == "stale" and repaired_quality in ("historical_backfill", "accepted"):
+                                    revalidated += updated.rowcount
                     continue
 
                 # Late arrivals are kept as usable historical observations.
@@ -589,6 +598,7 @@ class GraphStore:
         return {
             "received": received,
             "inserted": len(to_insert),
+            "stale_rows_revalidated": revalidated,
             "already_present": already_present,
             "duplicates_in_batch": duplicates_in_batch,
             "conflicts": conflict_count,
@@ -690,6 +700,44 @@ class GraphStore:
             return conn.execute(
                 "SELECT 1 FROM collection_chunks LIMIT 1"
             ).fetchone() is not None
+
+    def stale_review(self, now_ms, days, query_hash):
+        """Reserve at most one six-hour source review every ten minutes.
+
+        Never reset an outstanding job or override a blocked range.
+        A source that cannot confirm a stale point gets a seven-day pause.
+        """
+        hour = 3600000
+        with self._connect(self.hot_path) as hot:
+            hot.execute("""CREATE TABLE IF NOT EXISTS stale_review(
+                bucket INTEGER PRIMARY KEY, checked INTEGER NOT NULL)""")
+            last = hot.execute("SELECT max(checked) FROM stale_review").fetchone()[0]
+            if last and 0 <= now_ms - last < hour // 6:
+                return None
+            earliest = now_ms - days * 24 * hour
+            hot.execute("DELETE FROM stale_review WHERE bucket < ?", (earliest - 6 * hour,))
+            recent = {r[0] for r in hot.execute(
+                "SELECT bucket FROM stale_review WHERE checked > ?", (now_ms - 168 * hour,))}
+            buckets = set()
+            with self._connect(self.cold_path) as cold:
+                for db in (hot, cold):
+                    buckets.update(r[0] for r in db.execute("""
+                        SELECT DISTINCT timestamp_ms / ? * ? FROM raw_points
+                        WHERE timestamp_ms BETWEEN ? AND ? AND grid_status='stale'
+                          AND (query_hash=? OR query_hash='')
+                          AND NOT EXISTS (SELECT 1 FROM conflicts c
+                                          WHERE c.timestamp_ms=raw_points.timestamp_ms)
+                        """, (6*hour, 6*hour, earliest, now_ms-hour, query_hash)))
+            for bucket in sorted(buckets - recent, reverse=True):
+                start = max(0, bucket - 120000)
+                end = min(bucket + 6 * hour + 120000, now_ms - 1800000)
+                if hot.execute("""SELECT 1 FROM collection_chunks WHERE status!='success'
+                                  AND end_ms>=? AND start_ms<=? LIMIT 1""", (start, end)).fetchone():
+                    continue
+                hot.execute("INSERT OR REPLACE INTO stale_review VALUES(?,?)", (bucket, now_ms))
+                return start, end
+            hot.execute("INSERT OR REPLACE INTO stale_review VALUES(?,?)", (-1, now_ms))
+        return None
 
     def pending_chunk_records(self, limit: int = 2) -> list[tuple[int, int, bool]]:
         """Return retryable work, backing off stable historical-coverage gaps.

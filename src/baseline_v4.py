@@ -113,14 +113,14 @@ def _levels(residual, window, minimum_width):
     return slow, .88 * correction
 
 
-def adaptive_candidate(x, center, floor):
+def adaptive_candidate(x, center, floor, *, diagnostics=False):
     """Past-only challenger; never used to change the published bands."""
     actual = pd.Series(x)
     lag = actual.shift(1)
     reference = pd.Series(center)
     noise = actual.diff().abs().shift(1).rolling(DAY, min_periods=45).median()
     threshold = (6 * noise).clip(lower=max(.03, 2 * floor), upper=.30)
-    shock = actual.diff().abs() > threshold
+    shock = (actual.diff().abs() > threshold) & ((actual - reference).abs() > threshold * .55)
     # Freeze until six consecutive observations return near the pre-shock level.
     # Missing observations never count as recovery. Guard at t uses only t-1.
     guarded = np.zeros(len(actual), dtype=bool)
@@ -142,11 +142,17 @@ def adaptive_candidate(x, center, floor):
     # Learn from paired, already observed errors; independently for each series.
     candidates = np.array([0., .25, .5, .75, 1.])
     predictions = [reference + a * (lag-reference) if a else reference for a in candidates]
-    losses = np.column_stack([(actual-p).abs().shift(1).rolling(DAY, min_periods=90).mean() for p in predictions])
+    # Use exactly the same eligible targets for every weight.
+    clean = ~guarded & ~shock.to_numpy() & lag.notna().to_numpy() & reference.notna().to_numpy()
+    errors = pd.DataFrame({i: (actual - p).abs().where(clean) for i, p in enumerate(predictions)}).shift(1)
+    long_loss = errors.rolling(DAY, min_periods=90).mean()
+    recent = errors.rolling(90, min_periods=45).mean().fillna(long_loss)
+    losses = (.5 * long_loss + .5 * recent).to_numpy()
     ready = np.isfinite(losses).all(axis=1)
     choice = np.argmin(np.where(np.isfinite(losses), losses, np.inf), axis=1)
     weight = np.where(ready & ~guarded & lag.notna().to_numpy(), candidates[choice], 0.)
-    return center + weight * np.nan_to_num(lag.to_numpy()-center), weight
+    prediction = center + weight * np.nan_to_num(lag.to_numpy()-center)
+    return (prediction, weight, guarded) if diagnostics else (prediction, weight)
 
 
 def _bands(error, scale, minute, cfg, floor):
@@ -164,7 +170,7 @@ def _bands(error, scale, minute, cfg, floor):
     widths = []
     for q, sign, minimum in ((.25, -1, floor * .4), (.75, 1, floor * .4),
                              (tail, -1, floor), (1 - tail, 1, floor)):
-        full = sign * pooled.quantile(q).to_numpy()
+        full = sign * pooled.quantile(q).to_numpy(copy=True)
         if minimum == floor:
             # Time windows are in physical slots even when samples are absent.
             # Each bucket has 60 slots/day. Use the past only, including at t.

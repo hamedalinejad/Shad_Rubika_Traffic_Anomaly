@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
+import logging
 import json
 import math
 import os
@@ -15,12 +17,16 @@ from collector_v4.baseline_source_v4 import read_graph_points, read_graph_revisi
 from collector_v4.files import _replace_with_retry
 from collector_v4.grid import DAY_MS, GRID_MS, MAX_OFFSET_MS, due_slot
 from collector_v4.storage import GraphStore, ROOT
-from src.baseline_v4 import DAY, evaluate, episodes, validate, adaptive_candidate
+from src.baseline_v4 import DAY, evaluate, episodes, validate
+from src.shadow_v4 import compare, issue, LEVELS
 
-VERSION = "1.2.7"
+VERSION = "1.2.8"
 DISPLAY_DAYS = 28
 FIELDS = ("time", "value", "source", "expected", "low", "high", "innerLow", "innerHigh",
           "status", "weeks", "calibration", "previous")
+
+
+SHADOW_FIELDS = ("shadow",) + tuple(name + side for name, _ in LEVELS for side in ("Low", "High"))
 
 
 def now_ms():
@@ -48,16 +54,20 @@ def score(values, result, end):
     def wape(y):
         return round(float(100 * np.abs(y[paired] - actual[paired]).sum() / total), 2) if total > 0 else None
     return {
+        "missing": int(7 * DAY - np.isfinite(actual).sum()),
+        "warmup": int((state == "warmup").sum()),
         "samples": int(scored.sum()), "paired": int(paired.sum()),
         "coverage": round(float(100 * np.mean(state[scored] == "inside")), 2) if scored.any() else None,
         "wape": wape(expected), "previousWape": wape(previous),
     }
 
 
-def build(graph, cfg, now, root=ROOT):
+def build(graph, cfg, now, root=ROOT, cache=None):
     validate(cfg, graph)
     due = due_slot(now)
-    first = due - cfg["history_days"] * DAY_MS + GRID_MS
+    # Anchor the warm-up boundary for a UTC day. Display and scoring
+    # windows still advance each slot. At most one extra day of context.
+    first = due - (due - 60_000) % DAY_MS - cfg["history_days"] * DAY_MS + GRID_MS
     # Inclusive upper bound is crucial: +60s is a valid observation.
     rows, audit = read_graph_points(graph, project_root=root, lower_ms=first - MAX_OFFSET_MS + 1,
                                     upper_ms=due + MAX_OFFSET_MS, now_ms=now)
@@ -78,18 +88,34 @@ def build(graph, cfg, now, root=ROOT):
         source[idx] = item["timestamp_ms"]
     duplicates = len(rows) - int(np.count_nonzero(source))
     del rows
-    model = evaluate(ts, values, cfg, graph)
+    digest = hashlib.sha256(json.dumps([VERSION, graph["series_id"], cfg, first],
+                                       sort_keys=True).encode())
+    digest.update(values.tobytes())
+    digest.update(source.tobytes())
+    identity = digest.hexdigest()
     stop = (latest - first) // GRID_MS + 1
-    challenger, weights = adaptive_candidate(np.log1p(values), np.log1p(model["expected"]), cfg["series"][graph["series_id"]]["minimum_log_width"])
-    shadow = np.expm1(challenger)
-    section = slice(max(0, stop - 7 * DAY), stop)
-    actual = values[section]
-    reference = model["expected"][section]
-    candidate = shadow[section]
-    mask = np.isfinite(actual) & np.isfinite(reference) & np.isfinite(candidate)
-    total = actual[mask].sum()
-    shadow_score = {"samples": int(mask.sum()), "reference_wape": float(100*np.abs(actual[mask]-reference[mask]).sum()/total) if total > 0 else None, "candidate_wape": float(100*np.abs(actual[mask]-candidate[mask]).sum()/total) if total > 0 else None, "latest_weight": float(weights[stop-1]), "latest_expected": numeric(shadow[stop-1]), "mode": "shadow_only"}
+    reused = cache is not None and cache.get("identity") == identity
+    if reused:
+        model, shadow_score = cache["model"], cache["shadow"]
+    else:
+        model = evaluate(ts, values, cfg, graph)
+        try:
+            shadow_score = compare(values, model, stop, cfg, graph["series_id"])
+        except Exception:
+            logging.exception("Shadow evaluation failed for %s", graph["series_id"])
+            shadow_score = {"mode": "unavailable"}
+            for field in SHADOW_FIELDS:
+                model[field] = np.full(len(ts), np.nan)
+        if cache is not None and shadow_score["mode"] != "unavailable":
+            cache.clear()
+            cache.update(identity=identity, model=model, shadow=shadow_score)
     start = max(0, stop - DISPLAY_DAYS * DAY)
+    if reused and "cols" in cache:
+        info = dict(cache["info"], score=score(values, model, (due-first)//GRID_MS+1),
+                    storage_version=audit["data_version_id"], excluded=audit["rows_excluded_by_reason"],
+                    display_slot=due, duplicates=duplicates, cache_hit=True)
+        return dict(info=info, data=cache["cols"], events=cache["events"], audit=audit,
+                    configuration=cfg, version=VERSION)
     events = episodes(ts, values, model, cfg["long_event_minutes"])
     events = [e for e in events if (e["returned"] or e["last"]) >= ts[start]]
     # Column arrays compress efficiently, preserve raw source time and avoid
@@ -105,12 +131,14 @@ def build(graph, cfg, now, root=ROOT):
         "id": graph["graph_id"], "unit": graph["unit"], "series": graph["series_id"],
         "built": now, "latest": latest, "lastSource": int(source[stop-1]), "first": int(ts[start]),
         "weeks": int(model["weeks"][stop-1]), "calibration": int(model["calibration"][stop-1]),
-        "state": model["status"][stop-1], "score": score(values, model, (due - first)//GRID_MS + 1)
-            if latest >= due - 7 * DAY_MS else dict(samples=0, paired=0, coverage=None, wape=None, previousWape=None),
+        "state": model["status"][stop-1], "score": score(values, model, (due - first)//GRID_MS + 1),
+        "storage_version": audit["data_version_id"], "display_slot": due, "cache_hit": False,
         "shadow": shadow_score, "duplicates": duplicates, "excluded": audit["rows_excluded_by_reason"],
-        "rows": int(np.count_nonzero(source)), "version": audit["data_version_id"],
+        "rows": int(np.count_nonzero(source)), "version": identity,
         "startSource": audit["source_timestamp_min_ms"], "delay95": audit["timestamp_offset_ms"]["p95"],
     }
+    if cache is not None and cache.get("identity") == identity:
+        cache.update(cols=cols, events=events, info=info.copy())
     return dict(info=info, data=cols, events=events, audit=audit, configuration=cfg, version=VERSION)
 
 
@@ -138,6 +166,10 @@ class Pipeline:
         self.path = root / "data/baseline_v4" / (graph["graph_id"] + ".json.gz")
         self.current = None
         self.key = None
+        self.cache = {}
+        self.logged = {}
+        self.hour = None
+        self.published = None
         self.state = "starting"
         try:
             with gzip.open(self.path, "rt", encoding="utf-8") as stream:
@@ -163,38 +195,46 @@ class Pipeline:
                 self.state = "ready" if self.current else "empty"
                 return
             self.state = "building"
-            result = build(self.graph, cfg, now, self.root)
+            if force:
+                self.cache.clear()
+            result = build(self.graph, cfg, now, self.root, self.cache)
             if result:
-                publish(self.path, result)
-            if result:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                info = result["info"]
                 try:
-                    from src.analysis_log import write_event
-                    data = result["data"]
-                    points = []
-                    for i in range(max(0, len(data["time"]) - 390), len(data["time"])):
-                        if data["value"][i] is not None and data["expected"][i] is not None:
-                            points.append(i)
-                    recent = points[-30:]
-                    previous_rows = getattr(self, "_logged_rows", {})
-                    current_rows = {data["time"][i]: [data[k][i] for k in FIELDS] for i in recent}
-                    delta = [row for t, row in current_rows.items() if previous_rows.get(t) != row]
-                    self._logged_rows = current_rows
-                    widths = [(data["high"][i] - data["low"][i]) / data["expected"][i]
-                              for i in points if data["high"][i] is not None and data["low"][i] is not None and data["expected"][i] > 0]
-                    if delta or not previous_rows:
-                        write_event(self.root, "baseline_v4_evaluation", "baseline_v4", {
-                        "info": result["info"], "samples_recent": len(points),
-                        "relative_band_width_p50": float(np.median(widths)) if widths else None,
-                        "relative_band_width_p95": float(np.percentile(widths, 95)) if widths else None,
-                        "columns": list(FIELDS),
-                        "recent_points": delta,
-                        "trace_mode": "changed_rows_only",
-                        "issued_forecast": [[data[k][i] for k in FIELDS] for i in range(len(data["time"])) if data["status"][i] == "forecast"][:1],
-                    })
+                    info["issued"] = issue(self.path.with_suffix(".forecasts.sqlite"), result)
                 except Exception:
-                    pass
+                    logging.exception("Forecast journal unavailable for %s", info["series"])
+                if not info["cache_hit"] or self.published != info["version"] or not self.path.exists():
+                    publish(self.path, result)
+                    self.published = info["version"]
+                try:
+                    self._log_delta(result, now)
+                except Exception:
+                    logging.exception("V4 analysis log failed")
+            else:
+                self.cache.clear()
             self.current, self.key = result, key
             self.state = "ready" if result else "empty"
+
+    def _log_delta(self, result, now):
+        from src.analysis_log import write_event
+        d, info = result["data"], result["info"]
+        hour = now // 3600000
+        fields = FIELDS + SHADOW_FIELDS
+        end = (info["latest"] - info["first"]) // GRID_MS + 1
+        rows = {d["time"][k]: [d[field][k] for field in fields]
+                for k in range(max(0, end - 360), end)}
+        delta = [r for t, r in rows.items() if self.logged.get(t) != r]
+        if not self.logged:
+            delta = delta[-30:]
+        if delta or hour != self.hour:
+            payload = {"series": info["series"], "recent_points": delta,
+                       "columns": fields, "trace_mode": "delta_12h"}
+            if hour != self.hour:
+                payload["info"] = info
+            if write_event(self.root, "baseline_v4_evaluation", "baseline_v4", payload):
+                self.logged, self.hour = rows, hour
 
     def summary(self):
         try:
@@ -206,6 +246,7 @@ class Pipeline:
             "id": self.graph["graph_id"], "state": self.state, "unit": self.graph["unit"],
             "collector": meta.get("last_collection_status"),
             "attempt": meta.get("last_collection_attempt_utc"),
+            "backlog": (meta.get("last_collection_quality") or {}).get("backlog", {}),
             "pending": (meta.get("last_collection_quality") or {}).get("unresolved_chunks"),
             "info": payload["info"] if payload else None,
         }
@@ -222,7 +263,7 @@ def window(payload, start, end, live, mature):
     # Even on a fresh feed an extrapolation is never emitted as an observation.
     right = len(cols["time"]) if live and info["latest"] >= mature else (
         max(0, (min(end, info["latest"]) - first)//GRID_MS + 1))
-    data = {key: cols[key][left:right] for key in FIELDS}
+    data = {key: cols[key][left:right] for key in FIELDS + SHADOW_FIELDS}
     # Never reveal a later return or peak when reviewing an earlier end time.
     events = []
     for record in payload["events"]:

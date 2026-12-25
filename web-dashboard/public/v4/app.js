@@ -43,7 +43,7 @@ elapsed();
 setInterval(elapsed,1000);
 
 function signature(d){
-  return JSON.stringify([d.due,d.mature,d.cfg,...d.graphs.map(g=>[g.state,g.info?.built,g.collector,g.attempt])]);
+  return JSON.stringify([d.due,d.mature,d.cfg,...d.graphs.map(g=>[g.state,g.info?.built,g.info?.version,g.info?.display_slot,g.collector,g.attempt])]);
 }
 async function read(url,controller){
   const res=await fetch(url, {cache:'no-store',signal:controller.signal});
@@ -193,6 +193,7 @@ function paint(c,n){
   if(!original?.time.length)return;
   const relative=$('relative').checked;
   const d=relative?(c.relative??=normalized(original)):original;
+  const compare=$('compare').checked && !relative && !!d.shadow;
   const unavailable=relative&&!d.high.some(finite);
   const empty=c.node.querySelector('.empty');
   empty.hidden=!unavailable;
@@ -212,7 +213,7 @@ function paint(c,n){
   c.L=L;c.dx=dx;c.n=n;
   const weekly=$('weekly').checked;
   let min=Infinity,max=0;
-  for(const a of [d.value,d.expected,d.low,d.high,...(weekly?[d.previous]:[])]){
+  for(const a of [d.value,d.expected,d.low,d.high,...(compare?[d.shadow,d.criticalLow,d.criticalHigh]:[]),...(weekly?[d.previous]:[])]){
     for(const v of a)if(finite(v)){min=Math.min(min,v);max=Math.max(max,v);}
   }
   if(!finite(min))min=0;
@@ -290,8 +291,13 @@ function paint(c,n){
     });
     ctx.stroke();ctx.setLineDash([]);
   }
-  band(d.low,d.high,'#32649c50');
-  if($('inner').checked)band(d.innerLow,d.innerHigh,'#548fd752');
+  if(compare){
+    band(d.criticalLow,d.criticalHigh,'#ed719525');
+    band(d.warningLow,d.warningHigh,'#ffc36f38');
+    band(d.normalLow,d.normalHigh,'#53e0b544');
+    curve(d.shadow,'#60ebcd',1.7);
+  }else band(d.low,d.high,'#32649c50');
+  if(!compare && $('inner').checked)band(d.innerLow,d.innerHigh,'#548fd752');
   for(const a of [d.low,d.high])curve(a,'#608bbac9',1);
   if(relative){
     for(const boundary of [-1,1])line(L,y(boundary),R,y(boundary),'#6495ba',1,[2,3]);
@@ -338,6 +344,8 @@ function paint(c,n){
       c.hint.innerHTML='<strong>'+stamp(original.time[k])+' · '+labels[original.status[k]]+'</strong>'+
         (original.source[k]?row('زمان منبع',seconds(original.source[k]))+row('مشاهده',raw(original.value[k],g)):'')+
         row('انتظار',fmt(original.expected[k],g,4))+row('مرز بالا',fmt(original.high[k],g,4))+row('مرز پایین',fmt(original.low[k],g,4))+
+        (compare?row('انتظار آزمایشی',fmt(original.shadow[k],g,4))+
+          row('باند ۹۰٪',fmt(original.warningLow[k],g,3)+' – '+fmt(original.warningHigh[k],g,3)):'')+
         row('هفتهٔ قبل',fmt(original.previous[k],g,4))+row('هفته‌های مرجع',fa(original.weeks[k]));
       c.hint.hidden=false;
       const size=c.hint.offsetWidth;
@@ -384,9 +392,20 @@ function quality(){
           partial_history:'تاریخچه ناقص',error:'خطا'})[g.collector]||'نامشخص')+
         pair('آخرین تلاش کالکتور',g.attempt?stamp(Date.parse(g.attempt)):'—')+
         pair('بازه‌های حل‌نشده',g.pending==null?'—':fa(g.pending))+
+        (g.backlog?pair('مسدود / شکاف منبع / تلاش‌های مکرر',dir(
+          [g.backlog.blocked,g.backlog.coverage,g.backlog.cooldown_or_due].map(v=>fa(v||0)).join(' / '))):'')+
         pair('هفته‌های مرجع نقطهٔ آخر',fa(a.weeks)+' از '+fa(cfg.reference_weeks))+
         pair('نمونه‌های کالیبراسیون',fa(a.calibration)+' · حداقل '+fa(cfg.minimum_calibration_slots))+
         pair('نمونه‌های ارزیابی‌شده',fa(m.samples)+' از '+fa(5040))+
+        pair('بدون دادهٔ معتبر / در حال یادگیری',dir(fa(m.missing)+' / '+fa(m.warmup)))+
+        (a.shadow?.mode==='shadow_only'?
+          pair('خطای مرجع / آزمایشی تا آخرین مشاهده',dir(pct(a.shadow.reference_wape)+' / '+pct(a.shadow.candidate_wape)))+
+          pair('تطبیق کوتاه‌مدت',a.shadow.guarded?'متوقف پس از تغییر ناگهانی':'مجاز')+
+          ['normal','warning','critical'].map(key=>{
+            const b=a.shadow[key];
+            return pair('پوشش آزمایشی با هدف '+pct(b.target*100),pct(b.coverage)+' · '+fa(b.samples)+' نمونه');
+          }).join(''):'')+
+        (a.issued?pair('پیش‌بینی ثبت‌شده قبل از نمونه · '+fa(a.issued.samples)+' جفت',dir(pct(a.issued.reference)+' / '+pct(a.issued.candidate))):'')+
         pair('پوشش واقعی باند',dir(pct(m.coverage)))+
         pair('خطای مدل / خطای تکرار هفتهٔ قبل',dir(pct(m.wape)+' / '+pct(m.previousWape)))+
         pair('نمونه‌های قابل مقایسه',fa(m.paired))+
@@ -401,7 +420,7 @@ function quality(){
 }
 function exportCsv(){
   if(!data)return;
-  const keys=['time','source','value','expected','low','high','innerLow','innerHigh','status','previous','weeks','calibration'];
+  const keys=['time','source','value','expected','low','high','innerLow','innerHigh','status','previous','weeks','calibration','shadow','normalLow','normalHigh','warningLow','warningHigh','criticalLow','criticalHigh'];
   const rows=[['series','unit','slot_utc','source_utc',...keys.slice(2),'transition'].join(',')];
   for(const g of data.graphs){
     if(!g.data)continue;
@@ -436,7 +455,13 @@ $('jumpForm').onsubmit=e=>{
   range(slots,Date.parse($('chosen').value+'+03:30'));
 };
 $('inspect').onclick=()=>{quality();$('detail').showModal();};
-$('relative').onchange=$('inner').onchange=$('weekly').onchange=repaint;
+$('relative').onchange=$('inner').onchange=$('weekly').onchange=$('compare').onchange=()=>{
+  $('compare').disabled=$('relative').checked;
+  const compare=$('compare').checked && !$('compare').disabled;
+  $('comparisonNote').hidden=!compare;
+  $('inner').disabled=compare;
+  repaint();
+};
 $('csv').onclick=exportCsv;
 $('filter').onchange=()=>{if(data){showCount=12;renderEvents();}};
 $('more').onclick=()=>{showCount+=25;renderEvents();};

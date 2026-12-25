@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4
 _MAX_LOG_BYTES = 4 * 1024 * 1024
 _LOG_BACKUPS = 15
 _LOG_NAME = "model_analysis.jsonl"
@@ -187,7 +187,7 @@ def write_event(
         "event": str(event),
         "component": str(component),
         "pid": os.getpid(),
-        "process": _process_metrics(os.getpid()),
+        "process": _process_metrics(os.getpid()) if severity == "ERROR" else None,
         "session_id": session_id,
         "details": _safe(details or {}),
     }
@@ -316,19 +316,22 @@ def _telemetry_research_profile(rows: list[dict[str, Any]], *, now_ms: int) -> d
     latest = series[-1][0]
     result["latest_timestamp_ms"] = latest
     result["age_seconds"] = max(0, (now_ms - latest) / 1000)
+    from collector_v4.grid import due_slot, map_source
+    end_slot = due_slot(now_ms)
     for minutes in (10, 60, 360, 1440):
-        cut = latest - minutes * 60_000
-        bucket = [(ts, v) for ts, v in series if ts >= cut]
+        cut = end_slot - minutes * 60_000
+        bucket = [(ts, v) for ts, v in series if cut < map_source(ts)[0] <= end_slot]
+        slots = {map_source(ts)[0] for ts, _ in bucket}
         vals = [v for _, v in bucket]
         logs = [math.log1p(v) for v in vals]
         steps = [(math.log1p(v) - math.log1p(values_by_ts[ts - _GRID_MS]))
                  for ts, v in bucket if ts - _GRID_MS in values_by_ts]
         differences = [(v - values_by_ts[ts - _GRID_MS])
                        for ts, v in bucket if ts - _GRID_MS in values_by_ts]
-        desired = minutes * 60 // 120 + 1
+        desired = minutes * 60 // 120
         result[f"window_{minutes}m"] = {
             "points": len(bucket), "expected_grid_points": desired,
-            "coverage_ratio": min(1.0, len(bucket) / desired),
+            "coverage_ratio": len(slots) / desired, "distinct_slots": len(slots),
             "values": _summary(vals), "log1p_values": _summary(logs),
             "exact_2min_log_changes": _summary(steps),
             "exact_2min_absolute_changes": _summary(differences),
@@ -597,7 +600,8 @@ def _relative_or_basename(root: Path, raw: Any) -> str | None:
         return Path(str(raw)).name
 
 def _core_baseline_snapshot(root: Path) -> dict[str, Any]:
-    payload = _read_json(root / "data" / "reports" / "core" / "baseline_runtime_status.json")
+    cfg = (_read_json(root / "config/core.json") or {}).get("baseline", {})
+    payload = _read_json(root / cfg.get("runtime_status_path", "data/reports/core/baseline_runtime_status.json"))
     if not payload:
         return {"available": False}
     core_age = None
@@ -627,7 +631,8 @@ def _core_baseline_snapshot(root: Path) -> dict[str, Any]:
         "load_errors": payload.get("load_errors"),
         "indexed_series_count": payload.get("indexed_series_count"),
         "indexed_slots_total": payload.get("indexed_slots_total"),
-        "series": payload.get("series") or {},
+        "target_series": {sid: (payload.get("series") or {}).get(sid, {"indexed": False})
+                          for sid in _SERIES_IDS},
         "opened_resources": {
             key: ([_relative_or_basename(root, item) for item in value]
                   if isinstance(value, list) and key.endswith("tables")
@@ -757,6 +762,15 @@ def _core_detection_snapshot(root: Path) -> dict[str, Any]:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA query_only=ON")
         try:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='evaluations'").fetchone():
+                rows = conn.execute("""
+                    SELECT series_id,rule_id,result,reason_code,count(*) AS count,
+                           max(source_timestamp_ms) AS latest_timestamp_ms
+                    FROM evaluations WHERE series_id IN (?,?) AND source_timestamp_ms BETWEEN ? AND ?
+                    GROUP BY series_id,rule_id,result,reason_code
+                """, (*_SERIES_IDS, lower_ms, now_ms)).fetchall()
+                return {"available": True, "table": "evaluations",
+                        "last_24h": [dict(row) for row in rows]}
             if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='detections'").fetchone():
                 return {"available": False, "reason": "detections_table_missing"}
             counts = conn.execute(
@@ -882,7 +896,7 @@ class AnalysisMonitor:
             return
         write_event(self.root, "process_start", "dashboard", {
             "application": "Grafana-31",
-            "version": "1.2.6",
+            "version": "1.2.8",
             "monitor_interval_seconds": self.interval_seconds,
             "history_seed_days": 1,
             "log_file": f"data/logs/{_LOG_NAME}",
@@ -895,7 +909,7 @@ class AnalysisMonitor:
         write_event(self.root, "process_stop", "dashboard", {}, session_id=self.session_id)
 
     def _graphs(self) -> dict[str, dict[str, Any]]:
-        from collector_v4.baseline_source import load_v4_registry
+        from collector_v4.baseline_source_v4 import load_v4_registry
         registry = load_v4_registry(self.root)
         return {sid: registry[sid] for sid in _SERIES_IDS if sid in registry}
 
@@ -938,7 +952,7 @@ class AnalysisMonitor:
     def _write_seed_series(
         self, sid: str, graph: dict[str, Any], reason: str, lower_ms: int, now_ms: int
     ) -> None:
-        from collector_v4.baseline_source import read_graph_points
+        from collector_v4.baseline_source_v4 import read_graph_points
         started = time.perf_counter()
         chunk_days = 7
         chunk_ms = chunk_days * _DAY_MS
@@ -979,7 +993,7 @@ class AnalysisMonitor:
                 "encoding": "zlib+base64+json",
                 "payload_sha256": chunk_hash,
                 "uncompressed_bytes": raw_size,
-                "research_recent_profile": _telemetry_research_profile(rows, now_ms=now_ms),
+
                 "source_audit": {
                     key: audit.get(key) for key in (
                         "data_version_id", "db_revisions", "rows_sha256", "rows_in_union",
@@ -1000,7 +1014,7 @@ class AnalysisMonitor:
                 "db_revisions": audit.get("db_revisions"),
                 "rows_excluded_by_reason": audit.get("rows_excluded_by_reason"),
             })
-            cutoff = now_ms - _DAY_MS
+            cutoff = now_ms - _DAY_MS - 8 * 60_000
             for row in rows:
                 ts = int(row.get("timestamp_ms") or 0)
                 if ts >= cutoff:
@@ -1032,7 +1046,7 @@ class AnalysisMonitor:
         }, session_id=self.session_id)
 
     def _collect_deltas(self, now_ms: int) -> dict[str, Any]:
-        from collector_v4.baseline_source import read_graph_points
+        from collector_v4.baseline_source_v4 import read_graph_points
         result: dict[str, Any] = {}
         try:
             graphs = self._graphs()
@@ -1042,9 +1056,9 @@ class AnalysisMonitor:
             }, severity="WARNING", session_id=self.session_id)
             return result
         for sid, graph in graphs.items():
-            lower_ms = max(now_ms - _DAY_MS, (self._last_seen.get(sid, now_ms) or now_ms) - 15 * 60_000)
+            lower_ms = now_ms - _DAY_MS - 8 * 60_000
             try:
-                rows, audit = read_graph_points(graph, project_root=self.root, lower_ms=min(lower_ms, now_ms - _DAY_MS), upper_ms=now_ms)
+                rows, audit = read_graph_points(graph, project_root=self.root, lower_ms=lower_ms, upper_ms=now_ms)
             except Exception as exc:
                 write_event(self.root, "collector_snapshot_read_error", "analysis_logger", {
                     "series_id": sid, "error_type": type(exc).__name__, "error": str(exc)[:1000]
@@ -1070,7 +1084,7 @@ class AnalysisMonitor:
             previous_revision_total = self._last_revision_total.get(sid, revision_total)
             revision_delta = revision_total - previous_revision_total
             historical_revision = (
-                any(row[0] <= previous_latest for row in changed)
+                bool(previous_latest) and any(now_ms - _DAY_MS <= row[0] <= previous_latest for row in changed)
             )
             if changed:
                 encoded, digest, raw_size = _compressed_json(changed)
@@ -1088,9 +1102,11 @@ class AnalysisMonitor:
                 }, session_id=self.session_id)
             self._last_seen[sid] = max(previous_latest, latest)
             self._last_revision_total[sid] = revision_total
-            cutoff = now_ms - _DAY_MS
+            cutoff = now_ms - _DAY_MS - 8 * 60_000
             self._seen_values[sid] = {ts: val for ts, val in seen.items() if ts >= cutoff}
             self._last_audit[sid] = dict(audit)
+            if now_ms // 3600000 == getattr(self, "_snapshot_hour", None):
+                continue
             research_profile = _telemetry_research_profile(rows, now_ms=now_ms)
             result[sid] = {
                 "research_telemetry_profile": research_profile,
@@ -1126,38 +1142,24 @@ class AnalysisMonitor:
         return result
 
     def _runtime_snapshot(self, collector: dict[str, Any]) -> None:
-        config = _formula_config(self.root)
-        formula_cache = _cache_snapshot(self.root)
+        hour = int(time.time() // 3600)
+        if hour == getattr(self, "_snapshot_hour", None):
+            return
         core = _core_baseline_snapshot(self.root)
-        baseline_job = _baseline_job_snapshot(self.root)
-        legacy_collector = _legacy_collector_snapshot(self.root)
-        core_detections = _core_detection_snapshot(self.root)
-        resources = _resource_snapshot()
-        config_bytes = json.dumps(config, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
         snapshot = {
-            "application": "Grafana-31",
-            "version": "1.2.6",
-            "monitor_interval_seconds": self.interval_seconds,
-            "history_seed_days": 1,
-            "formula_v3_config_sha256": hashlib.sha256(config_bytes).hexdigest(),
-            
+            "application": "Grafana-31", "version": "1.2.8",
+            "delta_interval_seconds": self.interval_seconds,
             "collector_v4": collector,
-            "formula_v3_cache": formula_cache,
-            "core_baseline_runtime": {k: v for k,v in core.items() if k not in {"loaded_file_signature", "series", "opened_resources"}},
-            "core_detections": core_detections,
-            "legacy_collector": {k: legacy_collector.get(k) for k in ("available", "status", "last_cycle_status")},
-            "baseline_build": baseline_job,
-            "process_resources": resources,
+            "core_baseline_runtime": {k: v for k, v in core.items()
+                                      if k not in {"loaded_file_signature", "opened_resources"}},
+            "core_evaluations": _core_detection_snapshot(self.root),
+            "process_resources": _resource_snapshot(),
+            "log_bytes": sum(p.stat().st_size for p in (self.root / "data/logs").glob(_LOG_NAME + "*")
+                             if p.is_file()),
         }
-        write_event(self.root, "periodic_system_snapshot", "analysis_logger", snapshot, session_id=self.session_id)
-        core_signature = json.dumps(core, sort_keys=True, separators=(",", ":"), default=str)
-        if core_signature != self._last_core_signature:
-            # Full current state is already included in periodic_system_snapshot.
-            self._last_core_signature = core_signature
-        job_signature = json.dumps(baseline_job, sort_keys=True, separators=(",", ":"), default=str)
-        if job_signature != self._last_job_signature:
-            # Full current state is already included in periodic_system_snapshot.
-            self._last_job_signature = job_signature
+        if write_event(self.root, "periodic_system_snapshot", "analysis_logger", snapshot,
+                       session_id=self.session_id):
+            self._snapshot_hour = hour
 
     def _run(self) -> None:
         try:
@@ -1218,12 +1220,12 @@ def log_formula_v3_results(project_root: Path | str, results: dict[str, Any], *,
         points = item.get("points") if isinstance(item.get("points"), list) else []
         status = str(item.get("status") or "unknown")
         cache_hit = diagnostics.get("cache_hit") is True or diagnostics.get("cache_preflight_hit") is True
-        if cache_hit or "error" in status.casefold() or status in {"shadow_ready", "shadow_partial_ready"}:
+        if status:
             throttle_key = (str(sid), status, str(diagnostics.get("formula_config_sha256") or ""))
             now_mono = time.monotonic()
             with _FORMULA_LOG_LOCK:
-                last_logged = _FORMULA_LOG_LAST.get(throttle_key, 0.0)
-                if now_mono - last_logged < 1800.0:
+                last_logged = _FORMULA_LOG_LAST.get(throttle_key, -math.inf)
+                if now_mono - last_logged < (300 if "error" in status else 3600):
                     continue
                 _FORMULA_LOG_LAST[throttle_key] = now_mono
 
@@ -1306,35 +1308,7 @@ def log_formula_v3_results(project_root: Path | str, results: dict[str, Any], *,
             below80 += int(row["actual"] < row["lower80"])
 
         count = len(ready_rows)
-        latest_point = points[-1] if points and isinstance(points[-1], dict) else None
-        # Save one detailed point-level trace at most every five minutes per
-        # series; still emit exceptional transitions immediately.
-        trace_key = (str(sid), "research_trace", "")
-        now_mono = time.monotonic()
-        with _FORMULA_LOG_LOCK:
-            previous_trace = _FORMULA_LOG_LAST.get(trace_key, 0.0)
-            record_trace = now_mono - previous_trace >= 300.0
-            if record_trace:
-                _FORMULA_LOG_LAST[trace_key] = now_mono
-        research_trace, research_digest = _research_point_trace(points[-3:]) if record_trace else (None, None)
-        result_errors = [row["expected"] - row["actual"] for row in ready_rows]
-        interval_width50 = [row["upper50"] - row["lower50"] for row in ready_rows]
-        interval_width80 = [row["upper80"] - row["lower80"] for row in ready_rows]
         payload = {
-            "research_trace": research_trace,
-            "research_trace_digest": research_digest,
-            "research_diagnostics": {
-                "errors_actual_units": _summary(result_errors),
-                "absolute_errors_actual_units": _summary(abs_errors),
-                "absolute_z": _summary(abs_z),
-                "signed_z": _summary(z_sorted),
-                "sigma_log1p": _summary([row["sigma"] for row in ready_rows]),
-                "inner_interval_width_actual_units": _summary(interval_width50),
-                "outer_interval_width_actual_units": _summary(interval_width80),
-                "nominal_coverage_calibration_error_50_percentage_points": (100 * inside50 / count - 50) if count else None,
-                "nominal_coverage_calibration_error_outer_percentage_points": (100 * inside80 / count - 80) if count else None,
-                "protocol": "independent observational window, not a heldout model-comparison result",
-            },
             "series_id": sid,
             "result_status": status,
             "reason": item.get("reason"),
@@ -1349,8 +1323,7 @@ def log_formula_v3_results(project_root: Path | str, results: dict[str, Any], *,
             "formula_config_sha256": diagnostics.get("formula_config_sha256"),
             "history_context_days": diagnostics.get("history_context_days"),
             "historical_context_rows": diagnostics.get("historical_context_rows"),
-            "collector_v4_source_audit": _compact_source_audit(diagnostics.get("collector_v4_source_audit")),
-            "model_diagnostics": _compact_formula_diagnostics(diagnostics),
+
             "requested_point_status_counts": statuses,
             "walk_forward_metrics": {
                 "ready_samples": count,
@@ -1377,7 +1350,6 @@ def log_formula_v3_results(project_root: Path | str, results: dict[str, Any], *,
                 "short_term_impulses_up": impulse_up,
                 "short_term_impulses_down": impulse_down,
             },
-            "latest_point": latest_point,
             "evaluation_elapsed_seconds": round(float(elapsed_seconds), 4),
         }
         write_event(

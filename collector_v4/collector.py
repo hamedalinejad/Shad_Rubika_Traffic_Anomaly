@@ -475,6 +475,7 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
                     for key in ("received", "inserted", "already_present", "duplicates_in_batch", "conflicts", "invalid",
                                 "expected_points", "missing_points", "off_grid_points"):
                         totals[key] += stats.get(key, 0)
+                    totals["stale_rows_revalidated"] = totals.get("stale_rows_revalidated", 0) + stats.get("stale_rows_revalidated", 0)
                     totals["retried_chunks"] += int(retries_used > 0)
                     totals["retries_total"] += retries_used
                     totals["observed_intervals"] = totals.get("observed_intervals", 0) + stats.get("observed_intervals", 0)
@@ -491,6 +492,7 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
                     )
                 except Exception as exc:
                     totals["failed_chunks"] += 1
+                    totals["stale_rows_revalidated"] = totals.get("stale_rows_revalidated", 0) + stats.get("stale_rows_revalidated", 0)
                     totals["retried_chunks"] += int(retries > 0)
                     totals["retries_total"] += retries
                     detail = f"{type(exc).__name__}: {exc}"
@@ -623,6 +625,16 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
                     attempts=0, error=detail,
                 )
             raise
+        review = None
+        if (mode != "initial" and not catchup and len(recovery_ranges) < recovery_limit
+                and cfg.get("review_stale", True) and last and now_ms - last < 900000):
+            try:
+                review = store.stale_review(now_ms, int(cfg.get("initial_history_days", 100)), query_hash)
+                if review:
+                    ranges.append(review)
+                    historical_ranges.add(review)
+            except (OSError, sqlite3.Error) as exc:
+                print(f"Stale review deferred: {exc}")
         summary = _fetch(
             client, graph, ranges, cfg, store, query_hash,
             historical_ranges=historical_ranges,
@@ -638,7 +650,15 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
                    WHERE status!='success'"""
             ).fetchone()[0] or 0)
 
+            backlog = dict(ledger.execute("""SELECT CASE
+                WHEN status='blocked' THEN 'blocked'
+                WHEN last_error LIKE 'Coverage incomplete:%' THEN 'coverage'
+                WHEN attempts>=12 THEN 'cooldown_or_due'
+                ELSE 'retry' END AS category, count(*)
+                FROM collection_chunks WHERE status!='success' GROUP BY category"""))
         quality = {
+            "backlog": backlog, "stale_review": review,
+            "stale_rows_revalidated": summary.get("stale_rows_revalidated", 0),
             "chunks_total": len(ranges),
             "chunks_failed": summary["failed_chunks"],
             "chunks_retried": summary["retried_chunks"],
@@ -690,23 +710,10 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
                 "series_id": graph.get("series_id"),
                 "mode": mode,
                 "status": status,
-                "requested_start_ms": start_ms,
-                "requested_end_ms": now_ms,
-                "chunks_total": len(ranges),
-                "chunks_failed": summary.get("failed_chunks"),
-                "chunks_retried": summary.get("retried_chunks"),
-                "retries_total": summary.get("retries_total"),
-                "points_received": summary.get("received"),
-                "points_inserted": summary.get("inserted"),
-                "points_already_present": summary.get("already_present"),
-                "duplicates_in_batch": summary.get("duplicates_in_batch"),
-                "conflicts": summary.get("conflicts"),
-                "invalid_points": summary.get("invalid"),
-                "missing_grid_points": summary.get("missing_points"),
-                "off_grid_points": summary.get("off_grid_points"),
-                "pending_recovery_chunks": pending_after,
-                "unresolved_chunks": unresolved_after,
-                "coverage": quality,
+                "quality": {k: quality[k] for k in (
+                    "backlog", "stale_review", "stale_rows_revalidated", "points_inserted", "missing_grid_points",
+                    "conflicting_timestamps", "invalid_points", "chunks_failed", "retries_total",
+                    "unresolved_chunks", "recovery_chunks_attempted")},
                 "latest_timestamp_ms": store.latest_timestamp(),
                 "cold_moved": cold_moved,
             }, severity="WARNING" if incomplete or quality_warnings else "INFO")

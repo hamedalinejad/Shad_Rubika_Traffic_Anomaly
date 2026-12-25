@@ -19,7 +19,7 @@ def _replace_with_retry(source: Path, destination: Path) -> None:
         except OSError as exc:
             winerror = getattr(exc, "winerror", None)
             if (
-                winerror not in _WINDOWS_TRANSIENT_REPLACE_ERRORS
+                (winerror not in _WINDOWS_TRANSIENT_REPLACE_ERRORS and not isinstance(exc, PermissionError))
                 or attempt >= len(_REPLACE_RETRY_DELAYS_SECONDS)
             ):
                 raise

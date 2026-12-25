@@ -332,6 +332,7 @@ def read_graph_points(
             "value_raw": row["value_raw"],
             "point_source": "observed",
             "source_quality": quality,
+            "query_hash": row["query_hash"],
             "source_lag_seconds": row["source_lag_seconds"],
             "collected_at_utc": row["collected_at_utc"],
             "baseline_slot_timestamp_ms": slot_ts,
